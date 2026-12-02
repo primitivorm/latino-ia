@@ -559,6 +559,7 @@ private:
     std::unordered_map<std::string, ClaseDef*> clases_;
     std::unordered_map<std::string, EstructuraDef*> estructuras_;
     std::unordered_map<std::string, InterfazDef*> interfaces_;
+    std::unordered_map<std::string, EnumDef*> enumeradores_;
 
     // (Fase L8) Nombre de la clase/estructura y de la clase padre (vacío si
     // no hay o es una estructura) que genMetodo/genClase/genEstructura están

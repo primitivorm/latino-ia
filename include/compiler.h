@@ -52,6 +52,7 @@ private:
     std::unordered_map<std::string, ClaseDef*> clases;
     std::unordered_map<std::string, EstructuraDef*> estructuras;
     std::unordered_map<std::string, InterfazDef*> interfaces;
+    std::unordered_map<std::string, EnumDef*> enumeradores;
     std::string actualClase;
     std::string actualPadre;
     bool enConstructor = false;

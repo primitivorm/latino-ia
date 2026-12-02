@@ -130,6 +130,9 @@ private:
     SentPtr parseInterfaz();
     SentPtr parseLlamadaBase();
 
+    // Enumeradores (enum Nombre: ... fin)
+    SentPtr parseEnum();
+
     // Auxiliares para parseo dentro de clases
     ModificadorAcceso parseModificadorAcceso();
     MetodoDef parseMetodoDef(const std::string& nombreClase, bool fuerzaAbstracto = false);

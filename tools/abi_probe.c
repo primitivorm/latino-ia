@@ -121,6 +121,10 @@ void lat_abi_referenciar_todo(void) {
     (void)lat_desempaquetar_elem;
     (void)lat_dividir;
     (void)lat_error;
+    (void)lat_enum_agregar_miembro;
+    (void)lat_enum_obtener;
+    (void)lat_enum_valores;
+    (void)lat_es_enum;
     (void)lat_es_verdadero;
     (void)lat_escribir;
     (void)lat_hilo_crear;

@@ -310,6 +310,33 @@ static void prueba_global_mutable_dentro_de_funcion() {
           "de incrementar()\n--- generado ---\n" << c);
 }
 
+static void prueba_enumeradores() {
+    // Primero se declara el enumerador, luego se usan sus miembros.
+    std::string srcDecl = "enum DiasDeLaSemana:\n    Lunes,\n    Martes\nfin\n";
+
+    // Acceso a miembro de enumerador: DiasDeLaSemana.Lunes
+    std::string c = generar(srcDecl + "escribir(DiasDeLaSemana.Lunes)\n");
+    CHECK(contiene(c, "lat_enum_obtener(\"DiasDeLaSemana\", \"Lunes\")"),
+          "enum miembro debe generar lat_enum_obtener\n--- generado ---\n" << c);
+
+    // enum.valores(Tipo)
+    c = generar(srcDecl + "escribir(enum.valores(DiasDeLaSemana))\n");
+    CHECK(contiene(c, "lat_enum_valores(\"DiasDeLaSemana\")"),
+          "enum.valores debe generar lat_enum_valores\n--- generado ---\n" << c);
+
+    // Registro de miembros al inicio de main
+    c = generar(srcDecl);
+    CHECK(contiene(c, "lat_enum_agregar_miembro(\"DiasDeLaSemana\", \"Lunes\", 0);"),
+          "miembro por defecto debe registrar valor 0\n--- generado ---\n" << c);
+    CHECK(contiene(c, "lat_enum_agregar_miembro(\"DiasDeLaSemana\", \"Martes\", 1);"),
+          "miembro por defecto debe registrar valor 1\n--- generado ---\n" << c);
+
+    // Valor personalizado
+    c = generar("enum Meses:\n    Marzo = 3\nfin\nescribir(Meses.Marzo)\n");
+    CHECK(contiene(c, "lat_enum_agregar_miembro(\"Meses\", \"Marzo\", 3);"),
+          "valor personalizado debe registrar el valor dado\n--- generado ---\n" << c);
+}
+
 int main() {
     prueba_estructura_basica();
     prueba_aritmetica_precedencia();
@@ -330,6 +357,7 @@ int main() {
     prueba_retornos_multiplos();
     prueba_variable_de_nivel_superior_visible_en_funcion();
     prueba_global_mutable_dentro_de_funcion();
+    prueba_enumeradores();
 
     std::cout << "\nComprobaciones: " << g_checks
               << "   Fallos: " << g_fallos << std::endl;

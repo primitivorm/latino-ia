@@ -28,6 +28,7 @@ typedef enum {
     LAT_FUNCION,
     LAT_MODULO,
     LAT_PUNTERO, /* PLAN_FFI.md (F3): puntero nativo opaco (void*) */
+    LAT_ENUM,    /* Enumerador: valor entero con nombre */
     LAT_RANGO,   /* Rango entero lazy (no materializa sus elementos). */
     LAT_ARREGLO  /* Arreglo de tamaño fijo tipado (estilo C#). */
 } LatTipo;
@@ -43,6 +44,15 @@ typedef struct {
     double fin;
     double paso;
 } LatRango;
+
+/* Enumerador: tipo + miembro + valor. Se declara completo antes de LatValor
+ * porque el struct LatValor contiene un puntero a LatEnum y el runtime
+ * accede a sus campos (tipo, miembro, valor). */
+typedef struct LatEnum {
+    const char* tipo;    /* nombre del enumerador, p.ej. "DiasDeLaSemana" */
+    const char* miembro; /* nombre del miembro, p.ej. "Lunes" */
+    double valor;        /* valor entero */
+} LatEnum;
 
 typedef LatValor (*LatFnModulo)(int nargs, LatValor* args);
 typedef void (*LatFnLLVM)(LatValor* resultado, int nargs, LatValor* args);
@@ -61,6 +71,7 @@ struct LatValor {
         void* puntero;  /* PLAN_FFI.md (F3): opaco, sin ref-conteo */
         LatRango rango;
         LatArreglo* arreglo;
+        LatEnum* enu;   /* Enumerador: tipo + miembro + valor (cadenas estaticas) */
     } como;
 };
 
@@ -210,6 +221,25 @@ LatValor lat_error(LatValor v);
 LatValor lat_incluir(LatValor v);
 /* PLAN_MACROS.md: reloj monotónico en nanosegundos, usado por @tiempo. */
 LatValor lat_tiempo_ns(void);
+
+/* --- Enumeradores ----------------------------------------------------------
+ * Un valor de enumerador (LAT_ENUM) consta de:
+ *   - tipo: nombre del enumerador (p.ej. "DiasDeLaSemana")
+ *   - miembro: nombre del miembro (p.ej. "Lunes")
+ *   - valor: valor entero (double)
+ *
+ * lat_enum_agregar_miembro registra un miembro de un enumerador (llamado
+ * desde el codigo generado al inicio de main). lat_enum_obtener busca un
+ * miembro por (tipo, miembro) y lat_enum_valores devuelve la lista de todos
+ * los miembros de un enumerador. Las cadenas de tipo/miembro apuntan a
+ * literales estaticos del programa generado (registrados en memoria estatica),
+ * nunca se liberan, por lo que un LAT_ENUM no requiere rastreo del
+ * recolector de bloques.
+ */
+LatValor lat_enum_agregar_miembro(const char* tipo, const char* miembro, double valor);
+LatValor lat_enum_obtener(const char* tipo, const char* miembro);
+LatValor lat_enum_valores(const char* tipo);
+int lat_es_enum(LatValor v);
 
 /* --- Gestión de memoria por conteo de referencias (Fase 19) ---
  * APIs heredadas: lat_valor_liberar se usa en las bajas internas del runtime
