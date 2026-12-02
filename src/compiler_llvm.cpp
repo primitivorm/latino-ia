@@ -158,6 +158,16 @@ llvm::Value* GeneradorLLVM::genExpr(Expresion& expr, llvm::IRBuilder<>& builder,
         return celda;
     }
     if (auto* n = dynamic_cast<Identificador*>(&expr)) {
+        // Un nombre de enumerador usado como valor se reduce a la cadena con
+        // su nombre (p.ej. argumento de enum.valores(DiasDeLaSemana)).
+        if (enumeradores_.count(n->nombre)) {
+            llvm::Function* fnCadena = abi_->declarar(modulo, "lat_cadena");
+            llvm::Value* celda = builder.CreateAlloca(tipoLatValor, nullptr, "enum_nombre");
+            llvm::Value* datos = builder.CreateGlobalStringPtr(n->nombre, "enum_nombre_datos",
+                                                             /*AddressSpace=*/0, &modulo);
+            builder.CreateCall(fnCadena, {celda, datos});
+            return celda;
+        }
         auto it = variables.find(n->nombre);
         if (it != variables.end()) return it->second;
         auto itFn = funciones_.find(n->nombre);
@@ -269,6 +279,18 @@ llvm::Value* GeneradorLLVM::genExpr(Expresion& expr, llvm::IRBuilder<>& builder,
         return celda;
     }
     if (auto* n = dynamic_cast<AccesoMiembro*>(&expr)) {
+        // Acceso a miembro de un enumerador: DiasDeLaSemana.Lunes
+        if (auto* obj = dynamic_cast<Identificador*>(n->objeto.get()))
+            if (enumeradores_.count(obj->nombre)) {
+                llvm::Function* fn = abi_->declarar(modulo, "lat_enum_obtener");
+                llvm::Value* celda = builder.CreateAlloca(tipoLatValor, nullptr, "enum_miembro");
+                llvm::Value* strTipo = builder.CreateGlobalStringPtr(obj->nombre, "enum_tipo_datos",
+                                                                   /*AddressSpace=*/0, &modulo);
+                llvm::Value* strMiembro = builder.CreateGlobalStringPtr(n->miembro, "enum_miembro_datos",
+                                                                        /*AddressSpace=*/0, &modulo);
+                builder.CreateCall(fn, {celda, strTipo, strMiembro});
+                return celda;
+            }
         llvm::Value* objeto = genExpr(*n->objeto, builder, modulo, variables);
         if (!objeto) return nullptr;
         llvm::Function* fnCadena = abi_->declarar(modulo, "lat_cadena");
@@ -453,6 +475,23 @@ llvm::Value* GeneradorLLVM::genExpr(Expresion& expr, llvm::IRBuilder<>& builder,
         if (auto* am = dynamic_cast<AccesoMiembro*>(n->destino.get())) {
             // (Fase L7) Llamada de librería: cadena.xxx(args), lista.xxx(args), ...
             if (auto* obj = dynamic_cast<Identificador*>(am->objeto.get())) {
+                // enum.valores(Tipo): lista de todos los miembros del enumerador.
+                if (obj->nombre == "enum" && am->miembro == "valores") {
+                    if (n->argumentos.size() != 1) return nullptr;
+                    if (auto* id = dynamic_cast<Identificador*>(n->argumentos[0].get()))
+                        if (enumeradores_.count(id->nombre)) {
+                            llvm::Function* fn = abi_->declarar(modulo, "lat_enum_valores");
+                            llvm::Value* celda =
+                                builder.CreateAlloca(tipoLatValor, nullptr, "enum_valores_ret");
+                            llvm::Value* strTipo = builder.CreateGlobalStringPtr(
+                                id->nombre, "enum_valores_tipo_datos",
+                                /*AddressSpace=*/0, &modulo);
+                            builder.CreateCall(fn, {celda, strTipo});
+                            return celda;
+                        }
+                    return nullptr;
+                }
+
                 static const std::set<std::string> LIBS = {
                     "cadena", "lista", "dic", "diccionario", "mate", "sis", "archivo", "paquete",
                     "hilos"};
@@ -2080,6 +2119,8 @@ void GeneradorLLVM::recolectarTipos(Programa& programa) {
             estructuras_[e->nombre] = e;
         else if (auto* i = dynamic_cast<InterfazDef*>(s.get()))
             interfaces_[i->nombre] = i;
+        else if (auto* e = dynamic_cast<EnumDef*>(s.get()))
+            enumeradores_[e->nombre] = e;
     }
 }
 
@@ -2519,6 +2560,25 @@ std::unique_ptr<llvm::Module> GeneradorLLVM::generar(Programa& programa) {
     // lat_set_args(argc, argv) -- paridad con GeneradorC::generarCuerpo.
     llvm::Function* fnSetArgs = abi_->declarar(*modulo, "lat_set_args");
     builder.CreateCall(fnSetArgs, {argc, argv});
+
+    // Registrar los miembros de cada enumerador antes de cualquier sentencia,
+    // para que `enum.valores(Tipo)` y `Tipo.Miembro` resuelvan desde el inicio.
+    {
+        llvm::StructType* tipoLatValor = abi_->tipoLatValor();
+        llvm::Function* fnAgregar = abi_->declarar(*modulo, "lat_enum_agregar_miembro");
+        for (auto& [nombre, e] : enumeradores_) {
+            for (auto& m : e->miembros) {
+                llvm::Value* celda = builder.CreateAlloca(tipoLatValor, nullptr, "enum_agregar_ret");
+                llvm::Value* strTipo = builder.CreateGlobalStringPtr(nombre, "enum_agregar_tipo",
+                                                                     /*AddressSpace=*/0, modulo.get());
+                llvm::Value* strMiembro = builder.CreateGlobalStringPtr(m.nombre,
+                                                                        "enum_agregar_miembro",
+                                                                        /*AddressSpace=*/0, modulo.get());
+                llvm::Value* valD = llvm::ConstantFP::get(builder.getDoubleTy(), (double)m.valor);
+                builder.CreateCall(fnAgregar, {celda, strTipo, strMiembro, valD});
+            }
+        }
+    }
 
     // lat_abi_verificar(tam, alineacion, offset_tipo) -- Decisión 2 del
     // plan: confirma en runtime que el layout de LatValor que Clang derivó

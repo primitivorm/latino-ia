@@ -72,6 +72,7 @@ public:
     void visitar(ClaseDef&) override;
     void visitar(EstructuraDef&) override;
     void visitar(InterfazDef&) override;
+    void visitar(EnumDef&) override;  // enumeradores
     void visitar(Retornar&) override;
     void visitar(InseguroBloque&) override;  // PLAN_FFI.md (F4)
     void visitar(HiloDef&) override;         // PLAN_HILOS.md
@@ -123,6 +124,16 @@ private:
     // recolectarFunciones, que detecta la colisión en cualquier orden de
     // declaración dentro del mismo Programa).
     std::unordered_map<std::string, InfoFuncionExterna> funcionesExternas;
+    // Enumeradores: nombre del tipo -> informacion del enumerador.
+    struct EnumMiembroInfo {
+        std::string nombre;
+        long long valor = 0;
+    };
+    struct EnumInfo {
+        std::vector<EnumMiembroInfo> miembros;
+        int linea = 0;
+    };
+    std::unordered_map<std::string, EnumInfo> enums;
     std::unordered_set<std::string> constantes;
     std::vector<ErrorSemantico> errores;
 
@@ -191,6 +202,7 @@ private:
     bool esLibreria(const std::string& nombre) const;
     void recolectarFunciones(Programa& programa);
     void recolectarTipos(Programa& programa);
+    void recolectarEnums(Programa& programa);  // enumeradores
     void analizarBloque(ListaSent& cuerpo);
     void analizarMetodo(MetodoDef& metodo);
     void validarTipoObjeto(TipoAnotado tipo, const std::string& clase, int linea);
@@ -199,6 +211,8 @@ private:
                                     int linea);
     bool estaTipoDefinido(const std::string& nombre) const;
     const InfoTipo* obtenerTipo(const std::string& nombre) const;
+    bool estaEnumDefinida(const std::string& nombre) const;
+    const EnumInfo* obtenerEnum(const std::string& nombre) const;
     void agregarError(int linea, const std::string& mensaje);
 
     // --- Genéricos (PLAN_GENERICOS.md) -------------------------------------

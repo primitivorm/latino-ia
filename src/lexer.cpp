@@ -257,7 +257,9 @@ bool Lexer::esPalabraReservada(const std::string& palabra) const {
         // Nuevas palabras reservadas para macros (PLAN_MACROS.md)
         "macro", "quote",
         // Nuevas palabras reservadas para hilos (PLAN_HILOS.md)
-        "hilo", "esperar", "bloquear"
+        "hilo", "esperar", "bloquear",
+        // Nueva palabra reservada para enumeradores: enum Nombre: ... fin
+        "enum"
     };
 
     return palabrasReservadas.count(palabra) > 0;

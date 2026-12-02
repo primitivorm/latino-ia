@@ -614,6 +614,19 @@ SentPtr SistemaMacros::copiarSent(const Sentencia* s, int modo, Entorno* entorno
         c->exportado = n->exportado; c->esDefecto = n->esDefecto;
         return c;
     }
+    if (auto* n = dynamic_cast<const EnumDef*>(s)) {
+        auto c = std::make_unique<EnumDef>(); copiaBase(c.get());
+        c->nombre = n->nombre;
+        c->exportado = n->exportado; c->esDefecto = n->esDefecto;
+        for (const EnumMiembro& m : n->miembros) {
+            EnumMiembro cm;
+            cm.nombre = m.nombre;
+            cm.valor = m.valor;
+            cm.tieneValor = m.tieneValor;
+            c->miembros.push_back(cm);
+        }
+        return c;
+    }
     if (auto* n = dynamic_cast<const LlamadaBase*>(s)) {
         auto c = std::make_unique<LlamadaBase>(); copiaBase(c.get());
         for (const auto& a : n->argumentos) c->argumentos.push_back(copiarExpr(a.get(), modo, entorno));

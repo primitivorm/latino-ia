@@ -163,6 +163,9 @@ struct EstructuraDef;
 struct InterfazDef;
 struct LlamadaBase;
 
+// Declaraciones adelantadas para enumeradores
+struct EnumDef;
+
 // Declaraciones adelantadas para FFI (PLAN_FFI.md)
 struct ExternoBloque;
 struct InseguroBloque;
@@ -211,6 +214,7 @@ struct Visitante {
     virtual void visitar(EsExpr&) {}
     virtual void visitar(AccesoEste&) {}
     virtual void visitar(LlamadaBase&) {}
+    virtual void visitar(EnumDef&) {}  // enumerador: enum Nombre: ... fin
 
     // Sentencias
     virtual void visitar(Programa&) = 0;
@@ -671,6 +675,30 @@ struct AccesoEste : Expresion {
 // base(args...)  (llamada al constructor padre)
 struct LlamadaBase : Sentencia {
     std::vector<ExprPtr> argumentos;
+    LATINO_ACEPTAR
+};
+
+// --- Nodos añadidos para enumeradores --------------------------------------
+
+// enum Nombre:
+//     Miembro1 = valor1,
+//     Miembro2,
+//     ...
+// fin
+//
+// Cada miembro es una constante con nombre cuyo valor es un entero (por
+// defecto, el anterior mas uno, empezando en 0).
+struct EnumMiembro {
+    std::string nombre;
+    long long valor = 0;      // valor entero asignado
+    bool tieneValor = false;  // true si se especifico "= valor" expresamente
+};
+
+struct EnumDef : Sentencia {
+    std::string nombre;
+    std::vector<EnumMiembro> miembros;
+    bool exportado = false;  // PLAN_MODULOS.md: prefijo "exportar" (aceptado sin efecto especial por ahora)
+    bool esDefecto = false;
     LATINO_ACEPTAR
 };
 

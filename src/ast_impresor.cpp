@@ -431,6 +431,19 @@ void ImpresorAST::visitar(InterfazDef& n) {
     --nivel;
 }
 
+void ImpresorAST::visitar(EnumDef& n) {
+    std::string firma = "Enum '" + n.nombre + "'";
+    if (n.exportado) firma += n.esDefecto ? " [exportado por defecto]" : " [exportado]";
+    linea(firma);
+    ++nivel;
+    for (const EnumMiembro& m : n.miembros) {
+        std::string texto = m.nombre;
+        if (m.tieneValor) texto += " = " + std::to_string(m.valor);
+        linea(texto);
+    }
+    --nivel;
+}
+
 void ImpresorAST::visitar(NuevoExpr& n) {
     linea("Nuevo '" + n.clase + "' (" + std::to_string(n.argumentos.size()) + " args)");
     for (auto& a : n.argumentos)

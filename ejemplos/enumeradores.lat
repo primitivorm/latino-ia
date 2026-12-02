@@ -1,0 +1,34 @@
+enum DiasDeLaSemana:
+	Lunes,
+	Martes,
+	Miercoles,
+	Jueves,
+	Viernes,
+	Sabado,
+	Domingo
+fin
+
+hoy = DiasDeLaSemana.Lunes
+
+escribir (hoy)
+#salida: Lunes
+
+enum MesesDelAnio:
+	Enero = 1,
+	Febrero = 2,
+	Marzo = 3,
+	Abril = 4
+fin
+
+escribir (anumero(MesesDelAnio.Marzo))
+#salida: 3
+
+para dia en enum.valores(DiasDeLaSemana)
+	escribir(dia)
+fin
+#salida: Lunes Martes Miercoles Jueves Viernes Sabado Domingo
+
+si DiasDeLaSemana.Lunes == DiasDeLaSemana.Lunes
+	escribir("iguales")
+fin
+#salida: iguales

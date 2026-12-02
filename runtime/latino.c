@@ -745,6 +745,9 @@ void lat_recoger(LatValor extra) {
     gc_desbloquear();
 }
 
+/* Declaración forward: lat_enum_liberar_registro se define más abajo. */
+void lat_enum_liberar_registro(void);
+
 void lat_liberar_todo(void) {
     gc_bloquear();
     if (g_limpiando) { gc_desbloquear(); return; }
@@ -771,6 +774,7 @@ void lat_liberar_todo(void) {
     free(g_temporales);
     g_temporales = NULL;
     g_numTemporales = g_capTemporales = 0;
+    lat_enum_liberar_registro();
     g_limpiando = 0;
     gc_desbloquear();
 }
@@ -1200,6 +1204,7 @@ int lat_obj_es_instancia(LatValor objeto, const char* clase) {
 static double num(LatValor v) {
     if (v.tipo == LAT_NUMERO) return v.como.numero;
     if (v.tipo == LAT_LOGICO) return v.como.logico;
+    if (v.tipo == LAT_ENUM) return v.como.enu->valor;
     if (v.tipo == LAT_CADENA) {
         advertir("Operación aritmética con cadena: se convierte a 0");
     } else if (v.tipo == LAT_LISTA) {
@@ -1293,6 +1298,9 @@ static int son_iguales(LatValor a, LatValor b) {
         return a.como.objeto == b.como.objeto; /* igualdad por identidad */
     if (a.tipo == LAT_PUNTERO && b.tipo == LAT_PUNTERO)
         return a.como.puntero == b.como.puntero; /* igualdad por identidad */
+    if (a.tipo == LAT_ENUM && b.tipo == LAT_ENUM)
+        return strcmp(a.como.enu->tipo, b.como.enu->tipo) == 0 &&
+               strcmp(a.como.enu->miembro, b.como.enu->miembro) == 0;
     return 0;
 }
 
@@ -1318,6 +1326,7 @@ int lat_es_verdadero(LatValor v) {
         case LAT_OBJETO:      return v.como.objeto != NULL; /* objetos son truthy */
         case LAT_MODULO:      return v.como.modulo != NULL;
         case LAT_PUNTERO:     return v.como.puntero != NULL;
+        case LAT_ENUM:        return 1; /* un valor de enumerador es siempre verdad */
     }
     return 0;
 }
@@ -1685,6 +1694,8 @@ char* lat_a_cadena(LatValor v) {
             return dup_cadena("<puntero>");
         case LAT_RANGO:
             return dup_cadena("<rango>");
+        case LAT_ENUM:
+            return dup_cadena(v.como.enu->miembro);
     }
     return dup_cadena("");
 }
@@ -1721,6 +1732,9 @@ LatValor lat_anumero(LatValor v) {
     }
     if (v.tipo == LAT_LOGICO) {
         return lat_numero(v.como.logico ? 1.0 : 0.0);
+    }
+    if (v.tipo == LAT_ENUM) {
+        return lat_numero(v.como.enu->valor);
     }
     if (v.tipo == LAT_CADENA) {
         double d = strtod(v.como.cadena, NULL);
@@ -1770,8 +1784,122 @@ LatValor lat_tipo(LatValor v) {
         case LAT_FUNCION:     return lat_cadena("funcion");
         case LAT_MODULO:      return lat_cadena("modulo");
         case LAT_PUNTERO:     return lat_cadena("puntero");
+        case LAT_ENUM:        return lat_cadena("enum");
     }
     return lat_cadena("desconocido");
+}
+
+/* ------------------------------------------------------------------ */
+/* Enumeradores                                                       */
+/* ------------------------------------------------------------------ */
+
+/* Un valor de enumerador (LAT_ENUM) apunta a un miembro de un registro
+ * estatico. Las cadenas tipo/miembro son literales del programa generado
+ * (o del registro), nunca se liberan, por lo que LAT_ENUM no requiere
+ * rastreo del recolector de bloques. */
+
+typedef struct {
+    const char* tipo;     /* nombre del enumerador (literal estatico) */
+    LatEnum* miembros;
+    size_t n;
+} TipoEnumRegistro;
+
+static TipoEnumRegistro* g_tiposEnum = NULL;
+static size_t g_numTiposEnum = 0;
+
+static TipoEnumRegistro* registro_buscar_o_crear(const char* tipo) {
+    for (size_t i = 0; i < g_numTiposEnum; i++)
+        if (strcmp(g_tiposEnum[i].tipo, tipo) == 0) return &g_tiposEnum[i];
+    TipoEnumRegistro* tmp = (TipoEnumRegistro*)realloc(g_tiposEnum,
+        (g_numTiposEnum + 1) * sizeof(TipoEnumRegistro));
+    if (!tmp) return NULL;
+    g_tiposEnum = tmp;
+    TipoEnumRegistro* t = &g_tiposEnum[g_numTiposEnum++];
+    t->tipo = tipo;
+    t->miembros = NULL;
+    t->n = 0;
+    return t;
+}
+
+static const struct LatEnum* enum_buscar_miembro(const char* tipo, const char* miembro) {
+    for (size_t i = 0; i < g_numTiposEnum; i++) {
+        if (strcmp(g_tiposEnum[i].tipo, tipo) != 0) continue;
+        if (miembro != NULL) {
+            for (size_t j = 0; j < g_tiposEnum[i].n; j++)
+                if (strcmp(g_tiposEnum[i].miembros[j].miembro, miembro) == 0)
+                    return &g_tiposEnum[i].miembros[j];
+        } else {
+            if (g_tiposEnum[i].n > 0) return &g_tiposEnum[i].miembros[0];
+        }
+    }
+    return NULL;
+}
+
+static size_t enum_contar_miembros(const char* tipo) {
+    for (size_t i = 0; i < g_numTiposEnum; i++)
+        if (strcmp(g_tiposEnum[i].tipo, tipo) == 0) return g_tiposEnum[i].n;
+    return 0;
+}
+
+LatValor lat_enum_agregar_miembro(const char* tipo, const char* miembro, double valor) {
+    if (!tipo || !miembro) {
+        abortar("enum: tipo y miembro deben ser cadenas");
+        return lat_nulo();
+    }
+    TipoEnumRegistro* t = registro_buscar_o_crear(tipo);
+    if (!t) return lat_nulo();
+    struct LatEnum* tmp = (struct LatEnum*)realloc(t->miembros,
+        (t->n + 1) * sizeof(struct LatEnum));
+    if (!tmp) return lat_nulo();
+    t->miembros = tmp;
+    t->miembros[t->n].tipo = t->tipo;
+    t->miembros[t->n].miembro = miembro; /* literal estatico */
+    t->miembros[t->n].valor = valor;
+    t->n++;
+    return lat_nulo();
+}
+
+LatValor lat_enum_obtener(const char* tipo, const char* miembro) {
+    if (!tipo || !miembro) return lat_nulo();
+    const struct LatEnum* m = enum_buscar_miembro(tipo, miembro);
+    if (!m) return lat_nulo();
+    LatValor r;
+    r.tipo = LAT_ENUM;
+    r.como.enu = (struct LatEnum*)m; /* apunta al registro estatico */
+    return r;
+}
+
+LatValor lat_enum_valores(const char* tipo) {
+    if (!tipo) return lat_nulo();
+    size_t n = enum_contar_miembros(tipo);
+    if (n == 0) return lat_nulo();
+    LatValor* args = (LatValor*)malloc(sizeof(LatValor) * n);
+    if (!args) return lat_nulo();
+    size_t idx = 0;
+    for (size_t i = 0; i < g_numTiposEnum && idx < n; i++) {
+        if (strcmp(g_tiposEnum[i].tipo, tipo) != 0) continue;
+        for (size_t j = 0; j < g_tiposEnum[i].n; j++) {
+            args[idx].tipo = LAT_ENUM;
+            args[idx].como.enu = (struct LatEnum*)&g_tiposEnum[i].miembros[j];
+            idx++;
+        }
+        break;
+    }
+    LatValor r = lat_lista_de_args(n, args);
+    free(args);
+    return r;
+}
+
+int lat_es_enum(LatValor v) {
+    return v.tipo == LAT_ENUM;
+}
+
+void lat_enum_liberar_registro(void) {
+    for (size_t i = 0; i < g_numTiposEnum; i++)
+        free(g_tiposEnum[i].miembros);
+    free(g_tiposEnum);
+    g_tiposEnum = NULL;
+    g_numTiposEnum = 0;
 }
 
 void lat_imprimirf_args(size_t n, const LatValor* args) {

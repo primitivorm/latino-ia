@@ -387,6 +387,18 @@ void ImpresorFuente::imprimirSentencia(const Sentencia* s) {
             nivel--;
         }
         linea("fin");
+    } else if (auto* n = dynamic_cast<const EnumDef*>(s)) {
+        salida << "enum " << n->nombre << ":\n";
+        nivel++;
+        for (size_t i = 0; i < n->miembros.size(); i++) {
+            sangria();
+            salida << n->miembros[i].nombre;
+            if (n->miembros[i].tieneValor)
+                salida << " = " << n->miembros[i].valor;
+            salida << '\n';
+        }
+        nivel--;
+        linea("fin");
     } else {
         salida << "/*sentencia*/\n";
     }

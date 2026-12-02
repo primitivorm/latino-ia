@@ -218,6 +218,7 @@ void GeneradorC::recolectarTipos(Programa& programa) {
     clases.clear();
     estructuras.clear();
     interfaces.clear();
+    enumeradores.clear();
     for (auto& s : programa.sentencias) {
         if (auto* c = dynamic_cast<ClaseDef*>(s.get()))
             clases[c->nombre] = c;
@@ -225,6 +226,8 @@ void GeneradorC::recolectarTipos(Programa& programa) {
             estructuras[e->nombre] = e;
         else if (auto* i = dynamic_cast<InterfazDef*>(s.get()))
             interfaces[i->nombre] = i;
+        else if (auto* e = dynamic_cast<EnumDef*>(s.get()))
+            enumeradores[e->nombre] = e;
     }
 }
 
@@ -528,6 +531,10 @@ std::string GeneradorC::genExpr(Expresion* e) {
         return "lat_nulo()";
     }
     if (auto* n = dynamic_cast<Identificador*>(e)) {
+        // Un nombre de enumerador usado como valor se reduce a la cadena
+        // con su nombre (p.ej. argumento de enum.valores(DiasDeLaSemana)).
+        if (enumeradores.count(n->nombre))
+            return "lat_cadena(\"" + escaparCadena(n->nombre) + "\")";
         auto it = funciones.find(n->nombre);
         if (it != funciones.end())
             return "lat_funcion_nueva(" + funModuloC(n->nombre) + ")";
@@ -560,6 +567,11 @@ std::string GeneradorC::genExpr(Expresion* e) {
                genExpr(n->indice.get()) + ")";
     }
     if (auto* n = dynamic_cast<AccesoMiembro*>(e)) {
+        // Acceso a miembro de un enumerador: DiasDeLaSemana.Lunes
+        if (auto* obj = dynamic_cast<Identificador*>(n->objeto.get()))
+            if (enumeradores.count(obj->nombre))
+                return "lat_enum_obtener(\"" + escaparCadena(obj->nombre) +
+                       "\", \"" + escaparCadena(n->miembro) + "\")";
         // Acceso por punto: una llave ausente da "" (a diferencia de d["x"]).
         return "lat_obtener_miembro(" + genExpr(n->objeto.get()) +
                ", lat_cadena(\"" + escaparCadena(n->miembro) + "\"))";
@@ -807,6 +819,17 @@ std::string GeneradorC::genLlamada(Llamada* ll) {
     // Llamada de librería: cadena.xxx(args), lista.xxx(args), etc.
     if (auto* am = dynamic_cast<AccesoMiembro*>(ll->destino.get())) {
         if (auto* obj = dynamic_cast<Identificador*>(am->objeto.get())) {
+            // enum.valores(Tipo): devuelve la lista de todos los miembros
+            // del enumerador (cada uno es un valor LAT_ENUM).
+            if (obj->nombre == "enum" && am->miembro == "valores") {
+                if (ll->argumentos.size() != 1)
+                    return "lat_nulo()";
+                if (auto* id = dynamic_cast<Identificador*>(ll->argumentos[0].get()))
+                    if (enumeradores.count(id->nombre))
+                        return "lat_enum_valores(\"" + escaparCadena(id->nombre) + "\")";
+                return "lat_nulo()";
+            }
+
             static const char* LIBS[] = {
                 "cadena", "lista", "dic", "diccionario", "mate", "sis", "archivo", "paquete",
                 "hilos", nullptr
@@ -1658,6 +1681,16 @@ void GeneradorC::generarCuerpo(Programa& programa) {
     emitir("int main(int argc, char *argv[]) {");
     ++indentacion;
     emitir("lat_set_args(argc, argv);");
+
+    // Registrar los miembros de cada enumerador antes de cualquier sentencia,
+    // para que `enum.valores(Tipo)` y `Tipo.Miembro` resuelvan desde el inicio.
+    for (const auto& [nombre, e] : enumeradores) {
+        for (const EnumMiembro& m : e->miembros)
+            emitir("lat_enum_agregar_miembro(\"" + escaparCadena(nombre) +
+                   "\", \"" + escaparCadena(m.nombre) +
+                   "\", " + std::to_string(m.valor) + ");");
+    }
+    if (!enumeradores.empty()) emitir("");
 
     std::set<std::string> raicesMain;
     for (const std::string& v : vars) raicesMain.insert(GeneradorC::varC(v));

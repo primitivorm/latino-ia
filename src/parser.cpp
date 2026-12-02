@@ -353,6 +353,7 @@ SentPtr Parser::parseSentencia() {
         if (p == "clase")    return parseClase();
         if (p == "estructura") return parseEstructura();
         if (p == "interfaz")  return parseInterfaz();
+        if (p == "enum")     return parseEnum();
         if (p == "abstracto") {
             // lookahead: abstracto clase ...
             avanzar();
@@ -1602,6 +1603,15 @@ ExprPtr Parser::parsePrimario() {
             return parseFuncionAnonima();
         if (tk.lexeme == "quote")
             return parseQuote();
+        // `enum` es un pseudo-espacio de nombres usado solo como objetivo de
+        // `enum.valores(Tipo)`; por si mismo no es un valor expresable.
+        if (tk.lexeme == "enum") {
+            avanzar();
+            auto n = std::make_unique<Identificador>();
+            n->nombre = "enum";
+            n->linea = tk.line;
+            return n;
+        }
         error("expresión inesperada: palabra reservada '" + tk.lexeme + "'");
     }
 
@@ -2037,5 +2047,67 @@ SentPtr Parser::parseInterfaz() {
     nodo->nombre = nombre;
     nodo->genericos = std::move(genericos);
     nodo->metodos = std::move(metodos);
+    return nodo;
+}
+
+SentPtr Parser::parseEnum() {
+    int l = actual.line;
+    avanzar();  // consume 'enum'
+    if (actual.type != TokenType::Identificador)
+        error("se esperaba el nombre del enumerador después de 'enum'");
+
+    auto nodo = std::make_unique<EnumDef>();
+    nodo->linea = l;
+    nodo->nombre = actual.lexeme;
+    avanzar();
+
+    // El ':' despues del nombre es opcional (la sintaxis lo muestra, pero no
+    // aporta informacion; se consume si esta presente).
+    if (esOperador(":"))
+        avanzar();
+
+    saltarNuevasLineas();
+
+    long long siguienteValor = 0;
+    while (!esReservada("fin") && !esEOF()) {
+        if (actual.type != TokenType::Identificador)
+            error("se esperaba el nombre de un miembro del enumerador");
+
+        EnumMiembro miembro;
+        miembro.nombre = actual.lexeme;
+        avanzar();
+
+        bool negativo = false;
+        if (esOperador("=")) {
+            avanzar();
+            if (esOperador("-")) {
+                negativo = true;
+                avanzar();
+            }
+            if (actual.type != TokenType::Entero)
+                error("se esperaba un valor entero para el miembro '" + miembro.nombre + "'");
+            miembro.valor = std::stoll(actual.lexeme);
+            if (negativo) miembro.valor = -miembro.valor;
+            miembro.tieneValor = true;
+            siguienteValor = miembro.valor + 1;
+            avanzar();
+        } else {
+            miembro.valor = siguienteValor;
+            miembro.tieneValor = false;
+            siguienteValor++;
+        }
+
+        nodo->miembros.push_back(std::move(miembro));
+
+        saltarNuevasLineas();
+        if (esDelimitador(",")) {
+            avanzar();
+            saltarNuevasLineas();
+            continue;
+        }
+        break;
+    }
+
+    esperarReservada("fin");
     return nodo;
 }

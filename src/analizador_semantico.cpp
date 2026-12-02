@@ -31,6 +31,7 @@ bool AnalizadorSemantico::analizar(Programa& programa) {
     funciones.clear();
     funcionesExternas.clear();
     tipos.clear();
+    enums.clear();
     constantes.clear();
     errores.clear();
     profundidadBucle = profundidadFuncion = profundidadVariadica = profundidadInseguro = 0;
@@ -253,6 +254,7 @@ std::string AnalizadorSemantico::nombreClaseEstaticaAcceso(Expresion* e) const {
 void AnalizadorSemantico::usarIdentificador(const std::string& nombre, int linea) {
     if (estaDeclarada(nombre)) return;
     if (funciones.count(nombre)) return;  // nombre de función usado como valor
+    if (estaEnumDefinida(nombre)) return; // nombre de un enumerador usado como tipo/valor
     if (esIncorporada(nombre)) return;
     // Nota: los namespaces de librería (cadena, lista, etc.) se filtran en
     // visitar(AccesoMiembro&), NO aquí, para que `lista[0]` sin declarar siga
@@ -675,6 +677,37 @@ void AnalizadorSemantico::recolectarTipos(Programa& programa) {
     }
 }
 
+void AnalizadorSemantico::recolectarEnums(Programa& programa) {
+    for (auto& s : programa.sentencias) {
+        if (auto* e = dynamic_cast<EnumDef*>(s.get())) {
+            if (enums.count(e->nombre)) {
+                agregarError(e->linea, "el enumerador '" + e->nombre + "' ya esta definido");
+                continue;
+            }
+            EnumInfo info;
+            info.linea = e->linea;
+            std::unordered_set<std::string> nombresMiembros;
+            for (const EnumMiembro& m : e->miembros) {
+                if (!nombresMiembros.insert(m.nombre).second)
+                    agregarError(e->linea,
+                                 "miembro duplicado '" + m.nombre + "' en el enumerador '" + e->nombre + "'");
+                info.miembros.push_back({m.nombre, m.valor});
+            }
+            enums[e->nombre] = std::move(info);
+        }
+    }
+}
+
+bool AnalizadorSemantico::estaEnumDefinida(const std::string& nombre) const {
+    return enums.count(nombre) > 0;
+}
+
+const AnalizadorSemantico::EnumInfo* AnalizadorSemantico::obtenerEnum(
+    const std::string& nombre) const {
+    auto it = enums.find(nombre);
+    return it != enums.end() ? &it->second : nullptr;
+}
+
 // ---------------------------------------------------------------------------
 // Expresiones
 // ---------------------------------------------------------------------------
@@ -730,10 +763,22 @@ static bool esLiteralEntero(Expresion* e, long& out) {
 
 void AnalizadorSemantico::visitar(AccesoMiembro& n) {
     if (!n.objeto) return;
-    // Si el objeto es el nombre de una librería o de un tipo POO (acceso a un
-    // miembro estático), no es una variable; omitir el chequeo.
-    if (auto* id = dynamic_cast<Identificador*>(n.objeto.get()))
+    // Si el objeto es el nombre de una librería, de un tipo POO o de un
+    // enumerador (acceso a un miembro estático / constante del enumerador),
+    // no es una variable; omitir el chequeo de variable no declarada.
+    if (auto* id = dynamic_cast<Identificador*>(n.objeto.get())) {
         if (esLibreria(id->nombre) || estaTipoDefinido(id->nombre)) return;
+        if (estaEnumDefinida(id->nombre)) {
+            const EnumInfo* info = obtenerEnum(id->nombre);
+            bool existe = false;
+            for (const EnumMiembroInfo& m : info->miembros)
+                if (m.nombre == n.miembro) { existe = true; break; }
+            if (!existe)
+                agregarError(n.linea,
+                             "miembro '" + n.miembro + "' no existe en el enumerador '" + id->nombre + "'");
+            return;
+        }
+    }
     n.objeto->aceptar(*this);
 
     // PLAN_POO.md (Reto 6 / 4.10): control de acceso "mejor esfuerzo". 'este.X'
@@ -897,6 +942,21 @@ void AnalizadorSemantico::visitar(Llamada& n) {
             agregarError(id->linea, "función no definida '" + nombre + "'");
         }
     } else if (n.destino) {
+        // enum.valores(Tipo): "enum" es un pseudo-espacio de nombres, no una
+        // variable; solo se valida la aridad y que el argumento nombre un
+        // enumerador definido.
+        if (auto* am = dynamic_cast<AccesoMiembro*>(n.destino.get()))
+            if (auto* obj = dynamic_cast<Identificador*>(am->objeto.get()))
+                if (obj->nombre == "enum" && am->miembro == "valores") {
+                    if (n.argumentos.size() != 1)
+                        agregarError(n.linea,
+                                     "enum.valores espera exactamente 1 argumento (el nombre del enumerador)");
+                    else if (auto* id = dynamic_cast<Identificador*>(n.argumentos[0].get()))
+                        if (!estaEnumDefinida(id->nombre))
+                            agregarError(n.linea,
+                                         "enumerador desconocido '" + id->nombre + "' en enum.valores");
+                    return;
+                }
         n.destino->aceptar(*this);
     }
 }
@@ -1186,10 +1246,17 @@ void AnalizadorSemantico::visitar(InterfazDef& n) {
     salirGenericos();
 }
 
+void AnalizadorSemantico::visitar(EnumDef&) {
+    // El enumerador ya fue validado en recolectarEnums (nombre duplicado y
+    // miembros duplicados). Los valores son siempre enteros (el parser lo
+    // garantiza) y los valores por defecto los calcula el parser.
+}
+
 void AnalizadorSemantico::visitar(Programa& n) {
     entrarAmbito();
     recolectarFunciones(n);
     recolectarTipos(n);
+    recolectarEnums(n);
     for (auto& s : n.sentencias)
         if (s) s->aceptar(*this);
     salirAmbito();

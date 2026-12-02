@@ -60,6 +60,9 @@ public:
     void visitar(AccesoEste&) override;
     void visitar(LlamadaBase&) override;
 
+    // Enumeradores
+    void visitar(EnumDef&) override;
+
     // FFI con C (PLAN_FFI.md)
     void visitar(ExternoBloque&) override;
     void visitar(InseguroBloque&) override;
