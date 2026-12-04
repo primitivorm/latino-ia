@@ -25,7 +25,7 @@ El código C generado enlaza con `runtime/latino.c` y las librerías de `runtime
 | `runtime/libs/` | Librerías estándar en C: `cadena`, `lista`, `dic`, `mate`, `sis`, `archivo`, `paquete` |
 | `ejemplos/` | Programas `.lat` con anotación `#salida:` para pruebas E2E |
 | `tests/` | Suites de prueba unitarias y E2E (CTest) |
-| `input/` | Planes de trabajo (`PLAN_BASE.md`, `PLAN_LIBS.md`, `PLAN_POO.md`, `PLAN_LLVM.md`, `PLAN_MACROS.md`) |
+| `input/` | Planes de trabajo (`PLAN_BASE.md`, `PLAN_LIBS.md`, `PLAN_POO.md`, `PLAN_LLVM.md`, `PLAN_MACROS.md`, `PLAN_EXCEPCIONES.md`) |
 
 ## Cómo construir
 
@@ -638,6 +638,65 @@ Hallazgos importantes de la implementación:
 
 Verificado con LLVM 18 real: `ctest` completo en serie, 153/153 en verde, con
 `test_hilos_e2e` y sus variantes C/LLVM, `e2e_hilos` y modo `--jit`.
+
+## Excepciones estilo TypeScript (input/PLAN_EXCEPCIONES.md)
+
+Latino tiene excepciones **unchecked** (no verificadas): el compilador no
+exige envolver llamadas en `intentar/atrapar`. El error solo ocurre en
+runtime si se ejecuta `lanzar`. La anotación `@lanzar` es solo documentación
+para IDEs/linters y no afecta a la compilación.
+
+Sintaxis:
+
+```latino
+lanzar expresion                    // lanza una excepción
+intentar { ... }                    // bloque de intento
+atrapar (ident : TipoClase?) { ... }  // captura opcionalmente tipada
+atrapar (ident) { ... }              // captura cualquier tipo
+finalmente { ... }                  // bloque opcional, siempre se ejecuta
+fin
+```
+
+Ejemplo:
+
+```latino
+clase Error
+    fun Error(mensaje: cadena)
+        este.mensaje = mensaje
+    fin
+fin
+
+intentar
+    lanzar nuevo Error("Algo salió mal")
+atrapar (e: Error)
+    escribir("Capturado: " .. e.mensaje)
+fin
+
+escribir("Continuando")
+# salida: Capturado: Algo salió mal
+#         Continuando
+```
+
+Hallazgos importantes de la implementación:
+
+- `setjmp` se emite **directamente** en el código C generado (no vía función
+  auxiliar), para que `longjmp` desde `lat_lanzar()` restaure el marco correcto.
+- `fflush(stdout)` se llama antes de `longjmp` para no perder output
+  bufferizado.
+- `#pragma optimize("", off)` en `lat_lanzar()` para evitar problemas de
+  `setjmp`/`longjmp` con optimizaciones en MSVC.
+- `g_excepcion_valor` se resetea a `lat_nulo()` en `lat_intentar_pop()` para
+  evitar referencias colgantes.
+- `lat_intentar_push()` retorna el índice del contexto de salto; el código
+  generado llama a `setjmp(g_excepcion_buf[idx])` directamente.
+- Las variables de captura (`atrapar (e: Error)`) se declaran como `LatValor`
+  antes del `if/else` de `setjmp` para estar en scope en ambas ramas.
+- `parseMacro()` y la invocación `@macro` aceptan palabras reservadas como
+  nombres de macro (p. ej. `macro lanzar(x)` y `@lanzar 7`).
+
+Verificado con C backend: `test_excepciones` (26 comprobaciones, 0 fallos) y
+`ejemplos/excepciones.lat` (E2E con `#salida:`). El backend LLVM queda
+pendiente de implementación (E7 del plan).
 
 ## Ramas y PRs
 

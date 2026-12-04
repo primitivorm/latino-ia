@@ -49,6 +49,7 @@ al estilo de Rust (`externo`/`inseguro`, ver [FFI con C](#ffi-con-c-al-estilo-de
 | 32   | FFI con C al estilo de Rust: `externo` / `inseguro` — ver [FFI con C](#ffi-con-c-al-estilo-de-rust) (F1-F8 completas) | #49–#56 |
 | 34   | Funciones como valores en diccionarios (callables/triggers) y acceso miembro `.longitud()` a listas y diccionarios | #87 |
 | 35   | Múltiples valores de retorno (estilo Go): `retornar v1, v2` y asignación múltiple `a, b = f()` | #91 |
+| 36   | Excepciones estilo TypeScript: `lanzar` / `intentar` / `atrapar` / `finalmente` (unchecked, sin exigencia de compilación) | #92 |
 
 ## Estrategia
 
@@ -70,7 +71,7 @@ El código C generado enlaza con `runtime/latino.c` y las librerías de
 | `runtime/libs/`   | Librerías estándar en C: `cadena`, `lista`, `dic`, `mate`, `sis`, `archivo`, `paquete`. |
 | `ejemplos/`       | Programas `.lat` de ejemplo con anotaciones `#salida:` para pruebas E2E. |
 | `tests/`          | Suites de prueba unitarias y E2E (CTest). |
-| `input/`          | Planes de trabajo ([PLAN_BASE.md](input/PLAN_BASE.md), [PLAN_LIBS.md](input/PLAN_LIBS.md), [PLAN_POO.md](input/PLAN_POO.md), [PLAN_TIPADO.md](input/PLAN_TIPADO.md), [PLAN_LLVM.md](input/PLAN_LLVM.md), [PLAN_MODULOS.md](input/PLAN_MODULOS.md), [PLAN_GENERICOS.md](input/PLAN_GENERICOS.md), [PLAN_FFI.md](input/PLAN_FFI.md)). |
+| `input/`          | Planes de trabajo ([PLAN_BASE.md](input/PLAN_BASE.md), [PLAN_LIBS.md](input/PLAN_LIBS.md), [PLAN_POO.md](input/PLAN_POO.md), [PLAN_TIPADO.md](input/PLAN_TIPADO.md), [PLAN_LLVM.md](input/PLAN_LLVM.md), [PLAN_MODULOS.md](input/PLAN_MODULOS.md), [PLAN_GENERICOS.md](input/PLAN_GENERICOS.md), [PLAN_FFI.md](input/PLAN_FFI.md), [PLAN_EXCEPCIONES.md](input/PLAN_EXCEPCIONES.md)). |
 | `SINTAXIS.md`     | Especificación completa del lenguaje (fuente de verdad). |
 
 ## Construir

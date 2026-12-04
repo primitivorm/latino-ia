@@ -1340,6 +1340,67 @@ void GeneradorC::genSentenciaImpl(Sentencia* s) {
         emitir("lat_hilo_salir(" + c + ");");
         return;
     }
+    // --- Excepciones (input/PLAN_EXCEPCIONES.md) ---
+    if (auto* ln = dynamic_cast<Lanzar*>(s)) {
+        emitir("lat_lanzar(" + genExpr(ln->excepcion.get()) + ");");
+        return;
+    }
+    if (auto* ia = dynamic_cast<IntentarAtrapar*>(s)) {
+        std::string exc = nuevoTemp();
+        std::string idx = nuevoTemp();
+        // Declarar la celda de excepción y las variables de captura antes del if/else.
+        emitir("LatValor " + exc + " = lat_nulo();");
+        for (auto& cap : ia->capturas)
+            emitir("LatValor " + GeneradorC::varC(cap.variable) + " = lat_nulo();");
+        // Empujar contexto y hacer setjmp directamente (no vía función, para
+        // que longjmp desde lat_lanzar restaure el marco correcto -- ver nota
+        // en PLAN_EXCEPCIONES.md y en runtime/latino.c).
+        emitir("int " + idx + " = lat_intentar_push();");
+        emitir("if (setjmp(g_excepcion_buf[" + idx + "]) == 0) {");
+        ++indentacion;
+        genBloque(ia->intento);
+        --indentacion;
+        emitir("} else {");
+        ++indentacion;
+        emitir(exc + " = lat_obtener_excepcion();");
+        emitir("lat_raices_empujar_temporal(&" + exc + ");");
+        bool primero = true;
+        for (auto& cap : ia->capturas) {
+            std::string cond;
+            if (cap.tipoClase.empty()) {
+                cond = "1";  // atrapar cualquier tipo
+            } else {
+                cond = exc + ".tipo == LAT_OBJETO && lat_obj_es_instancia(" +
+                       exc + ", \"" + escaparCadena(cap.tipoClase) + "\")";
+            }
+            if (primero) {
+                emitir("if (" + cond + ") {");
+                primero = false;
+            } else {
+                emitir("} else if (" + cond + ") {");
+            }
+            ++indentacion;
+            emitir(GeneradorC::varC(cap.variable) + " = " + exc + ";");
+            genBloque(cap.cuerpo);
+            --indentacion;
+            emitir("}");
+        }
+        // Cada captura ya cerró su propio bloque con el emitir("}") de arriba.
+        emitir("lat_raices_sacar_temporal();");
+        --indentacion;
+        emitir("}");
+        // lat_intentar_pop se llama una sola vez tras el if/else completo.
+        emitir("lat_intentar_pop();");
+        // bloque finalmente (opcional): se ejecuta siempre.
+        if (!ia->finalmente.empty()) {
+            emitir("{");
+            ++indentacion;
+            genBloque(ia->finalmente);
+            --indentacion;
+            emitir("}");
+        }
+        return;
+    }
     // FuncionDef, ExternoBloque u otros: no se emiten dentro de un bloque
     // (ExternoBloque ya se recolectó en recolectarExterno/generar(), igual
     // que un FuncionDef anidado tampoco se registra).

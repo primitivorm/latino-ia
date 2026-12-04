@@ -11,6 +11,7 @@
 
 #include <ctype.h>
 #include <math.h>
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -473,6 +474,62 @@ static LAT_THREAD_LOCAL size_t g_capTemporales = 0;
 static size_t g_marcosActivos = 0;  /* global, protegido por g_gcMutex */
 static int g_registroInicializado = 0;
 static int g_limpiando = 0;
+
+/* ================================================================
+ * Excepciones (input/PLAN_EXCEPCIONES.md)
+ *
+ * Mecanismo de salto no local para lanzar/atrapar. Todas las excepciones
+ * son unchecked: el compilador no exige intentar/atrapar.
+ *
+ * g_excepcion_buf: pila de contextos setjmp para intentos anidados.
+ * g_excepcion_valor: valor de excepción pendiente (establecido por lat_lanzar).
+ * ================================================================ */
+#define LAT_MAX_INTENTOS 32
+jmp_buf g_excepcion_buf[LAT_MAX_INTENTOS];
+int g_excepcion_tope = -1;
+LatValor g_excepcion_valor;  /* valor lanzado, válido tras longjmp */
+
+/* Empuja un contexto de salto (incrementa el tope) y retorna el índice.
+ * El código generado debe llamar a setjmp(g_excepcion_buf[idx]) directamente. */
+int lat_intentar_push(void) {
+    if (g_excepcion_tope + 1 >= LAT_MAX_INTENTOS) {
+        fprintf(stderr, "Error de ejecución: demasiados bloques intentar anidados\n");
+        exit(1);
+    }
+    g_excepcion_tope++;
+    return g_excepcion_tope;
+}
+
+/* Saca el contexto de salto del tope de la pila. */
+void lat_intentar_pop(void) {
+    if (g_excepcion_tope >= 0) {
+        g_excepcion_valor = lat_nulo();  /* evitar referencia colgada */
+        g_excepcion_tope--;
+    }
+}
+
+/* Obtiene el valor de excepción lanzado por lat_lanzar(). */
+LatValor lat_obtener_excepcion(void) {
+    return g_excepcion_valor;
+}
+
+/* Lanza una excepción: guarda el valor y salta al contexto de intento más
+ * reciente. Si no hay intento activo, termina el programa. */
+#pragma optimize("", off)
+void lat_lanzar(LatValor valor) {
+    g_excepcion_valor = valor;
+    if (g_excepcion_tope < 0) {
+        char* s = lat_a_cadena(valor);
+        fprintf(stderr, "Excepción no capturada: %s\n", s);
+        free(s);
+        exit(1);
+    }
+    /* Vaciar stdout antes del longjmp para que los mensajes escritos
+     * con escribir/imprimir antes del lanzar no se pierdan. */
+    fflush(stdout);
+    longjmp(g_excepcion_buf[g_excepcion_tope], 1);
+}
+#pragma optimize("", on)
 
 /* PLAN_HILOS: el GC es global; todas las API públicas que lo tocan adquieren
  * este mutex. Las funciones que lo toman no se anidan entre sí (lat_recoger

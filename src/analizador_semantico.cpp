@@ -1556,3 +1556,20 @@ void AnalizadorSemantico::visitar(Retornar& n) {
     for (auto& v : n.valores)
         if (v) v->aceptar(*this);
 }
+
+void AnalizadorSemantico::visitar(Lanzar& n) {
+    if (n.excepcion) n.excepcion->aceptar(*this);
+    // Chequeo suave: todo es unchecked en Latino. No se exige intentar/atrapar
+    // ni se valiza que el operando sea una subclase de Error.
+}
+
+void AnalizadorSemantico::visitar(IntentarAtrapar& n) {
+    analizarBloque(n.intento);
+    for (auto& cap : n.capturas) {
+        entrarAmbito();
+        declararVariable(cap.variable, TipoAnotado::Objeto, n.linea);
+        analizarBloque(cap.cuerpo);
+        salirAmbito();
+    }
+    analizarBloque(n.finalmente);
+}

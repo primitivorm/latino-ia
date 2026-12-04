@@ -68,6 +68,18 @@ void colectar(Sentencia* s, std::set<std::string>& out, const Filtro& filtro) {
         colectarLista(bl->cuerpo, out, filtro);
         return;
     }
+    // --- Excepciones (input/PLAN_EXCEPCIONES.md) ---
+    if (auto* ln = dynamic_cast<Lanzar*>(s)) {
+        // lanzar excepcion: no declara variables locales
+        return;
+    }
+    if (auto* ia = dynamic_cast<IntentarAtrapar*>(s)) {
+        colectarLista(ia->intento, out, filtro);
+        for (auto& cap : ia->capturas)
+            colectarLista(cap.cuerpo, out, filtro);
+        colectarLista(ia->finalmente, out, filtro);
+        return;
+    }
     if (auto* h = dynamic_cast<HiloDef*>(s)) {
         Asignacion asignacionImplicita;
         if (filtro(asignacionImplicita)) out.insert(h->nombre);

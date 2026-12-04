@@ -1,0 +1,17 @@
+clase Error
+    fun Error(mensaje: cadena)
+        este.mensaje = mensaje
+    fin
+fin
+
+intentar
+    lanzar nuevo Error("Algo salio mal")
+atrapar (e: Error)
+    escribir("Capturado: " .. e.mensaje)
+fin
+
+escribir("Continuando")
+
+#salida:
+# Capturado: Algo salio mal
+# Continuando
