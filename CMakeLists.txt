@@ -97,14 +97,12 @@ if(LATINO_LLVM_BACKEND)
 endif()
 
 # Fase L10 (ver input/PLAN_LLVM.md, Decisión 4): modo --jit. El runtime +
-# las 7 bibliotecas se compilan una segunda vez aquí y se cargan JUNTO a
+# las 7 bibliotecas se compilan como biblioteca dinámica y se enlazan con
 # latino.exe (ver src/CMakeLists.txt) -- distinto del uso normal, donde
 # invocador_c.cpp los recompila desde cero en cada invocación para el
-# ejecutable del USUARIO. El propósito de esta copia es que sus símbolos
-# lat_* sean resolubles en el propio proceso de latino.exe, para que
-# llvm::orc::DynamicLibrarySearchGenerator::GetForCurrentProcess() los
-# encuentre por nombre. Solo se agrega si el backend LLVM está habilitado --
-# el modo --jit no existe sin él.
+# ejecutable del USUARIO. En Linux/macOS, ORC resuelve los símbolos desde
+# esta dependencia ya cargada; en Windows, la copia junto al ejecutable se
+# carga explícitamente por ruta. Solo se agrega si LLVM está habilitado.
 #
 # Hallazgo real (no anticipado en el texto original de la Decisión 4): en
 # Windows, GetForCurrentProcess() resuelve símbolos vía GetProcAddress()
@@ -125,9 +123,10 @@ endif()
 # todo símbolo de función del target en Windows, sin necesitar un .def a
 # mano para las ~185 funciones del runtime; no-op en Linux/macOS, donde los
 # símbolos de una biblioteca dinámica ya son visibles por defecto). Cargada
-# implícitamente al iniciar latino.exe (enlace dinámico normal), sus
-# símbolos exportados sí quedan dentro del conjunto de módulos que
-# GetForCurrentProcess() enumera. El nombre del target se conserva
+# implícitamente al iniciar latino.exe (enlace dinámico normal); ORC carga
+# explícitamente esa DLL por ruta para acceder a sus símbolos exportados.
+# En Linux/macOS, la dependencia dinámica ya cargada se obtiene mediante
+# GetForCurrentProcess(). El nombre del target se conserva
 # (`latino_runtime_estatico`) porque es el que fija la Decisión 4 del plan;
 # lo que cambió es CÓMO se enlaza dentro de latino.exe, no su propósito.
 if(LATINO_LLVM_BACKEND)

@@ -6,6 +6,7 @@
 #include <iostream>
 
 #include <llvm/IR/Function.h>
+#include <llvm/IR/Instructions.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
@@ -29,6 +30,22 @@ RuntimeAbiLLVM::~RuntimeAbiLLVM() = default;
 
 llvm::StructType* RuntimeAbiLLVM::tipoLatValor() const {
     return llvm::StructType::getTypeByName(modulo_->getContext(), "struct.LatValor");
+}
+
+llvm::Function* RuntimeAbiLLVM::declararSetjmp(llvm::Module& destino) const {
+    const llvm::Function* probe = modulo_->getFunction("lat_abi_probe_setjmp");
+    if (!probe) return nullptr;
+
+    for (const llvm::BasicBlock& bloque : *probe) {
+        for (const llvm::Instruction& instruccion : bloque) {
+            const auto* llamada = llvm::dyn_cast<llvm::CallBase>(&instruccion);
+            if (!llamada) continue;
+            const llvm::Function* funcion = llamada->getCalledFunction();
+            if (funcion && !funcion->isIntrinsic())
+                return declarar(destino, funcion->getName().str());
+        }
+    }
+    return nullptr;
 }
 
 llvm::Function* RuntimeAbiLLVM::declarar(llvm::Module& destino, const std::string& nombre) const {
