@@ -31,6 +31,12 @@ LatValor lat_valor_layout_probe(LatValor v) {
     return v;
 }
 
+/* Materializa en el ABI importado el símbolo nativo que implementa setjmp
+ * y el layout exportado de g_excepcion_buf. */
+int lat_abi_probe_setjmp(int indice) {
+    return setjmp(g_excepcion_buf[indice]);
+}
+
 /* Referencia (sin llamar) todas las funciones del runtime para forzar a
  * Clang a emitir un 'declare' de cada una en el IR resultante — un simple
  * #include no genera 'declare' para símbolos que nunca se referencian. */
@@ -153,6 +159,10 @@ void lat_abi_referenciar_todo(void) {
     (void)lat_imprimirf;
     (void)lat_imprimirf_args;
     (void)lat_incluir;
+    (void)lat_intentar_push;
+    (void)lat_intentar_pop;
+    (void)lat_obtener_excepcion;
+    (void)lat_lanzar;
     (void)lat_leer;
     (void)lat_limpiar;
     (void)lat_lista_agregar;

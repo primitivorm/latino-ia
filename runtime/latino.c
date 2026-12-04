@@ -475,6 +475,9 @@ static size_t g_marcosActivos = 0;  /* global, protegido por g_gcMutex */
 static int g_registroInicializado = 0;
 static int g_limpiando = 0;
 
+static void gc_bloquear(void);
+static void gc_desbloquear(void);
+
 /* ================================================================
  * Excepciones (input/PLAN_EXCEPCIONES.md)
  *
@@ -488,6 +491,8 @@ static int g_limpiando = 0;
 jmp_buf g_excepcion_buf[LAT_MAX_INTENTOS];
 int g_excepcion_tope = -1;
 LatValor g_excepcion_valor;  /* valor lanzado, válido tras longjmp */
+static MarcoRaices* g_excepcion_raices[LAT_MAX_INTENTOS];
+static size_t g_excepcion_temporales[LAT_MAX_INTENTOS];
 
 /* Empuja un contexto de salto (incrementa el tope) y retorna el índice.
  * El código generado debe llamar a setjmp(g_excepcion_buf[idx]) directamente. */
@@ -497,6 +502,8 @@ int lat_intentar_push(void) {
         exit(1);
     }
     g_excepcion_tope++;
+    g_excepcion_raices[g_excepcion_tope] = g_raices;
+    g_excepcion_temporales[g_excepcion_tope] = g_numTemporales;
     return g_excepcion_tope;
 }
 
@@ -513,6 +520,24 @@ LatValor lat_obtener_excepcion(void) {
     return g_excepcion_valor;
 }
 
+static void lat_excepcion_desenrollar_raices(int indice) {
+    MarcoRaices* marcoObjetivo = g_excepcion_raices[indice];
+    while (g_raices != marcoObjetivo) {
+        MarcoRaices* marco = g_raices;
+        if (!marco) {
+            fprintf(stderr, "Error interno: pila de raices inconsistente al lanzar excepcion\n");
+            exit(1);
+        }
+        g_raices = marco->sig;
+        g_numTemporales = marco->baseTemporales;
+        gc_bloquear();
+        if (g_marcosActivos > 0) g_marcosActivos--;
+        gc_desbloquear();
+        free(marco);
+    }
+    g_numTemporales = g_excepcion_temporales[indice];
+}
+
 /* Lanza una excepción: guarda el valor y salta al contexto de intento más
  * reciente. Si no hay intento activo, termina el programa. */
 #pragma optimize("", off)
@@ -527,7 +552,9 @@ void lat_lanzar(LatValor valor) {
     /* Vaciar stdout antes del longjmp para que los mensajes escritos
      * con escribir/imprimir antes del lanzar no se pierdan. */
     fflush(stdout);
-    longjmp(g_excepcion_buf[g_excepcion_tope], 1);
+    int indice = g_excepcion_tope;
+    lat_excepcion_desenrollar_raices(indice);
+    longjmp(g_excepcion_buf[indice], 1);
 }
 #pragma optimize("", on)
 

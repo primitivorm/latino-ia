@@ -370,6 +370,18 @@ foreach(EJEMPLO ${EJEMPLOS_LAT})
               "${CMAKE_SOURCE_DIR}/runtime"
               llvm
     )
+
+    if(EJEMPLO_NOMBRE STREQUAL "excepciones")
+      add_test(
+        NAME "e2e_excepciones_llvm_jit"
+        COMMAND test_e2e
+                $<TARGET_FILE:latino>
+                "${EJEMPLO}"
+                "${CMAKE_CURRENT_BINARY_DIR}/e2e_excepciones_llvm_jit"
+                "${CMAKE_SOURCE_DIR}/runtime"
+                llvm-jit
+      )
+    endif()
   endif()
 endforeach()
 

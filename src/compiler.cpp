@@ -1348,10 +1348,9 @@ void GeneradorC::genSentenciaImpl(Sentencia* s) {
     if (auto* ia = dynamic_cast<IntentarAtrapar*>(s)) {
         std::string exc = nuevoTemp();
         std::string idx = nuevoTemp();
-        // Declarar la celda de excepción y las variables de captura antes del if/else.
+        // La excepción se comparte entre las ramas; cada variable capturada
+        // se declara dentro de su propia rama.
         emitir("LatValor " + exc + " = lat_nulo();");
-        for (auto& cap : ia->capturas)
-            emitir("LatValor " + GeneradorC::varC(cap.variable) + " = lat_nulo();");
         // Empujar contexto y hacer setjmp directamente (no vía función, para
         // que longjmp desde lat_lanzar restaure el marco correcto -- ver nota
         // en PLAN_EXCEPCIONES.md y en runtime/latino.c).
@@ -1365,7 +1364,8 @@ void GeneradorC::genSentenciaImpl(Sentencia* s) {
         emitir(exc + " = lat_obtener_excepcion();");
         emitir("lat_raices_empujar_temporal(&" + exc + ");");
         bool primero = true;
-        for (auto& cap : ia->capturas) {
+        for (size_t i = 0; i < ia->capturas.size(); ++i) {
+            auto& cap = ia->capturas[i];
             std::string cond;
             if (cap.tipoClase.empty()) {
                 cond = "1";  // atrapar cualquier tipo
@@ -1380,12 +1380,11 @@ void GeneradorC::genSentenciaImpl(Sentencia* s) {
                 emitir("} else if (" + cond + ") {");
             }
             ++indentacion;
-            emitir(GeneradorC::varC(cap.variable) + " = " + exc + ";");
+            emitir("LatValor " + GeneradorC::varC(cap.variable) + " = " + exc + ";");
             genBloque(cap.cuerpo);
             --indentacion;
-            emitir("}");
+            if (i + 1 == ia->capturas.size()) emitir("}");
         }
-        // Cada captura ya cerró su propio bloque con el emitir("}") de arriba.
         emitir("lat_raices_sacar_temporal();");
         --indentacion;
         emitir("}");

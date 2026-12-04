@@ -17,6 +17,7 @@
 #include <llvm/IR/GlobalVariable.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
+#include <llvm/Support/ErrorHandling.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/Support/raw_ostream.h>
 
@@ -1507,6 +1508,112 @@ void GeneradorLLVM::genSentencia(Sentencia& s, llvm::IRBuilder<>& builder, llvm:
         genBloque(bl->cuerpo, builder, modulo, variables);
         bloqueosActivos_.pop_back();
         if (!bloqueTerminado(builder)) builder.CreateCall(fnSalir, {celda});
+        return;
+    }
+    if (auto* ln = dynamic_cast<Lanzar*>(&s)) {
+        llvm::Value* excepcion = genExpr(*ln->excepcion, builder, modulo, variables);
+        if (!excepcion) return;
+        llvm::Function* fnLanzar = abi_->declarar(modulo, "lat_lanzar");
+        builder.CreateCall(fnLanzar, {excepcion});
+        return;
+    }
+    if (auto* ia = dynamic_cast<IntentarAtrapar*>(&s)) {
+        llvm::Function* fnPush = abi_->declarar(modulo, "lat_intentar_push");
+        llvm::Function* fnPop = abi_->declarar(modulo, "lat_intentar_pop");
+        llvm::Function* fnObtener = abi_->declarar(modulo, "lat_obtener_excepcion");
+        llvm::Function* fnSetjmp = abi_->declararSetjmp(modulo);
+        const llvm::GlobalVariable* bufferOrigen =
+            abi_->moduloOrigen().getGlobalVariable("g_excepcion_buf");
+        if (!fnPush || !fnPop || !fnObtener || !fnSetjmp || !bufferOrigen)
+            llvm::report_fatal_error("El ABI del runtime no contiene el soporte de excepciones");
+
+        llvm::GlobalVariable* buffer = modulo.getGlobalVariable("g_excepcion_buf");
+        if (!buffer) {
+            buffer = new llvm::GlobalVariable(
+                modulo, bufferOrigen->getValueType(), false,
+                llvm::GlobalValue::ExternalLinkage, nullptr, "g_excepcion_buf");
+            buffer->setAlignment(bufferOrigen->getAlign());
+        }
+
+        llvm::Value* indice = builder.CreateCall(fnPush, {}, "excepcion_indice");
+        llvm::Value* indices[] = {builder.getInt32(0), indice};
+        llvm::Value* bufferSalto =
+            builder.CreateInBoundsGEP(buffer->getValueType(), buffer, indices, "excepcion_buffer");
+        llvm::Value* resultadoSetjmp =
+            builder.CreateCall(fnSetjmp, {bufferSalto}, "excepcion_setjmp");
+
+        llvm::Function* fnActual = builder.GetInsertBlock()->getParent();
+        llvm::BasicBlock* bloqueIntento =
+            llvm::BasicBlock::Create(*contexto_, "intentar_normal", fnActual);
+        llvm::BasicBlock* bloqueCaptura =
+            llvm::BasicBlock::Create(*contexto_, "intentar_excepcion", fnActual);
+        llvm::BasicBlock* bloqueCapturasFin =
+            llvm::BasicBlock::Create(*contexto_, "atrapar_fin", fnActual);
+        llvm::BasicBlock* bloqueMerge =
+            llvm::BasicBlock::Create(*contexto_, "intentar_fin", fnActual);
+        builder.CreateCondBr(builder.CreateICmpEQ(resultadoSetjmp, builder.getInt32(0)),
+                             bloqueIntento, bloqueCaptura);
+
+        builder.SetInsertPoint(bloqueIntento);
+        genBloque(ia->intento, builder, modulo, variables);
+        if (!bloqueTerminado(builder)) builder.CreateBr(bloqueMerge);
+
+        builder.SetInsertPoint(bloqueCaptura);
+        llvm::Value* celdaExcepcion =
+            builder.CreateAlloca(tipoLatValor, nullptr, "excepcion_valor");
+        builder.CreateCall(fnObtener, {celdaExcepcion});
+        emitirTemporal(builder, modulo, celdaExcepcion);
+
+        llvm::BasicBlock* bloqueSiguiente = builder.GetInsertBlock();
+        for (const RamaAtrapar& captura : ia->capturas) {
+            builder.SetInsertPoint(bloqueSiguiente);
+            llvm::Value* coincide = builder.getInt1(true);
+            if (!captura.tipoClase.empty()) {
+                llvm::Value* tagPtr =
+                    builder.CreateStructGEP(tipoLatValor, celdaExcepcion, 0, "excepcion_tipo_ptr");
+                llvm::Value* tag = builder.CreateLoad(builder.getInt32Ty(), tagPtr, "excepcion_tipo");
+                llvm::Value* esObjeto =
+                    builder.CreateICmpEQ(tag, builder.getInt32(LAT_OBJETO), "excepcion_es_objeto");
+                llvm::Function* fnEsInstancia =
+                    abi_->declarar(modulo, "lat_obj_es_instancia");
+                llvm::Value* nombreClase = builder.CreateGlobalStringPtr(
+                    captura.tipoClase, "excepcion_clase", 0, &modulo);
+                llvm::Value* instancia =
+                    builder.CreateCall(fnEsInstancia, {celdaExcepcion, nombreClase},
+                                       "excepcion_instancia");
+                coincide = builder.CreateAnd(
+                    esObjeto,
+                    builder.CreateICmpNE(instancia, builder.getInt32(0)),
+                    "excepcion_coincide");
+            }
+
+            llvm::BasicBlock* bloqueCuerpo =
+                llvm::BasicBlock::Create(*contexto_, "atrapar_cuerpo", fnActual);
+            llvm::BasicBlock* bloqueNoCoincide =
+                llvm::BasicBlock::Create(*contexto_, "atrapar_siguiente", fnActual);
+            builder.CreateCondBr(coincide, bloqueCuerpo, bloqueNoCoincide);
+
+            builder.SetInsertPoint(bloqueCuerpo);
+            llvm::Value* celdaCaptura =
+                builder.CreateAlloca(tipoLatValor, nullptr, "captura_" + captura.variable);
+            builder.CreateStore(builder.CreateLoad(tipoLatValor, celdaExcepcion), celdaCaptura);
+            auto variablesCaptura = variables;
+            variablesCaptura[captura.variable] = celdaCaptura;
+            genBloque(captura.cuerpo, builder, modulo, variablesCaptura);
+            if (!bloqueTerminado(builder)) builder.CreateBr(bloqueCapturasFin);
+
+            bloqueSiguiente = bloqueNoCoincide;
+        }
+
+        builder.SetInsertPoint(bloqueSiguiente);
+        builder.CreateBr(bloqueCapturasFin);
+        builder.SetInsertPoint(bloqueCapturasFin);
+        emitirSacarTemporal(builder, modulo);
+        builder.CreateBr(bloqueMerge);
+
+        builder.SetInsertPoint(bloqueMerge);
+        builder.CreateCall(fnPop, {});
+        if (!ia->finalmente.empty()) genBloque(ia->finalmente, builder, modulo, variables);
         return;
     }
     if (auto* b = dynamic_cast<LlamadaBase*>(&s)) {

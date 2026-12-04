@@ -39,6 +39,10 @@ public:
     // construido a mano por GeneradorLLVM).
     llvm::StructType* tipoLatValor() const;
 
+    // Declara la función nativa que materializa el probe de setjmp. El
+    // nombre varía por plataforma/CRT; su firma y atributos vienen de Clang.
+    llvm::Function* declararSetjmp(llvm::Module& destino) const;
+
     // Declara la función 'nombre' del runtime en 'destino' (o devuelve la
     // declaración existente si ya se agregó antes), reutilizando el
     // llvm::FunctionType y los atributos exactos que Clang le asignó en

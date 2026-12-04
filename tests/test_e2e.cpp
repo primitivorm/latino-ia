@@ -105,7 +105,7 @@ static ResultadoSalidaEsperada extraerTokensEsperados(const std::string& rutaLat
 int main(int argc, char* argv[]) {
     if (argc < 5) {
         std::cerr << "Uso: " << argv[0]
-                  << " <ruta_a_latino> <archivo.lat> <ruta_salida_exe> <directorio_runtime> [backend c|llvm]\n";
+                  << " <ruta_a_latino> <archivo.lat> <ruta_salida_exe> <directorio_runtime> [backend c|llvm|llvm-jit]\n";
         return 2;
     }
 
@@ -113,12 +113,11 @@ int main(int argc, char* argv[]) {
     std::string archivoLat = argv[2];
     std::string salidaExe = argv[3];
     std::string runtimeDir = argv[4];
-    // Fase L11 (ver input/PLAN_LLVM.md): backend opcional, default "c" -- el
-    // mismo arnés E2E se reutiliza contra --backend=llvm sin duplicar el
-    // archivo (test_e2e_llvm.cpp), registrado por tests/CMakeLists.txt como
-    // pruebas "e2e_<ejemplo>_llvm" adicionales cuando LATINO_LLVM_BACKEND
-    // está habilitado.
+    // Backend opcional: "c" (default), "llvm" o "llvm-jit". En modo JIT
+    // el programa se ejecuta durante la compilación, sin un ejecutable AOT.
     std::string backend = (argc >= 6) ? argv[5] : "c";
+    bool jit = backend == "llvm-jit";
+    if (jit) backend = "llvm";
 
     std::cout << "[E2E] Analizando: " << archivoLat << std::endl;
 
@@ -135,6 +134,7 @@ int main(int argc, char* argv[]) {
                                  " -o " + entrecomillar(salidaExe) +
                                  " --runtime " + entrecomillar(runtimeDir) +
                                  " --backend " + backend;
+    if (jit) cmdCompilacion += " --jit";
 
     std::cout << "[E2E] Compilando: " << cmdCompilacion << std::endl;
     std::string stdoutCompilacion;
@@ -145,10 +145,15 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // 3. Ejecutar el binario compilado.
-    std::cout << "[E2E] Ejecutando: " << salidaExe << std::endl;
     std::string stdoutEjecutable;
-    int codigoEjecutable = ejecutarComando(entrecomillar(salidaExe), stdoutEjecutable);
+    int codigoEjecutable = 0;
+    if (jit) {
+        stdoutEjecutable = stdoutCompilacion;
+    } else {
+        // 3. Ejecutar el binario compilado.
+        std::cout << "[E2E] Ejecutando: " << salidaExe << std::endl;
+        codigoEjecutable = ejecutarComando(entrecomillar(salidaExe), stdoutEjecutable);
+    }
     if (codigoEjecutable != 0) {
         std::cerr << "[E2E Error] El ejecutable retorno codigo de error " << codigoEjecutable << "\n";
         std::cerr << "Salida del ejecutable:\n" << stdoutEjecutable << std::endl;

@@ -127,9 +127,7 @@ int ejecutarJit(std::unique_ptr<llvm::Module> modulo, std::unique_ptr<llvm::LLVM
     }
 
     // Resuelve lat_set_args/lat_abi_verificar/lat_escribir/... contra
-    // latino_runtime_estatico (Decisión 4 del plan), cargada explícitamente
-    // por ruta desde junto al propio ejecutable (ver el `add_custom_command`
-    // en src/CMakeLists.txt que la copia ahí en cada build).
+    // latino_runtime_estatico (Decisión 4 del plan).
     //
     // Hallazgo real (ver el comentario extenso junto al target
     // latino_runtime_estatico en el CMakeLists.txt raíz): en Windows,
@@ -137,18 +135,24 @@ int ejecutarJit(std::unique_ptr<llvm::Module> modulo, std::unique_ptr<llvm::LLVM
     // GetProcAddress() sobre el propio latino.exe, que nunca exporta nada
     // (MSVC no exporta símbolos de un .exe sin un .def/dllexport
     // explícitos) -- por eso no basta enlazar el runtime dentro de
-    // latino.exe (STATIC): hay que cargarlo como biblioteca DINÁMICA y
-    // apuntar el generador directamente a su ruta con Load(), no a "el
-    // proceso actual".
+    // latino.exe (STATIC): en Windows hay que cargarlo como biblioteca
+    // DINÁMICA desde junto al ejecutable, no desde "el proceso actual".
+#ifdef _WIN32
     llvm::SmallString<260> rutaRuntimeDll(
         llvm::sys::path::parent_path(llvm::sys::fs::getMainExecutable(
             nullptr, reinterpret_cast<void*>(&ejecutarJit))));
     llvm::sys::path::append(rutaRuntimeDll, LATINO_RUNTIME_ESTATICO_NOMBRE);
-
     auto generadorSimbolos = llvm::orc::DynamicLibrarySearchGenerator::Load(
         rutaRuntimeDll.c_str(), (*jit)->getDataLayout().getGlobalPrefix());
+#else
+    // En ELF/Mach-O el runtime ya está cargado como dependencia del driver.
+    // Cargar la copia junto al ejecutable crearía una segunda instancia con
+    // globales distintos (p.ej. g_excepcion_buf) de los usados por lat_lanzar.
+    auto generadorSimbolos = llvm::orc::DynamicLibrarySearchGenerator::GetForCurrentProcess(
+        (*jit)->getDataLayout().getGlobalPrefix());
+#endif
     if (!generadorSimbolos) {
-        std::cerr << "Error: no se pudo cargar " << rutaRuntimeDll.c_str() << ": "
+        std::cerr << "Error: no se pudo resolver el runtime para el JIT: "
                   << llvm::toString(generadorSimbolos.takeError()) << std::endl;
         return 1;
     }

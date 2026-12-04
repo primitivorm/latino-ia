@@ -32,4 +32,6 @@ Añadir al lenguaje Latino un mecanismo de excepciones **al estilo TypeScript**:
 
 - `@lanzar` se parsea como anotación de función (similar a `@macro` existente) pero se ignora en semántico y codegen.
 - El mecanismo de salto usa `setjmp`/`longjmp` en C; en LLVM se emite branching explícito sobre una celda de excepción en el marco de función.
+- El backend LLVM importa desde `generated/runtime_abi.ll` tanto el símbolo nativo invocado por `setjmp` como el layout de `g_excepcion_buf`; así no fija nombres ni tamaños de `jmp_buf` por plataforma.
+- Antes de `longjmp`, el runtime retira los marcos de raíces de las funciones que se desenrollan y restaura la profundidad de temporales guardada al entrar a `intentar`.
 - `lanzar nulo` o `lanzar` de un valor no-objeto se trata como error de runtime (clase genérica).

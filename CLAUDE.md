@@ -694,9 +694,13 @@ Hallazgos importantes de la implementación:
 - `parseMacro()` y la invocación `@macro` aceptan palabras reservadas como
   nombres de macro (p. ej. `macro lanzar(x)` y `@lanzar 7`).
 
-Verificado con C backend: `test_excepciones` (26 comprobaciones, 0 fallos) y
-`ejemplos/excepciones.lat` (E2E con `#salida:`). El backend LLVM queda
-pendiente de implementación (E7 del plan).
+Verificado en backend C, LLVM AOT y LLVM JIT: `test_excepciones` (26
+comprobaciones, 0 fallos) y `ejemplos/excepciones.lat` (E2E con `#salida:`),
+incluyendo propagación desde una función, captura tipada y `finalmente`. LLVM importa
+desde `generated/runtime_abi.ll` el símbolo nativo `setjmp` y el buffer de
+saltos según el ABI del target. Antes de `longjmp`, el runtime desenrolla los
+marcos de raíces de las funciones abandonadas para que el recolector no
+conserve punteros a celdas de pila ya inválidas.
 
 ## Ramas y PRs
 
