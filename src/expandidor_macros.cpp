@@ -642,6 +642,26 @@ SentPtr SistemaMacros::copiarSent(const Sentencia* s, int modo, Entorno* entorno
     if (auto* n = dynamic_cast<const ExportarDesde*>(s)) return std::make_unique<ExportarDesde>(*n);
     if (auto* n = dynamic_cast<const ExternoBloque*>(s)) return std::make_unique<ExternoBloque>(*n);
 
+    // Excepciones (input/PLAN_EXCEPCIONES.md)
+    if (auto* n = dynamic_cast<const Lanzar*>(s)) {
+        auto c = std::make_unique<Lanzar>(); copiaBase(c.get());
+        c->excepcion = copiarExpr(n->excepcion.get(), modo, entorno);
+        return c;
+    }
+    if (auto* n = dynamic_cast<const IntentarAtrapar*>(s)) {
+        auto c = std::make_unique<IntentarAtrapar>(); copiaBase(c.get());
+        c->intento = copiarLista(n->intento, modo, entorno);
+        for (const auto& cap : n->capturas) {
+            RamaAtrapar copia;
+            copia.variable = cap.variable;
+            copia.tipoClase = cap.tipoClase;
+            copia.cuerpo = copiarLista(cap.cuerpo, modo, entorno);
+            c->capturas.push_back(std::move(copia));
+        }
+        c->finalmente = copiarLista(n->finalmente, modo, entorno);
+        return c;
+    }
+
     fallar("sentencia no soportada dentro de una macro", s->linea);
 }
 

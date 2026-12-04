@@ -60,6 +60,21 @@ target_include_directories(test_codegen PRIVATE ${CMAKE_SOURCE_DIR}/include)
 
 add_test(NAME test_codegen COMMAND test_codegen)
 
+# Pruebas de excepciones (input/PLAN_EXCEPCIONES.md).
+add_executable(test_excepciones
+  test_excepciones.cpp
+  ${CMAKE_SOURCE_DIR}/src/lexer.cpp
+  ${CMAKE_SOURCE_DIR}/src/parser.cpp
+  ${CMAKE_SOURCE_DIR}/src/ast.cpp
+  ${CMAKE_SOURCE_DIR}/src/ast_impresor.cpp
+  ${CMAKE_SOURCE_DIR}/src/compiler.cpp
+  ${CMAKE_SOURCE_DIR}/src/fn_binaria.cpp
+  ${CMAKE_SOURCE_DIR}/src/recolector_variables.cpp
+)
+target_include_directories(test_excepciones PRIVATE ${CMAKE_SOURCE_DIR}/include)
+
+add_test(NAME test_excepciones COMMAND test_excepciones)
+
 # Pruebas de tipado gradual opcional (Fase 27).
 add_executable(test_tipado
   test_tipado.cpp

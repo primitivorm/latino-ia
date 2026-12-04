@@ -183,6 +183,8 @@ struct InterpolacionExpr;
 struct SimboloExpr;
 struct BloqueMacroExpr;
 struct FragmentoExpr;
+struct Lanzar;
+struct IntentarAtrapar;
 
 // --- Interfaz del Visitante -----------------------------------------------
 struct Visitante {
@@ -254,6 +256,8 @@ struct Visitante {
     virtual void visitar(Romper&) = 0;
     virtual void visitar(FuncionDef&) = 0;
     virtual void visitar(Retornar&) = 0;
+    virtual void visitar(Lanzar&) {}
+    virtual void visitar(IntentarAtrapar&) {}
 };
 
 // --- Clases base -----------------------------------------------------------
@@ -597,6 +601,35 @@ struct FuncionDef : Sentencia {
 // llamador puede desempaquetar en una asignación múltiple ("a, b = f()").
 struct Retornar : Sentencia {
     std::vector<ExprPtr> valores;  // vacío == retornar sin valor (nulo)
+    LATINO_ACEPTAR
+};
+
+// --- Excepciones (input/PLAN_EXCEPCIONES.md) ------------------------------
+
+// lanzar expresion
+// Lanza una excepción en runtime. `excepcion` debe evaluarse a un objeto
+// (típicamente una instancia de Error o subclase), pero el compilador no
+// obliga a envolver la llamada en intentar/atrapar (todo es unchecked).
+struct Lanzar : Sentencia {
+    ExprPtr excepcion;
+    LATINO_ACEPTAR
+};
+
+// Rama de un atrapar: "atrapar (ident : TipoClase?) { cuerpo }"
+struct RamaAtrapar {
+    std::string variable;   // nombre de la variable que recibe la excepción
+    std::string tipoClase;  // "" = atrapar cualquier tipo
+    ListaSent cuerpo;
+    // No hereda de Nodo: es un auxiliar, no un nodo del árbol por sí mismo.
+};
+
+// intentar { ... } atrapar (e: Tipo) { ... } [atrapar ...]* [finalmente { ... }] fin
+// Todas las excepciones son unchecked: no hay exigencia de captura en tiempo
+// de compilación. @lanzar es solo metadata/documentación.
+struct IntentarAtrapar : Sentencia {
+    ListaSent intento;
+    std::vector<RamaAtrapar> capturas;
+    ListaSent finalmente;
     LATINO_ACEPTAR
 };
 

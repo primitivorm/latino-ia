@@ -340,6 +340,8 @@ SentPtr Parser::parseSentencia() {
         if (p == "hilo")     return parseHilo();
         if (p == "esperar")  return parseEsperar();
         if (p == "bloquear") return parseBloquear();
+        if (p == "lanzar")   return parseLanzar();
+        if (p == "intentar") return parseIntentarAtrapar();
         if (p == "macro")    return parseMacro();
         if (p == "romper") {
             int l = actual.line;
@@ -1262,12 +1264,68 @@ SentPtr Parser::parseBloquear() {
     return nodo;
 }
 
+// lanzar expresion
+SentPtr Parser::parseLanzar() {
+    int l = actual.line;
+    avanzar();  // consume "lanzar"
+    auto nodo = std::make_unique<Lanzar>();
+    nodo->linea = l;
+    nodo->excepcion = parseExpresion();
+    consumirFinDeSentencia();
+    return nodo;
+}
+
+// intentar { ... } atrapar (ident : TipoClase?) { ... } [atrapar ...]* [finalmente { ... }] fin
+SentPtr Parser::parseIntentarAtrapar() {
+    int l = actual.line;
+    avanzar();  // consume "intentar"
+    auto nodo = std::make_unique<IntentarAtrapar>();
+    nodo->linea = l;
+
+    // Bloque "intentar": termina en 'atrapar', 'finalmente' o 'fin'.
+    nodo->intento = parseBloque({"atrapar", "finalmente", "fin"});
+
+    // Capturas "atrapar (ident : TipoClase?) { ... }" (una o más).
+    while (esReservada("atrapar")) {
+        avanzar();  // consume "atrapar"
+        esperarDelimitador("(");
+        if (actual.type != TokenType::Identificador)
+            error("se esperaba el nombre de la variable de excepción después de 'atrapar ('");
+        RamaAtrapar rama;
+        rama.variable = actual.lexeme;
+        avanzar();
+        // Anotación opcional de tipo: "atrapar (e: Error)"
+        if (esOperador(":")) {
+            avanzar();
+            if (actual.type != TokenType::Identificador)
+                error("se esperaba un nombre de tipo después de ':' en 'atrapar'");
+            rama.tipoClase = actual.lexeme;
+            avanzar();
+        }
+        esperarDelimitador(")");
+        rama.cuerpo = parseBloque({"atrapar", "finalmente", "fin"});
+        nodo->capturas.push_back(std::move(rama));
+    }
+
+    // Bloque "finalmente" opcional.
+    if (esReservada("finalmente")) {
+        avanzar();
+        nodo->finalmente = parseBloque({"fin"});
+    }
+
+    esperarReservada("fin");
+    return nodo;
+}
+
 // macro nombre(p0, p1, ...) ... fin
 // Los parámetros son nombres sin tipo: reciben expresiones sin evaluar (AST).
 SentPtr Parser::parseMacro() {
     int l = actual.line;
     avanzar();  // consume "macro"
-    if (actual.type != TokenType::Identificador)
+    // El nombre de una macro puede ser un identificador o una palabra
+    // reservada (p.ej. "macro lanzar(x)" define una macro llamada "lanzar",
+    // aunque "lanzar" sea palabra reservada del lenguaje).
+    if (actual.type != TokenType::Identificador && actual.type != TokenType::PalabraReservada)
         error("se esperaba el nombre de la macro");
     auto nodo = std::make_unique<MacroDef>();
     nodo->linea = l;
@@ -1619,7 +1677,7 @@ ExprPtr Parser::parsePrimario() {
     // pero NO se evalúan: se entregan como AST al cuerpo de la macro.
     if (esOperador("@")) {
         avanzar();
-        if (actual.type != TokenType::Identificador)
+        if (actual.type != TokenType::Identificador && actual.type != TokenType::PalabraReservada)
             error("se esperaba el nombre de la macro después de '@'");
         auto m = std::make_unique<MacroInvocacion>();
         m->linea = tk.line;

@@ -1233,6 +1233,7 @@ detección automática de accesos concurrentes sin cerrojo.
 ## XV. Palabras reservadas hasta el momento
 ```
 caso
+atrapar
 cierto  | verdadero
 como
 defecto | otro
@@ -1242,15 +1243,18 @@ elegir
 enlazar
 exportar
 externo
+finalmente
 falso
 fin
 funcion | fun
 global
 hasta
+lanzar
 hilo
 esperar
 bloquear
 importar
+intentar
 inseguro
 macro
 mientras
@@ -1299,3 +1303,74 @@ y no poseen heap propio.
 
 Detalles, medición y gate reproducible en
 [input/PLAN_PERF.md](input/PLAN_PERF.md) y `tools/valgrind.sh`.
+
+<a name="exc"></a>
+## XVII. Excepciones (estilo TypeScript)
+
+Latino tiene excepciones **unchecked** (no verificadas): el compilador **no
+exige** envolver llamadas en `intentar/atrapar`. El error solo ocurre en
+runtime si se ejecuta `lanzar`. La anotación `@lanzar` es solo documentación
+para IDEs/linters y no afecta a la compilación.
+
+### `lanzar` — lanzar una excepción
+
+`lanzar expresion` lanza una excepción en runtime. La expresión debe evaluarse
+a un objeto (típicamente una instancia de `Error` o subclase), pero el
+compilador no valida esto estáticamente.
+
+```latino
+lanzar nuevo Error("Algo salió mal")
+```
+
+### `intentar` / `atrapar` / `finalmente`
+
+```latino
+intentar
+    # código que puede lanzar
+atrapar (ident : TipoClase?) { ... }   # captura opcionalmente tipada
+atrapar (ident) { ... }                  # captura cualquier tipo
+finalmente { ... }                       # bloque opcional, siempre se ejecuta
+fin
+```
+
+- `atrapar (e: Error)` captura solo si la excepción es instancia de `Error`
+  (o subclase), verificado con el operador `es`.
+- `atrapar (e)` captura cualquier tipo de excepción.
+- Se pueden escribir múltiples bloques `atrapar`; se evalúan en orden.
+- `finalmente` se ejecuta siempre, haya o no excepción.
+
+Ejemplo completo:
+
+```latino
+clase Error
+    fun Error(mensaje: cadena)
+        este.mensaje = mensaje
+    fin
+fin
+
+intentar
+    lanzar nuevo Error("Algo salió mal")
+atrapar (e: Error)
+    escribir("Capturado: " .. e.mensaje)
+fin
+
+escribir("Continuando")
+# salida: Capturado: Algo salió mal
+#         Continuando
+```
+
+### `@lanzar` (anotación de documentación)
+
+`@lanzar` se puede escribir como comentario de documento en una función para
+indicar que puede lanzar excepciones. Es solo metadato para IDEs/linters; el
+compilador lo ignora y no exige `intentar/atrapar` en los llamadores.
+
+```latino
+# @lanzar Error("algo salió mal")
+fun problema()
+    lanzar nuevo Error("algo salió mal")
+fin
+```
+
+Detalles de implementación y decisiones de diseño en
+[input/PLAN_EXCEPCIONES.md](input/PLAN_EXCEPCIONES.md).

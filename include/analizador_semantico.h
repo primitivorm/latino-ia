@@ -78,6 +78,8 @@ public:
     void visitar(HiloDef&) override;         // PLAN_HILOS.md
     void visitar(Esperar&) override;
     void visitar(Bloquear&) override;
+    void visitar(Lanzar&) override;         // PLAN_EXCEPCIONES.md
+    void visitar(IntentarAtrapar&) override; // PLAN_EXCEPCIONES.md
 
 private:
     struct InfoFuncion {

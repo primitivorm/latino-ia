@@ -147,6 +147,10 @@ private:
     SentPtr parseEsperar();
     SentPtr parseBloquear();
 
+    // Excepciones (input/PLAN_EXCEPCIONES.md): lanzar / intentar / atrapar / finalmente
+    SentPtr parseLanzar();
+    SentPtr parseIntentarAtrapar();
+
     // Macros estilo Julia (PLAN_MACROS.md): macro / @ / quote / $ / :simbolo
     SentPtr parseMacro();
     ExprPtr parseQuote();

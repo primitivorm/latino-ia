@@ -15,6 +15,7 @@
 #ifndef LATINO_H
 #define LATINO_H
 
+#include <setjmp.h>
 #include <stddef.h>
 
 typedef enum {
@@ -167,6 +168,24 @@ LatValor lat_llamar_funcion_llvm_args(LatValor fn, int nargs, LatValor* args);
 LatValor lat_llamar_funcion(LatValor fn, int nargs, LatValor* args);
 void     lat_obj_set_clase(LatValor objeto, const char* clase);
 int      lat_obj_es_instancia(LatValor objeto, const char* clase);
+
+/* --- Excepciones (input/PLAN_EXCEPCIONES.md) --- */
+/* Contexto de salto no local para lanzar/atrapar. El código generado emite
+ * setjmp directamente (no vía función) para que longjmp desde lat_lanzar()
+ * restaure el marco correcto (ver nota en PLAN_EXCEPCIONES.md). */
+extern jmp_buf g_excepcion_buf[32];
+extern int g_excepcion_tope;
+
+/* Empuja un contexto de salto (incrementa el tope) y retorna el índice.
+ * El código generado debe llamar a setjmp(g_excepcion_buf[idx]) directamente. */
+int  lat_intentar_push(void);
+/* Saca el contexto de salto del tope de la pila. */
+void lat_intentar_pop(void);
+/* Obtiene el valor de excepción lanzado por lat_lanzar(). */
+LatValor lat_obtener_excepcion(void);
+/* Lanza una excepción: guarda el valor y salta al contexto de intento más
+ * reciente. Si no hay intento activo, termina el programa. */
+void lat_lanzar(LatValor valor);
 
 /* --- Aritmética --- */
 LatValor lat_sumar(LatValor a, LatValor b);
