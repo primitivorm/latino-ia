@@ -1817,7 +1817,8 @@ void GeneradorLLVM::recolectarAnonimasEnSentencia(Sentencia* s) {
     } else if (auto* el = dynamic_cast<Elegir*>(s)) {
         recolectarAnonimasEnExpresion(el->opcion.get());
         for (auto& caso : el->casos) {
-            recolectarAnonimasEnExpresion(caso.valor.get());
+            for (auto& valor : caso.valores)
+                recolectarAnonimasEnExpresion(valor.get());
             recolectarAnonimasLista(caso.cuerpo);
         }
         if (el->tieneDefecto) recolectarAnonimasLista(el->defecto);
