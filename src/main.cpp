@@ -176,7 +176,9 @@ static void uso() {
         "  (por defecto)      compila el programa a un ejecutable\n"
         "  [args...]          si define principal/inicio, ejecuta el programa y pasa estos argumentos\n"
         "  --                 termina las opciones; permite argumentos que empiezan con '-'\n"
-        "  -o <ruta>          ruta de salida (ejecutable, o el .c/.ll con --solo-c/--solo-ir)\n"
+        "  -o <ruta>          ruta de salida (ejecutable, o el .c/.ll con --solo-c/--solo-ir).\n"
+        "                     Con -o se solo compila, no se ejecuta el programa;\n"
+        "                     invoque el .exe generado por su cuenta con sus argumentos.\n"
         "  --solo-c           emite el código C (a -o si se indica, si no a stdout)\n"
         "  --solo-ir          emite el IR de LLVM textual (--backend llvm; a -o si se\n"
         "                     indica, si no a stdout), sin compilar\n"
@@ -210,6 +212,7 @@ int main(int argc, char** argv) {
     bool soloIr = false;
     bool modoJit = false;
     bool backendExplicito = false;
+    bool salidaExplicita = false;
     bool capturandoArgumentos = false;
     std::vector<std::string> argumentosPrograma;
 
@@ -230,6 +233,7 @@ int main(int argc, char** argv) {
         } else if (arg == "-o") {
             if (i + 1 >= argc) { uso(); return 2; }
             salida = argv[++i];
+            salidaExplicita = true;
         } else if (arg == "--runtime") {
             if (i + 1 >= argc) { uso(); return 2; }
             runtimeDir = argv[++i];
@@ -437,7 +441,9 @@ int main(int argc, char** argv) {
             return 1;
 
         std::cerr << "Ejecutable generado (backend LLVM): " << salida << std::endl;
-        if (funcionEntrada)
+        // Con -o el usuario solo pidió compilar; la ejecución la hace luego
+        // invocando el .exe por su cuenta (p. ej. .\principal.exe arg1 arg2).
+        if (funcionEntrada && !salidaExplicita)
             return ejecutarPrograma(salidaAbs, argumentosPrograma);
         return 0;
 #else
@@ -514,7 +520,9 @@ int main(int argc, char** argv) {
         return 1;
 
     std::cerr << "Ejecutable generado: " << salida << std::endl;
-    if (funcionEntrada)
+    // Con -o el usuario solo pidió compilar; la ejecución la hace luego
+    // invocando el .exe por su cuenta (p. ej. .\principal.exe arg1 arg2).
+    if (funcionEntrada && !salidaExplicita)
         return ejecutarPrograma(salidaAbs, argumentosPrograma);
     return 0;
 }
