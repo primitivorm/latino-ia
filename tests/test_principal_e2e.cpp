@@ -23,15 +23,27 @@ static bool comprobarCaso(const std::string& compilador, const std::string& runt
         archivo << codigoLat;
     }
 
-    const std::string comando = harness::q(compilador) + " " + harness::q(archivoLat) +
-                                " -o " + harness::q(ejecutable) + " --runtime " +
-                                harness::q(runtime) + " --backend " + backend +
-                                argumentos;
+    const std::string comandoCompilar =
+        harness::q(compilador) + " " + harness::q(archivoLat) +
+        " -o " + harness::q(ejecutable) + " --runtime " +
+        harness::q(runtime) + " --backend " + backend + " 2>&1";
+    std::string salidaCompilacion;
+    const int codigoCompilacion =
+        harness::capturar_salida(comandoCompilar, salidaCompilacion);
+    if (codigoCompilacion != 0) {
+        std::cerr << "No se pudo compilar el caso " << nombre << ".\n"
+                  << "Codigo: " << codigoCompilacion << "\n"
+                  << salidaCompilacion;
+        return false;
+    }
+
+    const std::string comandoEjecutar =
+        harness::q(ejecutable) + argumentos + " 2>&1";
     std::string salida;
-    const int codigo = harness::capturar_salida(comando, salida);
-    if (codigo != 0 || salida != esperada) {
-        std::cerr << "La ejecucion mediante latino no produjo el resultado esperado.\n"
-                  << "Codigo: " << codigo << "\nEsperado:\n" << esperada
+    const int codigoEjecucion = harness::capturar_salida(comandoEjecutar, salida);
+    if (codigoEjecucion != 0 || salida != esperada) {
+        std::cerr << "La ejecucion del programa no produjo el resultado esperado.\n"
+                  << "Codigo: " << codigoEjecucion << "\nEsperado:\n" << esperada
                   << "Obtenido:\n" << salida;
         return false;
     }
