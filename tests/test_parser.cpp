@@ -213,6 +213,25 @@ static void prueba_elegir() {
     CHECK(enOrden(t, "caso:", "defecto:"), "orden caso/defecto");
 }
 
+static void prueba_elegir_casos_multiples() {
+    std::string src =
+        "elegir(c)\n"
+        "  caso 'A':\n"
+        "    escribir(\"a\")\n"
+        "  caso 'B', 'C':\n"
+        "    escribir(\"bien\")\n"
+        "  defecto:\n"
+        "    escribir(\"otro\")\n"
+        "fin\n";
+    std::string t = volcar(src);
+    CHECK(contiene(t, "Elegir"), "elegir con casos multiples");
+    // Dos valores comparten el mismo cuerpo del caso.
+    CHECK(contiene(t, "Cadena 'B'") && contiene(t, "Cadena 'C'"), "caso con dos valores");
+    CHECK(enOrden(t, "caso:", "Cadena 'B'") && enOrden(t, "Cadena 'B'", "Cadena 'C'"),
+          "orden de los valores del caso");
+    CHECK(contiene(t, "defecto:"), "defecto");
+}
+
 static void prueba_var_y_const() {
     std::string t1 = volcar("var x = 10\n");
     CHECK(contiene(t1, "Asignacion (1 = 1) [var]"), "var con inicializador");

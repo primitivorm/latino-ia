@@ -722,7 +722,7 @@ static void prueba_l5_elegir(GeneradorLLVM& gen) {
     Elegir el;
     el.opcion = litNumero(1);
     CasoElegir caso;
-    caso.valor = litNumero(1);
+    caso.valores.push_back(litNumero(1));
     caso.cuerpo = bloqueDeUno(asignacionSimple("x", litNumero(10)));
     el.casos.push_back(std::move(caso));
     el.tieneDefecto = true;

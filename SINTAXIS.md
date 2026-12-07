@@ -248,9 +248,7 @@ calificacion = 'B'
 elegir(calificacion)
     caso 'A':
         escribir("Excelente!.")
-    caso 'B':
-        escribir("Bien echo!.")
-    caso 'C':
+    caso 'B', 'C':
         escribir("Bien echo!.")
     caso 'D':
         escribir("Todavia pasas.")
@@ -261,7 +259,15 @@ elegir(calificacion)
 fin
 #salida: Bien echo!
 ```
-Notese que se tiene que repetir el caso para `B` y `C` por el momento no se permiten casos múltiples como una sola opción.
+
+Un `caso` puede listar varios valores separados por coma, y todos comparten el mismo cuerpo:
+
+```latino
+caso 'B', 'C':
+    escribir("Bien echo!.")
+```
+
+Esto equivale a escribir un `caso` separado por cada valor, pero evita repetir el cuerpo. Los valores de los casos solo pueden ser numéricos o cadenas.
 
 La forma `elegir` puede usarse con cualquier expresión y el `defecto`/`otro`
 actúa como caso por omisión; no hay `break` explícito porque cada caso finaliza

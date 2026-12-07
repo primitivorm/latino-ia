@@ -1411,7 +1411,8 @@ void AnalizadorSemantico::visitar(Si& n) {
 void AnalizadorSemantico::visitar(Elegir& n) {
     if (n.opcion) n.opcion->aceptar(*this);
     for (auto& caso : n.casos) {
-        if (caso.valor) caso.valor->aceptar(*this);
+        for (auto& v : caso.valores)
+            if (v) v->aceptar(*this);
         analizarBloque(caso.cuerpo);
     }
     if (n.tieneDefecto)

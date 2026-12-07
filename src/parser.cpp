@@ -589,7 +589,14 @@ SentPtr Parser::parseElegir() {
     while (esReservada("caso")) {
         avanzar();
         CasoElegir caso;
-        caso.valor = parseExpresion();
+        // Un caso puede tener uno o varios valores separados por coma:
+        //   caso 'A':
+        //   caso 'B', 'C':
+        caso.valores.push_back(parseExpresion());
+        while (esDelimitador(",")) {
+            avanzar();
+            caso.valores.push_back(parseExpresion());
+        }
         esperarOperador(":");
         caso.cuerpo = parseBloque({"caso", "defecto", "otro", "fin"});
         nodo->casos.push_back(std::move(caso));

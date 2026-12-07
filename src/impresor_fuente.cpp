@@ -374,7 +374,10 @@ void ImpresorFuente::imprimirSentencia(const Sentencia* s) {
         salida << '\n';
         for (const auto& c : n->casos) {
             salida << "caso ";
-            imprimirExpresion(c.valor.get());
+            for (size_t i = 0; i < c.valores.size(); i++) {
+                if (i) salida << ", ";
+                imprimirExpresion(c.valores[i].get());
+            }
             salida << ":\n";
             nivel++;
             imprimirLista(c.cuerpo);
