@@ -217,7 +217,8 @@ void ImpresorAST::visitar(Elegir& n) {
     if (n.opcion) hijo(*n.opcion);
     for (auto& c : n.casos) {
         linea("caso:");
-        if (c.valor) hijo(*c.valor);
+        for (auto& v : c.valores)
+            if (v) hijo(*v);
         hijos(c.cuerpo);
     }
     if (n.tieneDefecto) {

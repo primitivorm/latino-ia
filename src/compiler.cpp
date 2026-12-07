@@ -265,7 +265,7 @@ void GeneradorC::recolectarAnonimasEnSentencia(Sentencia* s) {
     if (auto* el = dynamic_cast<Elegir*>(s)) {
         recolectarAnonimasEnExpresion(el->opcion.get());
         for (auto& c : el->casos) {
-            recolectarAnonimasEnExpresion(c.valor.get());
+            for (auto& v : c.valores) recolectarAnonimasEnExpresion(v.get());
             recolectarAnonimasLista(c.cuerpo);
         }
         if (el->tieneDefecto) recolectarAnonimasLista(el->defecto);
@@ -1126,12 +1126,14 @@ void GeneradorC::genSentenciaImpl(Sentencia* s) {
         emitir("lat_raices_empujar_temporal(&" + sw + ");");
         bool primero = true;
         for (auto& c : el->casos) {
-            std::string cond =
-                "lat_es_verdadero(lat_igual(" + sw + ", " + genExpr(c.valor.get()) + "))";
-            emitir((primero ? std::string("if (") : std::string("} else if (")) + cond +
-                   ") {");
-            primero = false;
-            ++indentacion; genBloque(c.cuerpo); --indentacion;
+            for (auto& v : c.valores) {
+                std::string cond =
+                    "lat_es_verdadero(lat_igual(" + sw + ", " + genExpr(v.get()) + "))";
+                emitir((primero ? std::string("if (") : std::string("} else if (")) + cond +
+                       ") {");
+                primero = false;
+                ++indentacion; genBloque(c.cuerpo); --indentacion;
+            }
         }
         if (el->tieneDefecto) {
             if (primero) {

@@ -260,7 +260,7 @@ static void prueba_todos_los_nodos() {
         auto el = std::make_unique<Elegir>();
         el->opcion = id("c");
         CasoElegir caso;
-        caso.valor = cad("A");
+        caso.valores.push_back(cad("A"));
         el->casos.push_back(std::move(caso));
         el->tieneDefecto = true;
         prog.sentencias.push_back(std::move(el));

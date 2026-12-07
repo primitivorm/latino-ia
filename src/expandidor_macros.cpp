@@ -458,9 +458,12 @@ SentPtr SistemaMacros::copiarSent(const Sentencia* s, int modo, Entorno* entorno
     if (auto* n = dynamic_cast<const Elegir*>(s)) {
         auto c = std::make_unique<Elegir>(); copiaBase(c.get());
         c->opcion = copiarExpr(n->opcion.get(), modo, entorno);
-        for (const auto& caso : n->casos)
-            c->casos.push_back({copiarExpr(caso.valor.get(), modo, entorno),
-                                copiarLista(caso.cuerpo, modo, entorno)});
+        for (const auto& caso : n->casos) {
+            std::vector<ExprPtr> vals;
+            for (const auto& v : caso.valores)
+                vals.push_back(copiarExpr(v.get(), modo, entorno));
+            c->casos.push_back({std::move(vals), copiarLista(caso.cuerpo, modo, entorno)});
+        }
         c->defecto = copiarLista(n->defecto, modo, entorno);
         c->tieneDefecto = n->tieneDefecto;
         return c;
@@ -1562,9 +1565,13 @@ SistemaMacros::Salida SistemaMacros::ejecutar(Sentencia& sentencia, Entorno& ent
         ValorMacro opcion = evaluar(n->opcion.get(), entorno);
         bool tomada = false;
         for (const auto& caso : n->casos) {
-            ValorMacro valor = evaluar(caso.valor.get(), entorno);
-            std::string a = valorATexto(opcion, linea), b = valorATexto(valor, linea);
-            if (a == b) {
+            bool coincide = false;
+            for (const auto& v : caso.valores) {
+                ValorMacro valor = evaluar(v.get(), entorno);
+                std::string a = valorATexto(opcion, linea), b = valorATexto(valor, linea);
+                if (a == b) { coincide = true; break; }
+            }
+            if (coincide) {
                 salida = ejecutarLista(const_cast<ListaSent&>(caso.cuerpo), entorno);
                 tomada = true;
                 break;

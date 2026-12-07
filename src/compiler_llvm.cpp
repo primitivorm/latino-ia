@@ -1213,28 +1213,32 @@ void GeneradorLLVM::genSentencia(Sentencia& s, llvm::IRBuilder<>& builder, llvm:
 
         llvm::BasicBlock* bloqueSiguiente = builder.GetInsertBlock();
         for (auto& caso : el->casos) {
-            builder.SetInsertPoint(bloqueSiguiente);
-            llvm::Value* valorCaso = genExpr(*caso.valor, builder, modulo, variables);
-            llvm::Value* cond;
-            if (valorCaso) {
-                llvm::Value* igualdad =
-                    builder.CreateAlloca(tipoLatValor, nullptr, "elegir_igual");
-                builder.CreateCall(fnIgual, {igualdad, opcion, valorCaso});
-                cond = genEsVerdadero(igualdad, builder, modulo);
-            } else {
-                cond = builder.getInt1(false);
-            }
+            // Un caso puede tener varios valores (caso 'B', 'C:'); todos
+            // comparten el mismo cuerpo: cada uno compara y, si coincide,
+            // salta al cuerpo del caso.
             llvm::BasicBlock* bloqueCuerpo =
                 llvm::BasicBlock::Create(*contexto_, "elegir_caso", fnActual);
-            llvm::BasicBlock* bloqueSiguienteCaso =
-                llvm::BasicBlock::Create(*contexto_, "elegir_siguiente", fnActual);
-            builder.CreateCondBr(cond, bloqueCuerpo, bloqueSiguienteCaso);
+            for (auto& valor : caso.valores) {
+                builder.SetInsertPoint(bloqueSiguiente);
+                llvm::Value* valorCaso = genExpr(*valor, builder, modulo, variables);
+                llvm::Value* cond;
+                if (valorCaso) {
+                    llvm::Value* igualdad =
+                        builder.CreateAlloca(tipoLatValor, nullptr, "elegir_igual");
+                    builder.CreateCall(fnIgual, {igualdad, opcion, valorCaso});
+                    cond = genEsVerdadero(igualdad, builder, modulo);
+                } else {
+                    cond = builder.getInt1(false);
+                }
+                llvm::BasicBlock* bloqueSiguienteValor =
+                    llvm::BasicBlock::Create(*contexto_, "elegir_siguiente", fnActual);
+                builder.CreateCondBr(cond, bloqueCuerpo, bloqueSiguienteValor);
+                bloqueSiguiente = bloqueSiguienteValor;
+            }
 
             builder.SetInsertPoint(bloqueCuerpo);
             genBloque(caso.cuerpo, builder, modulo, variables);
             if (!bloqueTerminado(builder)) builder.CreateBr(bloqueMerge);
-
-            bloqueSiguiente = bloqueSiguienteCaso;
         }
 
         builder.SetInsertPoint(bloqueSiguiente);

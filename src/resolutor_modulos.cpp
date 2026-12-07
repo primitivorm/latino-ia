@@ -192,7 +192,8 @@ public:
     void visitar(Elegir& n) override {
         visitarExpr(n.opcion);
         for (auto& c : n.casos) {
-            visitarExpr(c.valor);
+            for (auto& v : c.valores)
+                visitarExpr(v);
             visitarBloque(c.cuerpo);
         }
         visitarBloque(n.defecto);

@@ -523,9 +523,10 @@ struct Si : Sentencia {
     LATINO_ACEPTAR
 };
 
-// Un caso de un elegir: valor + cuerpo.
+// Un caso de un elegir: uno o más valores + cuerpo.
+// Soporta "caso 'A', 'B':" (múltiples valores comparten el mismo cuerpo).
 struct CasoElegir {
-    ExprPtr valor;
+    std::vector<ExprPtr> valores;
     ListaSent cuerpo;
 };
 
