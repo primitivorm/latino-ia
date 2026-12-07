@@ -169,11 +169,36 @@ El runner de pruebas compila, ejecuta y compara la salida con ese valor.
 ## Uso del CLI
 
 ```powershell
+# Punto de entrada: una función de nivel superior llamada `principal` se ejecuta
+# tras las sentencias de nivel superior al compilar y ejecutar el programa.
+# `inicio` es su alias; si se declaran ambos, `principal` tiene prioridad.
+# Puede declararse sin parámetros o con (argc, argv); en este último caso,
+# argc es la cantidad de argumentos del usuario y argv es una lista de cadenas
+# (sin incluir el nombre del ejecutable).
+
 # Compilar a ejecutable
 latino ejemplos/hola.lat -o hola.exe --runtime runtime
 
+# Compilar a un ejecutable con nombre concreto y, luego, invocarlo con argumentos
+latino principal.lat -o principal.exe --runtime runtime
+principal.exe "parametros" "aqui"
+#salida:
+#["parametros", "aqui"]
+
 # Ejecutar argumentos pasados a principal(argc, argv) o su alias inicio
+# (compila y ejecuta en un solo paso)
 latino principal.lat "parametros" "aqui"
+#salida:
+#["parametros", "aqui"]
+
+# `--` termina las opciones; permite pasar valores que comienzan con '-'
+latino principal.lat -- -opcion valor
+
+# Ejecutar directamente en memoria con el backend LLVM, pasando argumentos
+# directamente (sin generar .obj/.exe intermedio en disco)
+latino --jit principal.lat "parametros" "aqui"
+#salida:
+#["parametros", "aqui"]
 
 # Emitir solo el código C generado
 latino ejemplos/hola.lat --solo-c

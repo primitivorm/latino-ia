@@ -504,6 +504,26 @@ programa; `--` permite pasar valores que comienzan con `-`. Sin argumentos
 adicionales, el CLI mantiene el comportamiento de solo compilar cuando el
 programa no define `principal` ni `inicio`.
 
+También se puede compilar primero a un ejecutable nombrado e invocarlo por
+separado:
+
+```powershell
+latino principal.lat -o principal.exe --runtime runtime
+principal.exe "parametros" "aqui"
+#salida:
+#["parametros", "aqui"]
+```
+
+Con el backend LLVM también se puede ejecutar directamente en memoria,
+pasando los argumentos al momento (sin generar `.obj`/`.exe` intermedio en
+disco):
+
+```powershell
+latino --jit principal.lat "parametros" "aqui"
+#salida:
+#["parametros", "aqui"]
+```
+
 <a name="lista"></a>
 ## VIII. Listas
 Una lista es un tipo de colección dinámica. Es equivalente a lo que en otros lenguajes se conoce por arreglos dinámicos o vectores.

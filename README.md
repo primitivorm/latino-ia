@@ -110,6 +110,17 @@ latino ejemplos/hola.lat -o hola.exe --runtime runtime
 # Ejecutar al compilar cuando el programa define principal(argc, argv)
 latino principal.lat "parametros" "aqui"
 
+# Compilar a un ejecutable nombrado e invocarlo por separado
+latino principal.lat -o principal.exe --runtime runtime
+principal.exe "parametros" "aqui"
+
+# `--` termina las opciones; permite pasar valores que comienzan con '-'
+latino principal.lat -- -opcion valor
+
+# Ejecutar directamente en memoria con el backend LLVM, pasando los
+# argumentos al momento (sin .obj/.exe intermedio en disco)
+latino --jit principal.lat "parametros" "aqui"
+
 # Emitir solo el código C generado (sin compilar)
 latino ejemplos/hola.lat --solo-c
 
@@ -120,8 +131,9 @@ latino ejemplos/hola.lat --ast
 `inicio` es un alias de `principal`. Estas funciones se ejecutan después de
 las sentencias de nivel superior y aceptan cero parámetros o `(argc, argv)`;
 en el segundo caso reciben el número y la lista de argumentos del usuario,
-sin contar el ejecutable. Sin una función de entrada el CLI conserva el
-comportamiento de solo compilar.
+sin contar el ejecutable. **Si se declaran ambos nombres, `principal` tiene
+prioridad.** Sin una función de entrada el CLI conserva el comportamiento de
+solo compilar.
 
 ## Lenguaje soportado
 

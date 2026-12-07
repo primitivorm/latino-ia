@@ -1,0 +1,7 @@
+funcion principal(argc, argv)
+    poner("recibiendo " .. argc .. " parametros:")
+    poner(argv)
+fin
+#salida:
+#recibiendo 0 parametros:
+#[]
