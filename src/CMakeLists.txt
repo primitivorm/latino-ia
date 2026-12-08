@@ -27,6 +27,8 @@ add_executable(latino
   fn_binaria.cpp
   recolector_variables.cpp
   invocador_c.cpp
+  driver_compilacion.cpp
+  ejecutor_proceso.cpp
   interpreter.cpp
 )
 

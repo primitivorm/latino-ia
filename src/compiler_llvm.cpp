@@ -1543,8 +1543,13 @@ void GeneradorLLVM::genSentencia(Sentencia& s, llvm::IRBuilder<>& builder, llvm:
         llvm::Value* indices[] = {builder.getInt32(0), indice};
         llvm::Value* bufferSalto =
             builder.CreateInBoundsGEP(buffer->getValueType(), buffer, indices, "excepcion_buffer");
-        llvm::Value* resultadoSetjmp =
-            builder.CreateCall(fnSetjmp, {bufferSalto}, "excepcion_setjmp");
+        // La aridad real de setjmp la dicta el CRT: MSVC declara
+        // _setjmp(jmp_buf, frame_info) y glibc __sigsetjmp(jmp_buf, savemask).
+        // emitirSetjmp reproduce desde el probe del ABI los argumentos que
+        // acompañan al buffer en vez de asumir uno solo.
+        llvm::Value* resultadoSetjmp = abi_->emitirSetjmp(builder, modulo, bufferSalto);
+        if (!resultadoSetjmp)
+            llvm::report_fatal_error("El ABI del runtime no contiene el soporte de excepciones");
 
         llvm::Function* fnActual = builder.GetInsertBlock()->getParent();
         llvm::BasicBlock* bloqueIntento =

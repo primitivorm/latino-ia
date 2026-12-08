@@ -4,14 +4,38 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <vector>
 
+#include <llvm/IR/Constants.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/Instructions.h>
+#include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IRReader/IRReader.h>
 #include <llvm/Support/SourceMgr.h>
+
+namespace {
+
+// Primer sitio de llamada no intrínseco dentro de lat_abi_probe_setjmp: es la
+// invocación real al setjmp del CRT, con la aridad/formas que Clang clasificó.
+const llvm::CallBase* llamadaProbeSetjmp(const llvm::Module& modulo) {
+    const llvm::Function* probe = modulo.getFunction("lat_abi_probe_setjmp");
+    if (!probe) return nullptr;
+
+    for (const llvm::BasicBlock& bloque : *probe) {
+        for (const llvm::Instruction& instruccion : bloque) {
+            const auto* llamada = llvm::dyn_cast<llvm::CallBase>(&instruccion);
+            if (!llamada) continue;
+            const llvm::Function* funcion = llamada->getCalledFunction();
+            if (funcion && !funcion->isIntrinsic()) return llamada;
+        }
+    }
+    return nullptr;
+}
+
+}  // namespace
 
 RuntimeAbiLLVM::RuntimeAbiLLVM(llvm::LLVMContext& contexto, const std::string& rutaRuntimeAbiLl) {
     llvm::SMDiagnostic error;
@@ -33,19 +57,58 @@ llvm::StructType* RuntimeAbiLLVM::tipoLatValor() const {
 }
 
 llvm::Function* RuntimeAbiLLVM::declararSetjmp(llvm::Module& destino) const {
-    const llvm::Function* probe = modulo_->getFunction("lat_abi_probe_setjmp");
-    if (!probe) return nullptr;
+    const llvm::CallBase* llamada = llamadaProbeSetjmp(*modulo_);
+    if (!llamada) return nullptr;
+    const llvm::Function* funcion = llamada->getCalledFunction();
+    if (!funcion) return nullptr;
+    return declarar(destino, funcion->getName().str());
+}
 
-    for (const llvm::BasicBlock& bloque : *probe) {
-        for (const llvm::Instruction& instruccion : bloque) {
-            const auto* llamada = llvm::dyn_cast<llvm::CallBase>(&instruccion);
-            if (!llamada) continue;
-            const llvm::Function* funcion = llamada->getCalledFunction();
-            if (funcion && !funcion->isIntrinsic())
-                return declarar(destino, funcion->getName().str());
+llvm::Value* RuntimeAbiLLVM::emitirSetjmp(llvm::IRBuilderBase& builder,
+                                          llvm::Module& destino,
+                                          llvm::Value* buffer) const {
+    const llvm::CallBase* probe = llamadaProbeSetjmp(*modulo_);
+    if (!probe || probe->arg_size() == 0) return nullptr;
+
+    llvm::Function* fnSetjmp = declararSetjmp(destino);
+    if (!fnSetjmp) return nullptr;
+    llvm::FunctionType* tipoDestino = fnSetjmp->getFunctionType();
+    if (tipoDestino->getNumParams() != probe->arg_size()) return nullptr;
+
+    // El primer argumento siempre es el estado a guardar; el resto lo dicta el
+    // CRT (dirección de marco en MSVC, máscara de señales en glibc, ninguno
+    // en macOS) y se reproduce a partir del probe.
+    std::vector<llvm::Value*> argumentos{buffer};
+    for (unsigned i = 1; i < probe->arg_size(); ++i) {
+        const llvm::Value* operando = probe->getArgOperand(i);
+        llvm::Type* tipo = tipoDestino->getParamType(i);
+
+        if (const auto* entero = llvm::dyn_cast<llvm::ConstantInt>(operando)) {
+            argumentos.push_back(llvm::ConstantInt::get(tipo, entero->getValue()));
+            continue;
         }
+        if (llvm::isa<llvm::ConstantPointerNull>(operando)) {
+            argumentos.push_back(
+                llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(tipo)));
+            continue;
+        }
+        const auto* llamada = llvm::dyn_cast<llvm::CallBase>(operando);
+        const llvm::Function* funcion = llamada ? llamada->getCalledFunction() : nullptr;
+        if (funcion && funcion->getIntrinsicID() == llvm::Intrinsic::frameaddress) {
+            // La dirección debe ser la del marco que ejecuta setjmp, no la del
+            // probe: se materializa en el punto de inserción actual.
+            llvm::Function* fnMarco = llvm::Intrinsic::getDeclaration(
+                &destino, llvm::Intrinsic::frameaddress, {tipo});
+            argumentos.push_back(builder.CreateCall(fnMarco, {builder.getInt32(0)}));
+            continue;
+        }
+
+        // Forma desconocida: no se inventan argumentos (mejor fallar que
+        // emitir un módulo inválido o con semántica incorrecta).
+        return nullptr;
     }
-    return nullptr;
+
+    return builder.CreateCall(fnSetjmp, argumentos, "excepcion_setjmp");
 }
 
 llvm::Function* RuntimeAbiLLVM::declarar(llvm::Module& destino, const std::string& nombre) const {

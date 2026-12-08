@@ -21,6 +21,8 @@
 #include <string>
 #include <vector>
 
+#include "perfil.h"
+
 namespace llvm {
 class LLVMContext;
 class Module;
@@ -31,6 +33,10 @@ struct OpcionesLLVM {
     // LATINO_RUNTIME_DIR (misma semántica que OpcionesC::runtimeDir, ver
     // invocador_c.h).
     std::string runtimeDir;
+    // Ajustes del perfil de compilación (fase P1 de
+    // input/PLAN_MANEJADOR_PAQUETES.md). Por ahora el invocador conserva el
+    // TargetMachine histórico; P5 aplicará optimización/pases de IR.
+    AjustesPerfil perfil;
     // PLAN_FFI.md (F6): bibliotecas nombradas por "externo enlazar \"lib\"",
     // ver GeneradorLLVM::bibliotecasEnlazadas() -- compilarLLVMAEjecutable
     // las reenvía a OpcionesC::bibliotecasEnlazar (mismo campo que ya

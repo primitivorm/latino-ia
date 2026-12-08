@@ -35,3 +35,35 @@ Añadir al lenguaje Latino un mecanismo de excepciones **al estilo TypeScript**:
 - El backend LLVM importa desde `generated/runtime_abi.ll` tanto el símbolo nativo invocado por `setjmp` como el layout de `g_excepcion_buf`; así no fija nombres ni tamaños de `jmp_buf` por plataforma.
 - Antes de `longjmp`, el runtime retira los marcos de raíces de las funciones que se desenrollan y restaura la profundidad de temporales guardada al entrar a `intentar`.
 - `lanzar nulo` o `lanzar` de un valor no-objeto se trata como error de runtime (clase genérica).
+
+## Corrección posterior (2026-12-08)
+
+En este entorno (UCRT de MSVC 19.44 / VS 2022 17.14), Clang compila el
+`setjmp` de `tools/abi_probe.c` como
+`call i32 @_setjmp(ptr %buf, ptr %frame)` con
+`%frame = call ptr @llvm.frameaddress.p0(i32 0)`, es decir, `_setjmp` recibe
+**dos** argumentos (el CRT moderno lo declara así para el desenrollado
+basado en SEH). `GeneradorLLVM` emitía la llamada con un solo argumento, de
+modo que `verifyModule` rechazaba el módulo y `ejemplos/excepciones.lat` no
+compilaba con `--backend llvm` (fallaban `e2e_excepciones_llvm` y
+`e2e_excepciones_llvm_jit`).
+
+La firma real ya estaba en `generated/runtime_abi.ll`; el generador era el
+que la ignoraba. `RuntimeAbiLLVM` ahora expone
+`emitirSetjmp(builder, destino, buffer)`, que:
+
+- reproduce los argumentos que acompañan al buffer **desde el sitio de
+  llamada del probe**, sin fijar una aridad por plataforma;
+- materializa las constantes tal cual (glibc usa
+  `__sigsetjmp(jmp_buf, savemask)`, con `savemask` constante);
+- para `llvm.frameaddress` emite la dirección del marco **del llamador** en
+  el punto de inserción actual (no la del probe, cuyo marco ya no existe
+  cuando ocurre el `longjmp`);
+- devuelve `nullptr` ante una forma desconocida, y el generador aborta con
+  un mensaje en vez de emitir IR inválido.
+
+Verificado con LLVM 18.1.6 real: `ejemplos/excepciones.lat` compila y
+ejecuta con salida correcta en AOT y en `--jit`; las 161 pruebas de CTest
+del build LLVM pasan en serie (incluidas `test_excepciones`,
+`test_codegen_llvm`, `e2e_excepciones`, `e2e_excepciones_llvm` y
+`e2e_excepciones_llvm_jit`), y las 91 del build C siguen verdes.
