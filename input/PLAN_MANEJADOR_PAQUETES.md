@@ -615,6 +615,31 @@ Verificación de la fase:
 Criterio de aceptación: todas las pruebas del parser pasan; ninguna
 construcción fuera del subconjunto se interpreta en silencio.
 
+**Completada.** Archivos nuevos: `include/yaml_latino.h`/`src/yaml_latino.cpp`
+(registrado en el target `latino` de `src/CMakeLists.txt`) y
+`tests/test_yaml_latino.cpp` (registrado como `test_yaml_latino` en
+`tests/CMakeLists.txt`). 295 comprobaciones, 0 fallos.
+
+Diseño: `analizarYaml(texto)` devuelve `ResultadoYaml { ok, raiz, error }` y
+el error trae línea/columna 1-based. Un único `YamlNodo` representa mapas,
+secuencias y escalares (`tipo`, `clave`, `escalar`, `hijos`, `linea`,
+`columna`); las entradas de un mapa viven en `hijos` en el orden del
+documento, cada una con su `clave`, y `yamlBuscar(mapa, clave)` las consulta.
+El parser es sintáctico: `cierto`, `0.1.0`, `~` y `null` llegan como texto.
+
+Límites y reglas verificados: profundidad máxima 32 (el nivel 33 falla con
+línea/columna), tabulaciones de indentación rechazadas, claves duplicadas
+detectadas (incluida la misma clave con y sin comillas), `#` fuera de comillas
+como comentario (un apóstrofo dentro de un escalar plano como `O'Brien` no
+abre comilla), comillas simples con `''` y dobles con
+`\\ \" \/ \n \t \r \b \f \0`, BOM UTF-8 y CRLF. Se rechazan con error
+explícito todas las construcciones fuera del subconjunto: `|`/`>`, `&`, `*`,
+`!`, `?`, `%`, `---`/`...`, `[a, b]`, `{a: b}`, mapas en línea (`clave: valor`
+como valor o dentro de `- `), escalares con hijos y documentos vacíos.
+
+La prueba incluye el ejemplo completo de manifiesto de este plan para
+adelantar la integración de P3.
+
 ### P3 — Manifiesto y validación
 
 - `manifiesto` con el esquema de la tabla, valores predeterminados,
@@ -793,7 +818,7 @@ Se registran dos variantes, `test_paquetes_e2e` (backend C) y
 **Plan v1 en ejecución.**
 
 - [x] P1 — Extracción del driver
-- [ ] P2 — Parser YAML mínimo
+- [x] P2 — Parser YAML mínimo
 - [ ] P3 — Manifiesto y validación
 - [ ] P4 — `latino nuevo`
 - [ ] P5 — Perfiles y banderas
