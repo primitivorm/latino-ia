@@ -718,6 +718,13 @@ Hallazgos importantes de la implementación:
   antes del `if/else` de `setjmp` para estar en scope en ambas ramas.
 - `parseMacro()` y la invocación `@macro` aceptan palabras reservadas como
   nombres de macro (p. ej. `macro lanzar(x)` y `@lanzar 7`).
+- La aridad de `setjmp` la dicta el CRT, no el generador: en el UCRT de MSVC
+  19.44 Clang emite `_setjmp(jmp_buf, frame_info)` (con
+  `llvm.frameaddress.p0(0)`) y en glibc `__sigsetjmp(jmp_buf, savemask)`.
+  `RuntimeAbiLLVM::emitirSetjmp` reproduce los argumentos desde el sitio de
+  llamada del probe en `generated/runtime_abi.ll`; asumir un solo argumento
+  produce un módulo inválido (corregido el 2026-12-08, ver
+  `input/PLAN_EXCEPCIONES.md`).
 
 Verificado en backend C, LLVM AOT y LLVM JIT: `test_excepciones` (26
 comprobaciones, 0 fallos) y `ejemplos/excepciones.lat` (E2E con `#salida:`),

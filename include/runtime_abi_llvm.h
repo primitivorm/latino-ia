@@ -19,6 +19,8 @@ class LLVMContext;
 class Module;
 class StructType;
 class Function;
+class Value;
+class IRBuilderBase;
 }  // namespace llvm
 
 class RuntimeAbiLLVM {
@@ -42,6 +44,16 @@ public:
     // Declara la función nativa que materializa el probe de setjmp. El
     // nombre varía por plataforma/CRT; su firma y atributos vienen de Clang.
     llvm::Function* declararSetjmp(llvm::Module& destino) const;
+
+    // Emite en 'builder' la llamada al setjmp nativo escribiendo el estado en
+    // 'buffer' (puntero al elemento de g_excepcion_buf) y devuelve el i32
+    // resultante. El CRT puede exigir argumentos adicionales al buffer — MSVC
+    // declara _setjmp(jmp_buf, frame_info) y glibc __sigsetjmp(jmp_buf,
+    // savemask) — así que se copian del sitio de llamada del probe en
+    // runtime_abi.ll en vez de asumir una aridad fija. Devuelve nullptr si el
+    // ABI no ofrece setjmp o usa una forma que no se sabe reproducir.
+    llvm::Value* emitirSetjmp(llvm::IRBuilderBase& builder, llvm::Module& destino,
+                              llvm::Value* buffer) const;
 
     // Declara la función 'nombre' del runtime en 'destino' (o devuelve la
     // declaración existente si ya se agregó antes), reutilizando el
