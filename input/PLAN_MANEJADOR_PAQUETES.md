@@ -651,6 +651,42 @@ Criterio de aceptación: los casos del esquema están cubiertos, incluidos
 `dependencias` (error explícito), rutas con `..`, claves desconocidas y
 perfiles fuera de rango.
 
+**Completada.** Archivos nuevos: `include/manifiesto.h` / `src/manifiesto.cpp`
+(registrado en el target `latino` de `src/CMakeLists.txt`) y
+`tests/test_manifiesto.cpp` (registrado como `test_manifiesto` en
+`tests/CMakeLists.txt`). 572 comprobaciones, 0 fallos.
+
+Diseño: `analizarManifiesto(texto, ruta, directorio)` valida el texto ya
+parseado por `yaml_latino` y devuelve `ResultadoManifiesto { ok, manifiesto,
+error }`; `cargarManifiesto(ruta)` hace la lectura de disco (los errores de
+E/S quedan con línea/columna en 0) y `buscarManifiesto(desde)` recorre el
+directorio y sus padres, acepta `latino.yml` como alternativa y reporta
+ambigüedad si existen ambos. `formatearErrorManifiesto` produce
+`archivo:línea:columna: mensaje`. `Manifiesto` expone `paquete`, `objetivo`,
+`depuracion`, `produccion`, `ruta` y `directorio`, y `perfilDe` devuelve los
+ajustes del perfil pedido; P4-P7 ya pueden consumir esta API.
+
+Validación implementada: raíz y mapas obligatorios, claves desconocidas con
+contexto (`paquete`, `objetivo`, `perfiles`, `perfiles.depuracion`), claves
+duplicadas delegadas al parser, `paquete.nombre` con
+`^[a-z][a-z0-9_-]{0,63}$` y nombres reservados de Windows, `paquete.version`
+SemVer 2.0 (`MAYOR.MENOR.PARCHE` con pre-release/build opcional), `autores`
+como secuencia de escalares, `objetivo.tipo` (`binario`/`bin`/`biblioteca`/
+`lib`), `entrada` relativa sin `..` ni formas absolutas (Unix, unidad Windows
+y UNC), `salida` de un solo componente sin `.`/`/`/`\`/`:` ni nombres
+reservados, y `perfiles` con optimización 0..3 y símbolos
+`cierto`/`falso` (también `true`/`false`). `dependencias` falla siempre con un
+mensaje explícito de que v1 no soporta dependencias. Los nulos (`nulo`, `~`,
+`null`) en campos opcionales significan "no especificado" y conservan el
+valor predeterminado (incluidos `optimizacion`, `simbolos`, `entrada`,
+`salida` y `autores`); en los campos obligatorios `paquete.nombre` y
+`paquete.version` son un error.
+
+Verificación de la fase: `test_manifiesto` y `test_yaml_latino` en verde en
+ambos directorios de build: `build` (sin LLVM encontrado) y `build-llvm`
+(LLVM 18.1.6 vía vcpkg), 572 comprobaciones, 0 fallos. La suite no depende del
+backend de código generado.
+
 ### P4 — `latino nuevo`
 
 - `manejador_paquetes::nuevo` con plantillas binaria y biblioteca.
@@ -819,7 +855,7 @@ Se registran dos variantes, `test_paquetes_e2e` (backend C) y
 
 - [x] P1 — Extracción del driver
 - [x] P2 — Parser YAML mínimo
-- [ ] P3 — Manifiesto y validación
+- [x] P3 — Manifiesto y validación
 - [ ] P4 — `latino nuevo`
 - [ ] P5 — Perfiles y banderas
 - [ ] P6 — `latino construir`

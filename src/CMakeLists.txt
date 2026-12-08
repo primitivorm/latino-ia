@@ -30,6 +30,7 @@ add_executable(latino
   driver_compilacion.cpp
   ejecutor_proceso.cpp
   yaml_latino.cpp
+  manifiesto.cpp
   interpreter.cpp
 )
 

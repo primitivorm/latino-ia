@@ -181,6 +181,17 @@ target_include_directories(test_yaml_latino PRIVATE ${CMAKE_SOURCE_DIR}/include)
 
 add_test(NAME test_yaml_latino COMMAND test_yaml_latino)
 
+# Esquema, valores predeterminados, validación y descubrimiento de
+# `latino.yaml` (PLAN_MANEJADOR_PAQUETES.md, P3).
+add_executable(test_manifiesto
+  test_manifiesto.cpp
+  ${CMAKE_SOURCE_DIR}/src/manifiesto.cpp
+  ${CMAKE_SOURCE_DIR}/src/yaml_latino.cpp
+)
+target_include_directories(test_manifiesto PRIVATE ${CMAKE_SOURCE_DIR}/include)
+
+add_test(NAME test_manifiesto COMMAND test_manifiesto)
+
 # Pruebas del runtime de FFI con C (PLAN_FFI.md, F3): LAT_PUNTERO y
 # lat_ffi_verificar_tipo. A diferencia de los tests anteriores (que
 # compilan el compilador de Latino), este compila directamente contra el
