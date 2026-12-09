@@ -33,9 +33,11 @@ struct OpcionesLLVM {
     // LATINO_RUNTIME_DIR (misma semántica que OpcionesC::runtimeDir, ver
     // invocador_c.h).
     std::string runtimeDir;
-    // Ajustes del perfil de compilación (fase P1 de
-    // input/PLAN_MANEJADOR_PAQUETES.md). Por ahora el invocador conserva el
-    // TargetMachine histórico; P5 aplicará optimización/pases de IR.
+    // Ajustes del perfil de compilación (fases P1/P5 de
+    // input/PLAN_MANEJADOR_PAQUETES.md). El nivel de optimización llega al
+    // CodeGen del TargetMachine y, si `pasesIR` está activo (perfil
+    // produccion del manejador), se ejecuta el pipeline de IR antes de
+    // emitir el objeto. La CLI legada conserva Default sin pases.
     AjustesPerfil perfil;
     // PLAN_FFI.md (F6): bibliotecas nombradas por "externo enlazar \"lib\"",
     // ver GeneradorLLVM::bibliotecasEnlazadas() -- compilarLLVMAEjecutable

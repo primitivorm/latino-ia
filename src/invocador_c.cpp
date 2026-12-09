@@ -10,6 +10,7 @@
 #include <iostream>
 #include <string>
 
+#include "banderas_compilacion.h"
 #include "config.h"
 
 namespace fs = std::filesystem;
@@ -18,6 +19,15 @@ namespace {
 
 std::string entrecomillar(const std::string& s) {
     return "\"" + s + "\"";
+}
+
+// Concatena banderas ya construidas (sin espacios internos, salvo las que
+// traen su propia ruta entrecomillada, como /Fd:"...").
+std::string unirBanderas(const std::vector<std::string>& banderas) {
+    std::string resultado;
+    for (const std::string& bandera : banderas)
+        resultado += " " + bandera;
+    return resultado;
 }
 
 // Recopila todos los archivos .c en runtime/libs/ como cadena de argumentos.
@@ -37,7 +47,8 @@ std::string libsCSources(const std::string& runtimeDir) {
 // .bat temporal (evita problemas de comillas anidadas con std::system).
 int ejecutarMsvc(const std::string& archivoC, const std::string& salidaExe,
                  const std::string& runtimeDir,
-                 const std::vector<std::string>& bibliotecasEnlazar) {
+                 const std::vector<std::string>& bibliotecasEnlazar,
+                 const AjustesPerfil& perfil) {
     fs::path tmp = fs::temp_directory_path();
     fs::path objDir = tmp / "latino_obj";
     std::error_code ec;
@@ -57,12 +68,19 @@ int ejecutarMsvc(const std::string& archivoC, const std::string& salidaExe,
     std::string enlazarExtra;
     for (const std::string& lib : bibliotecasEnlazar)
         enlazarExtra += " " + entrecomillar(lib + ".lib");
+    // Fase P5: /Od../O2 y /Zi en depuración; /DEBUG y /Fd en el enlace. En
+    // modo legado ambas listas quedan vacías y la línea no cambia.
+    const std::string banderasCompilar =
+        unirBanderas(banderasCompilacionC(perfil, CompiladorC::Msvc));
+    const std::string banderasEnlazar =
+        unirBanderas(banderasEnlaceC(perfil, CompiladorC::Msvc, salidaExe));
     std::string cl =
-        "cl /nologo /utf-8 /I " + entrecomillar(runtimeDir) +
+        "cl /nologo /utf-8" + banderasCompilar + " /I " + entrecomillar(runtimeDir) +
         " /I " + entrecomillar(runtimeDir + "/libs") +
         " " + entrecomillar(archivoC) +
         " " + entrecomillar(runtimeDir + "/latino.c") + libs +
-        " /Fe:" + entrecomillar(salidaExe) + " /Fo:" + entrecomillar(objArg) + enlazarExtra;
+        " /Fe:" + entrecomillar(salidaExe) + " /Fo:" + entrecomillar(objArg) +
+        banderasEnlazar + enlazarExtra;
 
     fs::path log = tmp / "latino_compilar.log";
 
@@ -88,7 +106,8 @@ int ejecutarMsvc(const std::string& archivoC, const std::string& salidaExe,
 // Compila con un compilador de estilo GNU (gcc/clang/cc).
 int ejecutarGnu(const std::string& cc, const std::string& archivoC,
                 const std::string& salidaExe, const std::string& runtimeDir,
-                const std::vector<std::string>& bibliotecasEnlazar) {
+                const std::vector<std::string>& bibliotecasEnlazar,
+                const AjustesPerfil& perfil) {
     std::string libs = libsCSources(runtimeDir);
     // PLAN_FFI.md (F5): "#pragma comment(lib,...)" del .c generado solo lo
     // entiende MSVC; en GNU/Clang cada "externo enlazar \"lib\"" se agrega
@@ -96,7 +115,11 @@ int ejecutarGnu(const std::string& cc, const std::string& archivoC,
     std::string enlazarExtra;
     for (const std::string& lib : bibliotecasEnlazar)
         enlazarExtra += " -l" + lib;
-    std::string comando = entrecomillar(cc) + " -std=c11 -O2 -I " +
+    // Fase P5: -O0..-O3 y -g según el perfil; el modo legado sigue emitiendo
+    // exactamente "-O2" sin -g.
+    const std::string banderas =
+        unirBanderas(banderasCompilacionC(perfil, CompiladorC::Gnu));
+    std::string comando = entrecomillar(cc) + " -std=c11" + banderas + " -I " +
                           entrecomillar(runtimeDir) +
                           " -I " + entrecomillar(runtimeDir + "/libs") +
                           " " + entrecomillar(archivoC) +
@@ -117,11 +140,14 @@ int compilarAEjecutable(const std::string& archivoC, const std::string& salidaEx
     int codigo;
     if (ccEnv != nullptr) {
         // El usuario indicó un compilador propio (gcc/clang) vía CC.
-        codigo = ejecutarGnu(ccEnv, archivoC, salidaExe, runtimeDir, opciones.bibliotecasEnlazar);
+        codigo = ejecutarGnu(ccEnv, archivoC, salidaExe, runtimeDir,
+                             opciones.bibliotecasEnlazar, opciones.perfil);
     } else if (std::string(LATINO_CC_ESTILO) == "msvc") {
-        codigo = ejecutarMsvc(archivoC, salidaExe, runtimeDir, opciones.bibliotecasEnlazar);
+        codigo = ejecutarMsvc(archivoC, salidaExe, runtimeDir,
+                              opciones.bibliotecasEnlazar, opciones.perfil);
     } else {
-        codigo = ejecutarGnu(LATINO_CC, archivoC, salidaExe, runtimeDir, opciones.bibliotecasEnlazar);
+        codigo = ejecutarGnu(LATINO_CC, archivoC, salidaExe, runtimeDir,
+                             opciones.bibliotecasEnlazar, opciones.perfil);
     }
 
     if (codigo != 0)

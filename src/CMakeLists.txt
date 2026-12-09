@@ -32,6 +32,7 @@ add_executable(latino
   yaml_latino.cpp
   manifiesto.cpp
   manejador_paquetes.cpp
+  banderas_compilacion.cpp
   interpreter.cpp
 )
 
@@ -56,9 +57,10 @@ if(LATINO_LLVM_BACKEND)
 
   # Componentes: los de la Fase L1 (construir un Module y emitir un objeto
   # nativo vía TargetMachine) + 'irreader' de la Fase L2 (importar
-  # runtime_abi.ll) + 'orcjit' de la Fase L10 (modo --jit, llvm::orc::LLJIT).
+  # runtime_abi.ll) + 'orcjit' de la Fase L10 (modo --jit, llvm::orc::LLJIT)
+  # + 'passes' de la Fase P5 (pipeline de IR del perfil produccion).
   llvm_map_components_to_libnames(LATINO_LLVM_LIBS
-    core support nativecodegen native mc object target irreader orcjit)
+    core support nativecodegen native mc object target irreader orcjit passes)
 
   target_include_directories(latino PRIVATE ${LLVM_INCLUDE_DIRS})
   separate_arguments(LATINO_LLVM_DEFS NATIVE_COMMAND "${LLVM_DEFINITIONS}")

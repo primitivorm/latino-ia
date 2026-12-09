@@ -136,8 +136,9 @@ int main(int argc, char** argv) {
     opciones.runtimeDir = runtimeDir;
     opciones.backend = backend;
     // La CLI legada conserva el comportamiento histórico del compilador:
-    // optimización 2, sin símbolos y sin pases de IR (ver perfil.h).
-    opciones.perfil = AjustesPerfil{};
+    // optimización 2, sin símbolos, sin pases de IR y sin traducir el perfil
+    // a flags de MSVC (ver perfil.h, D5 del plan del manejador).
+    opciones.perfil = ajustesLegado();
     opciones.modoAst = modoAst;
     opciones.soloC = soloC;
     opciones.soloIr = soloIr;
