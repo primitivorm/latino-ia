@@ -1,40 +1,71 @@
 // main.cpp — capa de CLI de latino.
 //
-// Desde la fase P1 de input/PLAN_MANEJADOR_PAQUETES.md este archivo solo
-// interpreta los argumentos de la CLI legada; todo el pipeline de
-// compilación vive en driver_compilacion.cpp. El despacho de los
-// subcomandos del manejador de paquetes se agrega en fases posteriores.
+// Desde la fase P1 de input/PLAN_MANEJADOR_PAQUETES.md todo el pipeline de
+// compilación vive en driver_compilacion.cpp. Desde P4, este archivo solo
+// despacha los subcomandos del manejador de paquetes (`nuevo` y `ayuda`;
+// `construir` y `ejecutar` llegan en P6/P7) y conserva el parseo de la CLI
+// legada (`latino archivo.lat`).
 
 #include <iostream>
 #include <string>
 #include <vector>
 
 #include "driver_compilacion.h"
+#include "manejador_paquetes.h"
 
 static void uso() {
-    std::cerr <<
-        "Uso: latino <archivo.lat> [opciones]\n"
-        "  (por defecto)      compila el programa a un ejecutable\n"
-        "  [args...]          si define principal/inicio, ejecuta el programa y pasa estos argumentos\n"
-        "  --                 termina las opciones; permite argumentos que empiezan con '-'\n"
-        "  -o <ruta>          ruta de salida (ejecutable, o el .c/.ll con --solo-c/--solo-ir).\n"
-        "                     Con -o se solo compila, no se ejecuta el programa;\n"
-        "                     invoque el .exe generado por su cuenta con sus argumentos.\n"
-        "  --solo-c           emite el código C (a -o si se indica, si no a stdout)\n"
-        "  --solo-ir          emite el IR de LLVM textual (--backend llvm; a -o si se\n"
-        "                     indica, si no a stdout), sin compilar\n"
-        "  --ast              vuelca el AST (depuración)\n"
-        "  --runtime <dir>    carpeta del runtime (latino.h/latino.c)\n"
-        "  --backend <c|llvm> backend de generación de código (por defecto: llvm\n"
-        "                     si el build lo incluye, si no c; ver Fase L12 de\n"
-        "                     input/PLAN_LLVM.md). 'llvm' requiere un build con\n"
-        "                     LATINO_LLVM_BACKEND\n"
-        "  --jit              ejecuta el programa directamente en memoria (solo\n"
-        "                     con --backend llvm), sin generar ningún .obj/.exe\n"
-        "                     intermedio en disco -- ignora -o\n";
+    imprimirAyuda(std::cerr);
+}
+
+// `latino nuevo <nombre> [--bin|--lib]`, con los flags antes o después del
+// nombre. La validación del nombre, del conflicto --bin/--lib y la creación
+// del árbol viven en crearPaqueteNuevo().
+static int manejarNuevo(int argc, char** argv) {
+    OpcionesNuevo opciones;
+
+    for (int i = 2; i < argc; i++) {
+        const std::string arg = argv[i];
+        if (arg == "--bin" || arg == "--binario") {
+            opciones.pedirBin = true;
+        } else if (arg == "--lib" || arg == "--biblioteca") {
+            opciones.pedirLib = true;
+        } else if (!arg.empty() && arg[0] == '-') {
+            std::cerr << "Opción desconocida: " << arg << std::endl;
+            uso();
+            return 2;
+        } else if (opciones.nombre.empty()) {
+            opciones.nombre = arg;
+        } else {
+            std::cerr << "Solo se espera un nombre de paquete; sobra `" << arg
+                      << "`." << std::endl;
+            uso();
+            return 2;
+        }
+    }
+
+    return crearPaqueteNuevo(opciones);
 }
 
 int main(int argc, char** argv) {
+    // D1: despacho determinista sobre argv[1]. Un archivo llamado
+    // literalmente `nuevo`/`construir`/`ejecutar` se invoca como ./archivo
+    // (mismo compromiso que Cargo con sus subcomandos).
+    if (argc >= 2) {
+        const std::string comando = argv[1];
+        if (comando == "nuevo") {
+            return manejarNuevo(argc, argv);
+        }
+        if (comando == "ayuda" || comando == "--ayuda" || comando == "-h") {
+            imprimirAyuda(std::cout);
+            return 0;
+        }
+        if (comando == "construir" || comando == "ejecutar") {
+            std::cerr << "El subcomando `" << comando
+                      << "` todavía no está implementado." << std::endl;
+            return 2;
+        }
+    }
+
     std::string ruta;
     std::string salida;
     std::string runtimeDir;

@@ -103,4 +103,9 @@ std::string formatearErrorManifiesto(const ErrorManifiesto& error);
 // Devuelve los ajustes del perfil pedido.
 const PerfilManifiesto& perfilDe(const Manifiesto& manifiesto, Perfil perfil);
 
+// Valida un nombre de paquete: `^[a-z][a-z0-9_-]{0,63}$` y sin nombres
+// reservados de Windows. La comparten la validación del manifiesto y
+// `latino nuevo` (fase P4).
+bool nombrePaqueteValido(const std::string& nombre);
+
 #endif  // MANIFIESTO_H

@@ -31,6 +31,7 @@ add_executable(latino
   ejecutor_proceso.cpp
   yaml_latino.cpp
   manifiesto.cpp
+  manejador_paquetes.cpp
   interpreter.cpp
 )
 
