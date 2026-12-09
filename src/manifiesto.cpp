@@ -115,18 +115,6 @@ bool esNombreReservadoWindows(const std::string& nombre) {
     return reservados.count(minusculas) != 0;
 }
 
-// ^[a-z][a-z0-9_-]{0,63}$ sin nombres reservados de Windows.
-bool nombrePaqueteValido(const std::string& nombre) {
-    if (nombre.empty() || nombre.size() > 64) return false;
-    if (nombre[0] < 'a' || nombre[0] > 'z') return false;
-    for (char c : nombre) {
-        const bool valido = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-                            c == '_' || c == '-';
-        if (!valido) return false;
-    }
-    return !esNombreReservadoWindows(nombre);
-}
-
 bool esDigito(char c) {
     return c >= '0' && c <= '9';
 }
@@ -490,6 +478,19 @@ Manifiesto interpretar(const YamlNodo& raiz, const std::string& ruta,
 }
 
 }  // namespace
+
+// ^[a-z][a-z0-9_-]{0,63}$ sin nombres reservados de Windows. Pública para que
+// `latino nuevo` valide igual que el esquema del manifiesto (fase P4).
+bool nombrePaqueteValido(const std::string& nombre) {
+    if (nombre.empty() || nombre.size() > 64) return false;
+    if (nombre[0] < 'a' || nombre[0] > 'z') return false;
+    for (char c : nombre) {
+        const bool valido = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                            c == '_' || c == '-';
+        if (!valido) return false;
+    }
+    return !esNombreReservadoWindows(nombre);
+}
 
 ResultadoManifiesto analizarManifiesto(const std::string& texto,
                                        const std::string& ruta,

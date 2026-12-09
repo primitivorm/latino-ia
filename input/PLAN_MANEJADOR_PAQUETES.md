@@ -699,6 +699,57 @@ Criterio de aceptación: el proyecto generado compila con la CLI actual sin
 editar nada; `nuevo --bin` y `nuevo --lib` producen exactamente los árboles
 de la sección anterior.
 
+**Completada.** Archivos nuevos: `include/manejador_paquetes.h` /
+`src/manejador_paquetes.cpp` (registrado en el target `latino` de
+`src/CMakeLists.txt`) y las suites `tests/test_manejador_paquetes.cpp` /
+`tests/test_paquetes_e2e.cpp` (`test_manejador_paquetes`, `test_paquetes_e2e`
+y, con LLVM habilitado, `test_paquetes_e2e_llvm`). `src/main.cpp` despacha
+`nuevo` y `ayuda`/`--ayuda`/`-h` sobre `argv[1]` sin tocar el parseo ni el
+comportamiento de la CLI legada.
+
+Diseño: `crearPaqueteNuevo(const OpcionesNuevo&)` recibe el nombre y los flags
+`--bin`/`--lib` (también sus alias `--binario`/`--biblioteca`); resuelve el
+conflicto de ambos (rc=2), valida el nombre con `nombrePaqueteValido` y crea
+`<nombre>/latino.yaml`, `fuente/principal.lat` o `fuente/biblioteca.lat` y
+`.gitignore` con las plantillas exactas de este plan, escritas en modo binario
+(LF determinista en Windows y Unix). Un directorio ya existente produce rc=1
+sin sobrescribir nada; cualquier fallo de E/S a mitad de la creación elimina
+el árbol parcial. Todos los mensajes de progreso van a stderr; `latino ayuda`
+escribe la ayuda en stdout y los errores de uso la escriben en stderr.
+
+Para compartir la validación de nombres entre el manifiesto y `nuevo`,
+`nombrePaqueteValido` se movió del namespace anónimo de `manifiesto.cpp` a su
+API pública (`include/manifiesto.h`) sin cambiar su comportamiento. La suite
+unitaria comprueba además que el `latino.yaml` generado pasa
+`cargarManifiesto` (integración con P3).
+
+`construir` y `ejecutar` ya se reconocen en el despacho, pero hasta P6/P7
+responden con un mensaje explícito de "todavía no implementado" y rc=2, para
+que la ayuda nueva no prometa en silencio comandos inexistentes.
+
+Hallazgo de la fase (relevante para el caso `ejecutar_ruta_con_espacios` de
+P7): la suite E2E no puede capturar stdout/stderr con `std::system` y
+redirecciones `> archivo`, porque `cmd.exe /C` aplica su regla de recorte de
+comillas cuando la línea contiene `>`/`2>` y rompe las rutas entrecomilladas
+con espacios. `tests/test_paquetes_e2e.cpp` lanza el proceso directamente
+(`CreateProcessA` con `STARTF_USESTDHANDLES` en Windows; `fork` + `dup2` +
+`/bin/sh -c` en Unix), así que las comillas de las rutas llegan intactas al
+programa.
+
+Verificación de la fase:
+
+- Build C y build LLVM: `test_manejador_paquetes`, `test_paquetes_e2e` y
+  `test_paquetes_e2e_llvm` en verde. La variante `llvm` compila y ejecuta con
+  `--backend llvm` el proyecto generado por `nuevo --bin`, y verifica la
+  plantilla de biblioteca con `--solo-c`.
+- El proyecto generado por `latino nuevo` compila con la CLI legada sin
+  editar nada y produce `Hola, mundo`.
+- CTest completo en serie sin `ctest -j`: 95/95 en verde. La corrida completa
+  excede el límite de tiempo del comando (7200 s) justo al iniciar la última
+  prueba, así que se dividió en dos tandas —94 pruebas y `test_ffi_e2e` por
+  separado— sin fallos en ninguna. No hubo regresiones por el despacho de
+  `argv[1]` ni por los cambios de ayuda.
+
 ### P5 — Perfiles y banderas
 
 - `banderas_compilacion` con la tabla de perfiles.
@@ -856,7 +907,7 @@ Se registran dos variantes, `test_paquetes_e2e` (backend C) y
 - [x] P1 — Extracción del driver
 - [x] P2 — Parser YAML mínimo
 - [x] P3 — Manifiesto y validación
-- [ ] P4 — `latino nuevo`
+- [x] P4 — `latino nuevo`
 - [ ] P5 — Perfiles y banderas
 - [ ] P6 — `latino construir`
 - [ ] P7 — `latino ejecutar`

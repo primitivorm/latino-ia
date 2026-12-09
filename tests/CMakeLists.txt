@@ -192,6 +192,19 @@ target_include_directories(test_manifiesto PRIVATE ${CMAKE_SOURCE_DIR}/include)
 
 add_test(NAME test_manifiesto COMMAND test_manifiesto)
 
+# Subcomando `latino nuevo` del manejador de paquetes
+# (PLAN_MANEJADOR_PAQUETES.md, P4): plantillas, nombres invalidos y
+# compatibilidad del manifiesto generado con el esquema de P3.
+add_executable(test_manejador_paquetes
+  test_manejador_paquetes.cpp
+  ${CMAKE_SOURCE_DIR}/src/manejador_paquetes.cpp
+  ${CMAKE_SOURCE_DIR}/src/manifiesto.cpp
+  ${CMAKE_SOURCE_DIR}/src/yaml_latino.cpp
+)
+target_include_directories(test_manejador_paquetes PRIVATE ${CMAKE_SOURCE_DIR}/include)
+
+add_test(NAME test_manejador_paquetes COMMAND test_manejador_paquetes)
+
 # Pruebas del runtime de FFI con C (PLAN_FFI.md, F3): LAT_PUNTERO y
 # lat_ffi_verificar_tipo. A diferencia de los tests anteriores (que
 # compilan el compilador de Latino), este compila directamente contra el
@@ -341,6 +354,31 @@ if(LATINO_LLVM_BACKEND)
             $<TARGET_FILE:latino>
             "${CMAKE_SOURCE_DIR}/runtime"
             "${CMAKE_CURRENT_BINARY_DIR}"
+            llvm
+  )
+endif()
+
+# Manejador de paquetes: `latino nuevo` + compilacion del proyecto generado
+# (PLAN_MANEJADOR_PAQUETES.md, P4). P6/P7 amplian la suite con
+# `construir`/`ejecutar`. Directorio propio por backend.
+add_executable(test_paquetes_e2e test_paquetes_e2e.cpp)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/paquetes_c")
+add_test(
+  NAME test_paquetes_e2e
+  COMMAND test_paquetes_e2e
+          $<TARGET_FILE:latino>
+          "${CMAKE_SOURCE_DIR}/runtime"
+          "${CMAKE_CURRENT_BINARY_DIR}/paquetes_c"
+          c
+)
+if(LATINO_LLVM_BACKEND)
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/paquetes_llvm")
+  add_test(
+    NAME test_paquetes_e2e_llvm
+    COMMAND test_paquetes_e2e
+            $<TARGET_FILE:latino>
+            "${CMAKE_SOURCE_DIR}/runtime"
+            "${CMAKE_CURRENT_BINARY_DIR}/paquetes_llvm"
             llvm
   )
 endif()
