@@ -205,6 +205,17 @@ target_include_directories(test_manejador_paquetes PRIVATE ${CMAKE_SOURCE_DIR}/i
 
 add_test(NAME test_manejador_paquetes COMMAND test_manejador_paquetes)
 
+# Tabla perfil -> banderas de compilación (PLAN_MANEJADOR_PAQUETES.md, P5):
+# GNU/Clang (-O*/-g), MSVC (/O*/Zi/DEBUG/Fd), LLVM (CodeGenOpt y pases de IR)
+# y preservación del modo legado.
+add_executable(test_banderas_compilacion
+  test_banderas_compilacion.cpp
+  ${CMAKE_SOURCE_DIR}/src/banderas_compilacion.cpp
+)
+target_include_directories(test_banderas_compilacion PRIVATE ${CMAKE_SOURCE_DIR}/include)
+
+add_test(NAME test_banderas_compilacion COMMAND test_banderas_compilacion)
+
 # Pruebas del runtime de FFI con C (PLAN_FFI.md, F3): LAT_PUNTERO y
 # lat_ffi_verificar_tipo. A diferencia de los tests anteriores (que
 # compilan el compilador de Latino), este compila directamente contra el

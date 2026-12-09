@@ -500,7 +500,8 @@ args)`.
 struct AjustesPerfil {
     int optimizacion = 2;   // 0..3
     bool simbolos = false;
-    bool pasesIR = false;   // solo backend LLVM; legado: false
+    bool pasesIR = false;      // solo backend LLVM; legado: false
+    bool aplicarPerfil = false; // false = CLI legada; true = manejador
 };
 
 struct OpcionesCompilacion {
@@ -762,6 +763,56 @@ Criterio de aceptación: pruebas unitarias de la tabla de flags; binarios de
 `test_excepciones` y `test_hilos_e2e` siguen verdes con `--release` en LLVM
 (los `setjmp`/`longjmp` y los trampolines deben sobrevivir a los pases).
 
+**Completada.** Archivos nuevos: `include/banderas_compilacion.h` /
+`src/banderas_compilacion.cpp` (registrado en el target `latino`) y
+`tests/test_banderas_compilacion.cpp` (`test_banderas_compilacion`, 62
+comprobaciones, 0 fallos).
+
+Diseño: `banderasCompilacionC(ajustes, CompiladorC::{Gnu,Msvc})` y
+`banderasEnlaceC(...)` son funciones puras que devuelven las listas de flags
+de la tabla del plan; `rutaPdb` deriva el `.pdb` del artefacto;
+`nivelCodeGenLLVM`, `usarPasesIRLLVM` y `nivelPasesIRLLVM` traducen el perfil
+al backend LLVM. `invocador_c` las consume tanto en GNU/Clang como en MSVC
+(`/Fd:"<artefacto>.pdb"` con la ruta entrecomillada), e `invocador_llvm`
+configura `createTargetMachine` con el `CodeGenOptLevel` del perfil y, solo
+en el camino del manejador, ejecuta un `ModulePassManager` construido con
+`llvm::PassBuilder` (pipeline por módulo O1/O2/O3) antes de emitir el objeto.
+`src/CMakeLists.txt` agrega el componente LLVM `passes`.
+
+Hallazgo de la fase: `AjustesPerfil` necesitó un cuarto campo,
+`aplicarPerfil`. Sin él, el perfil `produccion` (`{2, false, ...}`) y la CLI
+legada (`{2, false, ...}`) eran indistinguibles, y MSVC habría pasado de no
+recibir flags a `/O2`, rompiendo el comportamiento histórico de D5. Con
+`aplicarPerfil == false` el modo legado emite exactamente `-O2` en GNU/Clang,
+ningún flag en MSVC y `Default` sin pases en LLVM; `ajustesLegado()` y
+`ajustesDePerfil(Perfil)` (en `perfil.h`) construyen ambos modos y serán la
+base de P6/P7 cuando el manifiesto sobrescriba optimización/símbolos.
+`simbolos` sigue sin aplicarse al backend LLVM (limitación de v1 ya
+documentada).
+
+Verificación de la fase:
+
+- Build C y build LLVM: compilan sin errores; `test_banderas_compilacion`
+  en verde en ambos (62 comprobaciones).
+- Verificación E2E de perfiles (con un flag `--perfil` temporal, no
+  versionado, sobre 8 ejemplos: `hola`, `excepciones`, `hilos`, `clases`,
+  `genericos`, `macros`, `retornos_multiplos`, `diccionarios`): las 32
+  combinaciones (2 perfiles × 2 backends = 4 por ejemplo; 8 ejemplos =
+  32 compilaciones) compilan, ejecutan y producen la misma salida esperada
+  de `#salida:`. Esto incluye `excepciones` y `hilos`
+  con el perfil `produccion` en LLVM (CodeGen `Default` + pases O2), donde
+  `setjmp`/`longjmp` y los trampolines sobreviven a los pases.
+- Regresión de la CLI legada: `e2e_hola`, `e2e_excepciones`, `e2e_hilos`,
+  `test_excepciones`, `test_hilos_e2e` y `test_paquetes_e2e(_llvm)` siguen
+  verdes en ambos builds (13/13 en el build LLVM, incluidas las variantes
+  `_llvm` y `_llvm_jit`).
+- Gate completo del build C en serie, sin `ctest -j`: 96/96 en verde
+  (5185.49 s) con la suite nueva incluida. La corrida completa del build
+  LLVM queda para el gate de P8; en P5 se ejecutaron las 13 pruebas
+  relevantes de ese build.
+- La cobertura E2E permanente de `--release` llegará con `construir` (P6) y
+  `ejecutar` (P7), que ya disponen de `ajustesDePerfil()`.
+
 ### P6 — `latino construir`
 
 - Carga del manifiesto, resolución de perfil/backend, creación de
@@ -908,7 +959,7 @@ Se registran dos variantes, `test_paquetes_e2e` (backend C) y
 - [x] P2 — Parser YAML mínimo
 - [x] P3 — Manifiesto y validación
 - [x] P4 — `latino nuevo`
-- [ ] P5 — Perfiles y banderas
+- [x] P5 — Perfiles y banderas
 - [ ] P6 — `latino construir`
 - [ ] P7 — `latino ejecutar`
 - [ ] P8 — Documentación y gate completo

@@ -19,13 +19,17 @@
 #include <system_error>
 
 #include <llvm/ADT/SmallString.h>
+#include <llvm/Analysis/CGSCCPassManager.h>
+#include <llvm/Analysis/LoopAnalysisManager.h>
 #include <llvm/ExecutionEngine/Orc/ExecutionUtils.h>
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
 #include <llvm/ExecutionEngine/Orc/ThreadSafeModule.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/Module.h>
+#include <llvm/IR/PassManager.h>
 #include <llvm/MC/TargetRegistry.h>
+#include <llvm/Passes/PassBuilder.h>
 #include <llvm/Support/Error.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/Path.h>
@@ -35,6 +39,7 @@
 #include <llvm/Target/TargetOptions.h>
 #include <llvm/TargetParser/Host.h>
 
+#include "banderas_compilacion.h"
 #include "invocador_c.h"
 
 namespace fs = std::filesystem;
@@ -50,6 +55,46 @@ void inicializarTargetNativoUnaVez() {
     llvm::InitializeNativeTarget();
     llvm::InitializeNativeTargetAsmPrinter();
     inicializado = true;
+}
+
+// Fase P5: nivel 0..3 del perfil -> CodeGenOptLevel. La CLI legada aporta el
+// nivel 2 (Default), exactamente el comportamiento previo a los perfiles.
+llvm::CodeGenOptLevel aNivelCodeGen(int nivel) {
+    switch (nivel) {
+        case 0: return llvm::CodeGenOptLevel::None;
+        case 1: return llvm::CodeGenOptLevel::Less;
+        case 3: return llvm::CodeGenOptLevel::Aggressive;
+        default: return llvm::CodeGenOptLevel::Default;
+    }
+}
+
+llvm::OptimizationLevel aNivelPasesIR(int nivel) {
+    switch (nivel) {
+        case 1: return llvm::OptimizationLevel::O1;
+        case 3: return llvm::OptimizationLevel::O3;
+        default: return llvm::OptimizationLevel::O2;
+    }
+}
+
+// Pipeline de optimización de IR (nuevo PassManager de LLVM). Solo se ejecuta
+// en el camino del manejador de paquetes (ver usarPasesIRLLVM): la CLI legada
+// conserva el módulo sin pases para no alterar la paridad de la Fase L12.
+void aplicarPasesIR(llvm::Module& modulo, llvm::TargetMachine& maquina, int nivel) {
+    llvm::PassBuilder constructor(&maquina);
+    llvm::LoopAnalysisManager analisisBucles;
+    llvm::FunctionAnalysisManager analisisFunciones;
+    llvm::CGSCCAnalysisManager analisisCgscc;
+    llvm::ModuleAnalysisManager analisisModulo;
+    constructor.registerModuleAnalyses(analisisModulo);
+    constructor.registerCGSCCAnalyses(analisisCgscc);
+    constructor.registerFunctionAnalyses(analisisFunciones);
+    constructor.registerLoopAnalyses(analisisBucles);
+    constructor.crossRegisterProxies(analisisBucles, analisisFunciones,
+                                     analisisCgscc, analisisModulo);
+
+    llvm::ModulePassManager pases =
+        constructor.buildPerModuleDefaultPipeline(aNivelPasesIR(nivel));
+    pases.run(modulo, analisisModulo);
 }
 
 }  // namespace
@@ -70,14 +115,23 @@ int compilarLLVMAEjecutable(llvm::Module& modulo, const std::string& salidaExe,
     }
 
     llvm::TargetOptions opcionesTarget;
+    // Fase P5: el nivel de optimización del perfil llega al CodeGen del
+    // TargetMachine (None/Less/Default/Aggressive).
     std::unique_ptr<llvm::TargetMachine> maquina(target->createTargetMachine(
-        triple, "generic", "", opcionesTarget, llvm::Reloc::PIC_));
+        triple, "generic", "", opcionesTarget, llvm::Reloc::PIC_, std::nullopt,
+        aNivelCodeGen(nivelCodeGenLLVM(opciones.perfil))));
     if (!maquina) {
         std::cerr << "Error: no se pudo crear el TargetMachine de LLVM para '"
                   << triple << "'." << std::endl;
         return 1;
     }
     modulo.setDataLayout(maquina->createDataLayout());
+
+    // Fase P5: pases de IR opcionales (perfil produccion del manejador). Se
+    // aplican antes de emitir el objeto, con el TargetMachine ya configurado
+    // para que los análisis dependientes del target sean correctos.
+    if (usarPasesIRLLVM(opciones.perfil))
+        aplicarPasesIR(modulo, *maquina, nivelPasesIRLLVM(opciones.perfil));
 
     // ".obj" (no ".o") para que cl.exe la reconozca sin advertencia; gcc/
     // clang no distinguen por extensión al enlazar un objeto ya compilado.

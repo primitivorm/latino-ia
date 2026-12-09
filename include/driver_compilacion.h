@@ -22,8 +22,9 @@ struct OpcionesCompilacion {
     std::string runtimeDir;
     // "c" o "llvm". Vacío = backendPorDefecto().
     std::string backend;
-    // Ajustes de optimización/símbolos. P1 conserva el comportamiento
-    // histórico: {2, false, false} para la CLI legada.
+    // Ajustes de optimización/símbolos. La CLI legada usa `ajustesLegado()`
+    // (comportamiento histórico); el manejador de paquetes usa
+    // `ajustesDePerfil()` o los valores del manifiesto (fases P5-P7).
     AjustesPerfil perfil;
 
     bool modoAst = false;
