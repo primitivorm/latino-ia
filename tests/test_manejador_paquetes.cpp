@@ -3,8 +3,10 @@
 // Pruebas unitarias del manejador de paquetes (input/PLAN_MANEJADOR_PAQUETES.md,
 // fase P4): `latino nuevo` en sus dos plantillas, nombres invalidos y
 // reservados, conflicto --bin/--lib, directorio existente y compatibilidad del
-// manifiesto generado con el esquema de P3. Las fases P6/P7 amplian esta suite
-// con `construir`/`ejecutar` mediante dependencias inyectadas.
+// manifiesto generado con el esquema de P3. La fase P6 agrega `construir` con
+// dependencias inyectadas: se verifica la ruta del artefacto, el perfil
+// efectivo, el backend y la limpieza del artefacto parcial, sin invocar al
+// compilador real.
 
 #include <chrono>
 #include <filesystem>
@@ -16,8 +18,14 @@
 
 #include "manejador_paquetes.h"
 #include "manifiesto.h"
+#include "perfil.h"
 
 namespace fs = std::filesystem;
+
+// El target de pruebas no enlaza driver_compilacion.cpp (el manejador recibe
+// sus dependencias inyectadas); `construirPaquete` solo necesita el backend
+// predeterminado del build para resolver el artefacto.
+std::string backendPorDefecto() { return "c"; }
 
 static int g_fallos = 0;
 static int g_checks = 0;
@@ -314,6 +322,399 @@ static void prueba_ayuda() {
           "la ayuda deberia conservar la CLI legada");
 }
 
+// ---------------------------------------------------------------------------
+// Fase P6: `latino construir` con dependencias inyectadas
+// ---------------------------------------------------------------------------
+
+static std::string sufijoEjecutable() {
+#ifdef _WIN32
+    return ".exe";
+#else
+    return "";
+#endif
+}
+
+static bool terminaCon(const std::string& texto, const std::string& sufijo) {
+    return texto.size() >= sufijo.size() &&
+           texto.compare(texto.size() - sufijo.size(), sufijo.size(), sufijo) ==
+               0;
+}
+
+// Conserva el directorio actual y lo restaura al salir del ámbito; en Windows
+// un directorio temporal no se puede borrar mientras sea el cwd.
+struct DirectorioActual {
+    fs::path anterior = fs::current_path();
+
+    explicit DirectorioActual(const fs::path& nuevo) {
+        std::error_code error;
+        fs::current_path(nuevo, error);
+    }
+
+    ~DirectorioActual() {
+        std::error_code error;
+        fs::current_path(anterior, error);
+    }
+};
+
+// Doble del compilador: registra las opciones y, si se pide, deja un artefacto
+// parcial en la ruta de salida (para probar la limpieza).
+struct CompilacionFalsa {
+    std::vector<OpcionesCompilacion> llamadas;
+    int resultado = 0;
+    bool escribirArtefacto = false;
+
+    DependenciasPaquete dependencias() {
+        DependenciasPaquete deps;
+        deps.compilar = [this](const OpcionesCompilacion& opciones) {
+            llamadas.push_back(opciones);
+            if (escribirArtefacto && !opciones.salida.empty()) {
+                std::ofstream archivo(opciones.salida, std::ios::binary);
+                archivo << "parcial\n";
+                fs::path pdb = opciones.salida;
+                pdb.replace_extension(".pdb");
+                std::ofstream archivoPdb(pdb, std::ios::binary);
+                archivoPdb << "parcial\n";
+            }
+            return resultado;
+        };
+        deps.ejecutar = [](const std::string&,
+                           const std::vector<std::string>&) { return 0; };
+        return deps;
+    }
+};
+
+static std::string manifiestoSimple(const std::string& nombre, bool biblioteca,
+                                    const std::string& salida = "") {
+    std::string texto =
+        "paquete:\n"
+        "  nombre: " +
+        nombre +
+        "\n"
+        "  version: 0.1.0\n"
+        "\n"
+        "objetivo:\n"
+        "  tipo: " +
+        std::string(biblioteca ? "biblioteca" : "binario") +
+        "\n"
+        "  entrada: fuente/" +
+        std::string(biblioteca ? "biblioteca.lat" : "principal.lat") + "\n";
+    if (!salida.empty()) texto += "  salida: " + salida + "\n";
+    return texto;
+}
+
+static fs::path crearProyectoSimple(const fs::path& base,
+                                    const std::string& nombre,
+                                    bool biblioteca,
+                                    const std::string& manifiesto = "") {
+    const fs::path proyecto = base / nombre;
+    std::error_code error;
+    fs::create_directories(proyecto / "fuente", error);
+    escribirArchivo(proyecto / "latino.yaml",
+                    manifiesto.empty() ? manifiestoSimple(nombre, biblioteca)
+                                       : manifiesto);
+    escribirArchivo(proyecto / "fuente" /
+                        (biblioteca ? "biblioteca.lat" : "principal.lat"),
+                    biblioteca ? kBibliotecaEsperada : kPrincipalEsperado);
+    return proyecto;
+}
+
+static void prueba_construir_binario_depuracion() {
+    DirectorioTemporal temporal;
+    const fs::path proyecto = crearProyectoSimple(temporal.ruta, "hola_build", false);
+
+    DirectorioActual cwd(proyecto);
+    CompilacionFalsa falsa;
+    falsa.escribirArtefacto = true;
+
+    const int rc = construirPaquete(OpcionesConstruir{}, falsa.dependencias());
+
+    CHECK(rc == 0, "construir de un binario deberia tener exito (rc=" << rc << ")");
+    CHECK(falsa.llamadas.size() == 1, "construir deberia compilar una vez");
+    if (falsa.llamadas.size() == 1) {
+        const OpcionesCompilacion& opciones = falsa.llamadas.front();
+        CHECK(terminaCon(fs::path(opciones.rutaFuente).generic_string(),
+                         "fuente/principal.lat"),
+              "la entrada deberia ser fuente/principal.lat: " << opciones.rutaFuente);
+        CHECK(terminaCon(fs::path(opciones.salida).generic_string(),
+                         "destino/depuracion/hola_build" + sufijoEjecutable()),
+              "el artefacto deberia ir a destino/depuracion: " << opciones.salida);
+        CHECK(opciones.backend == backendPorDefecto(),
+              "sin --backend deberia usarse el predeterminado del build");
+        CHECK(!opciones.soloC && !opciones.soloIr,
+              "un binario no usa los modos de solo generacion");
+        CHECK(!opciones.modoAst && !opciones.modoJit,
+              "construir no activa --ast ni --jit");
+        CHECK(opciones.perfil.aplicarPerfil,
+              "el perfil del manejador debe aplicarse (no es modo legado)");
+        CHECK(opciones.perfil.optimizacion == 0,
+              "depuracion deberia usar optimizacion 0");
+        CHECK(opciones.perfil.simbolos, "depuracion deberia conservar simbolos");
+        CHECK(!opciones.perfil.pasesIR,
+              "depuracion no deberia aplicar pases de IR");
+        CHECK(fs::is_regular_file(opciones.salida),
+              "el artefacto deberia existir tras un construir exitoso");
+    }
+    CHECK(fs::is_directory(proyecto / "destino" / "depuracion"),
+          "deberia crearse destino/depuracion/");
+}
+
+static void prueba_construir_produccion() {
+    DirectorioTemporal temporal;
+    const fs::path proyecto = crearProyectoSimple(temporal.ruta, "release_build", false);
+
+    DirectorioActual cwd(proyecto);
+    CompilacionFalsa falsa;
+    falsa.escribirArtefacto = true;
+
+    OpcionesConstruir opciones;
+    opciones.perfil = Perfil::Produccion;
+
+    const int rc = construirPaquete(opciones, falsa.dependencias());
+
+    CHECK(rc == 0, "construir --release deberia tener exito (rc=" << rc << ")");
+    CHECK(falsa.llamadas.size() == 1, "construir deberia compilar una vez");
+    if (falsa.llamadas.size() == 1) {
+        const OpcionesCompilacion& compilacion = falsa.llamadas.front();
+        CHECK(terminaCon(fs::path(compilacion.salida).generic_string(),
+                         "destino/produccion/release_build" + sufijoEjecutable()),
+              "el artefacto deberia ir a destino/produccion: "
+                  << compilacion.salida);
+        CHECK(compilacion.perfil.optimizacion == 2,
+              "produccion deberia usar optimizacion 2");
+        CHECK(!compilacion.perfil.simbolos,
+              "produccion no deberia conservar simbolos");
+        CHECK(compilacion.perfil.pasesIR,
+              "produccion con optimizacion > 0 deberia aplicar pases de IR");
+    }
+    CHECK(!fs::exists(proyecto / "destino" / "depuracion"),
+          "no deberia crearse destino/depuracion en un build de produccion");
+}
+
+static void prueba_construir_perfiles_del_manifiesto() {
+    DirectorioTemporal temporal;
+    const std::string manifiesto =
+        "paquete:\n"
+        "  nombre: ajustado\n"
+        "  version: 1.2.3\n"
+        "objetivo:\n"
+        "  tipo: binario\n"
+        "  entrada: fuente/principal.lat\n"
+        "  salida: mi_app\n"
+        "perfiles:\n"
+        "  depuracion:\n"
+        "    optimizacion: 1\n"
+        "    simbolos: falso\n"
+        "  produccion:\n"
+        "    optimizacion: 3\n"
+        "    simbolos: cierto\n";
+    const fs::path proyecto =
+        crearProyectoSimple(temporal.ruta, "ajustado", false, manifiesto);
+
+    DirectorioActual cwd(proyecto);
+    CompilacionFalsa falsa;
+
+    CHECK(construirPaquete(OpcionesConstruir{}, falsa.dependencias()) == 0,
+          "construir con perfiles personalizados deberia tener exito");
+    if (falsa.llamadas.size() == 1) {
+        const OpcionesCompilacion& compilacion = falsa.llamadas.front();
+        CHECK(terminaCon(fs::path(compilacion.salida).generic_string(),
+                         "destino/depuracion/mi_app" + sufijoEjecutable()),
+              "objetivo.salida deberia nombrar el artefacto: "
+                  << compilacion.salida);
+        CHECK(compilacion.perfil.optimizacion == 1,
+              "el manifiesto deberia sobrescribir optimizacion de depuracion");
+        CHECK(!compilacion.perfil.simbolos,
+              "el manifiesto deberia sobrescribir simbolos de depuracion");
+        CHECK(!compilacion.perfil.pasesIR,
+              "depuracion nunca aplica pases de IR");
+    }
+
+    CompilacionFalsa falsaProduccion;
+    OpcionesConstruir opciones;
+    opciones.perfil = Perfil::Produccion;
+    CHECK(construirPaquete(opciones, falsaProduccion.dependencias()) == 0,
+          "construir --release con perfiles personalizados deberia tener exito");
+    if (falsaProduccion.llamadas.size() == 1) {
+        const OpcionesCompilacion& compilacion = falsaProduccion.llamadas.front();
+        CHECK(compilacion.perfil.optimizacion == 3,
+              "el manifiesto deberia sobrescribir optimizacion de produccion");
+        CHECK(compilacion.perfil.simbolos,
+              "el manifiesto deberia sobrescribir simbolos de produccion");
+        CHECK(compilacion.perfil.pasesIR,
+              "produccion con optimizacion 3 deberia aplicar pases de IR");
+    }
+}
+
+static void prueba_construir_biblioteca() {
+    DirectorioTemporal temporal;
+    const fs::path proyecto = crearProyectoSimple(temporal.ruta, "utilidades", true);
+
+    DirectorioActual cwd(proyecto);
+
+    CompilacionFalsa falsaC;
+    OpcionesConstruir opcionesC;
+    opcionesC.backend = "c";
+    CHECK(construirPaquete(opcionesC, falsaC.dependencias()) == 0,
+          "construir una biblioteca en C deberia tener exito");
+    if (falsaC.llamadas.size() == 1) {
+        const OpcionesCompilacion& opciones = falsaC.llamadas.front();
+        CHECK(terminaCon(fs::path(opciones.rutaFuente).generic_string(),
+                         "fuente/biblioteca.lat"),
+              "la entrada de la biblioteca deberia ser fuente/biblioteca.lat");
+        CHECK(terminaCon(fs::path(opciones.salida).generic_string(),
+                         "destino/depuracion/utilidades.c"),
+              "el artefacto C deberia llamarse utilidades.c: "
+                  << opciones.salida);
+        CHECK(opciones.soloC, "una biblioteca C usa --solo-c");
+        CHECK(!opciones.soloIr, "una biblioteca C no usa --solo-ir");
+    }
+
+    CompilacionFalsa falsaLlvm;
+    OpcionesConstruir opcionesLlvm;
+    opcionesLlvm.backend = "llvm";
+    CHECK(construirPaquete(opcionesLlvm, falsaLlvm.dependencias()) == 0,
+          "construir una biblioteca en LLVM deberia tener exito");
+    if (falsaLlvm.llamadas.size() == 1) {
+        const OpcionesCompilacion& opciones = falsaLlvm.llamadas.front();
+        CHECK(terminaCon(fs::path(opciones.salida).generic_string(),
+                         "destino/depuracion/utilidades.ll"),
+              "el artefacto LLVM deberia llamarse utilidades.ll: "
+                  << opciones.salida);
+        CHECK(opciones.soloIr, "una biblioteca LLVM usa --solo-ir");
+        CHECK(!opciones.soloC, "una biblioteca LLVM no usa --solo-c");
+    }
+}
+
+static void prueba_construir_limpia_artefacto_parcial() {
+    DirectorioTemporal temporal;
+    const fs::path proyecto = crearProyectoSimple(temporal.ruta, "falla_build", false);
+
+    DirectorioActual cwd(proyecto);
+    CompilacionFalsa falsa;
+    falsa.escribirArtefacto = true;
+    falsa.resultado = 1;
+
+    const int rc = construirPaquete(OpcionesConstruir{}, falsa.dependencias());
+
+    CHECK(rc == 1, "un fallo de compilacion deberia devolver rc=1, fue " << rc);
+    CHECK(falsa.llamadas.size() == 1, "el compilador deberia haberse invocado");
+    if (falsa.llamadas.size() == 1) {
+        const std::string artefacto = falsa.llamadas.front().salida;
+        CHECK(!fs::exists(artefacto),
+              "un fallo no deberia dejar el artefacto parcial: " << artefacto);
+        fs::path pdb = artefacto;
+        pdb.replace_extension(".pdb");
+        CHECK(!fs::exists(pdb),
+              "un fallo no deberia dejar el .pdb parcial: " << pdb.string());
+    }
+}
+
+static void prueba_construir_subdirectorio() {
+    DirectorioTemporal temporal;
+    const fs::path proyecto = crearProyectoSimple(temporal.ruta, "subdir_build", false);
+
+    DirectorioActual cwd(proyecto / "fuente");
+    CompilacionFalsa falsa;
+
+    CHECK(construirPaquete(OpcionesConstruir{}, falsa.dependencias()) == 0,
+          "construir deberia encontrar el manifiesto en un directorio padre");
+    CHECK(falsa.llamadas.size() == 1,
+          "construir desde un subdirectorio deberia compilar una vez");
+    if (falsa.llamadas.size() == 1) {
+        CHECK(terminaCon(fs::path(falsa.llamadas.front().salida).generic_string(),
+                         "destino/depuracion/subdir_build" + sufijoEjecutable()),
+              "el artefacto deberia resolverse contra el directorio del "
+              "manifiesto, no contra el cwd");
+    }
+}
+
+static void prueba_construir_manifiesto_explicito() {
+    DirectorioTemporal temporal;
+    const fs::path proyecto = crearProyectoSimple(temporal.ruta, "explicito", false);
+
+    // El cwd no contiene ningún manifiesto: --manifiesto (archivo o
+    // directorio) debe omitir la búsqueda hacia arriba.
+    DirectorioActual cwd(temporal.ruta);
+
+    CompilacionFalsa porArchivo;
+    OpcionesConstruir opcionesArchivo;
+    opcionesArchivo.manifiesto = (proyecto / "latino.yaml").string();
+    CHECK(construirPaquete(opcionesArchivo, porArchivo.dependencias()) == 0,
+          "--manifiesto con un archivo deberia tener exito");
+    CHECK(porArchivo.llamadas.size() == 1,
+          "--manifiesto con un archivo deberia compilar");
+
+    CompilacionFalsa porDirectorio;
+    OpcionesConstruir opcionesDirectorio;
+    opcionesDirectorio.manifiesto = proyecto.string();
+    CHECK(construirPaquete(opcionesDirectorio, porDirectorio.dependencias()) == 0,
+          "--manifiesto con un directorio deberia tener exito");
+    CHECK(porDirectorio.llamadas.size() == 1,
+          "--manifiesto con un directorio deberia compilar");
+
+    CompilacionFalsa inexistente;
+    OpcionesConstruir opcionesInexistente;
+    opcionesInexistente.manifiesto =
+        (temporal.ruta / "no_existe" / "latino.yaml").string();
+    CHECK(construirPaquete(opcionesInexistente, inexistente.dependencias()) == 2,
+          "un --manifiesto inexistente deberia dar rc=2");
+    CHECK(inexistente.llamadas.empty(),
+          "no deberia compilarse nada con un --manifiesto inexistente");
+}
+
+static void prueba_construir_errores() {
+    DirectorioTemporal temporal;
+
+    // Sin manifiesto en el cwd ni en sus padres.
+    {
+        DirectorioActual cwd(temporal.ruta);
+        CompilacionFalsa falsa;
+        CHECK(construirPaquete(OpcionesConstruir{}, falsa.dependencias()) == 2,
+              "sin manifiesto deberia dar rc=2");
+        CHECK(falsa.llamadas.empty(), "sin manifiesto no se compila");
+    }
+
+    // Manifiesto invalido: nombre con mayusculas.
+    {
+        const fs::path proyecto =
+            crearProyectoSimple(temporal.ruta, "invalido", false,
+                                "paquete:\n"
+                                "  nombre: Invalido\n"
+                                "  version: 0.1.0\n");
+        DirectorioActual cwd(proyecto);
+        CompilacionFalsa falsa;
+        CHECK(construirPaquete(OpcionesConstruir{}, falsa.dependencias()) == 2,
+              "un manifiesto invalido deberia dar rc=2");
+        CHECK(falsa.llamadas.empty(), "un manifiesto invalido no compila");
+    }
+
+    // Entrada declarada que no existe en disco.
+    {
+        const fs::path proyecto =
+            crearProyectoSimple(temporal.ruta, "sin_entrada", false);
+        std::error_code error;
+        fs::remove(proyecto / "fuente" / "principal.lat", error);
+        DirectorioActual cwd(proyecto);
+        CompilacionFalsa falsa;
+        CHECK(construirPaquete(OpcionesConstruir{}, falsa.dependencias()) == 2,
+              "una entrada inexistente deberia dar rc=2");
+        CHECK(falsa.llamadas.empty(), "una entrada inexistente no compila");
+    }
+
+    // Backend desconocido.
+    {
+        const fs::path proyecto =
+            crearProyectoSimple(temporal.ruta, "backend_malo", false);
+        DirectorioActual cwd(proyecto);
+        CompilacionFalsa falsa;
+        OpcionesConstruir opciones;
+        opciones.backend = "java";
+        CHECK(construirPaquete(opciones, falsa.dependencias()) == 2,
+              "un backend desconocido deberia dar rc=2");
+        CHECK(falsa.llamadas.empty(), "un backend desconocido no compila");
+    }
+}
+
 int main() {
     prueba_nuevo_binario();
     prueba_nuevo_biblioteca();
@@ -323,6 +724,16 @@ int main() {
     prueba_nombres_validos();
     prueba_bin_explicito();
     prueba_ayuda();
+
+    // Fase P6: `latino construir`
+    prueba_construir_binario_depuracion();
+    prueba_construir_produccion();
+    prueba_construir_perfiles_del_manifiesto();
+    prueba_construir_biblioteca();
+    prueba_construir_limpia_artefacto_parcial();
+    prueba_construir_subdirectorio();
+    prueba_construir_manifiesto_explicito();
+    prueba_construir_errores();
 
     std::cout << "\nComprobaciones: " << g_checks << "   Fallos: " << g_fallos
               << std::endl;

@@ -1,8 +1,8 @@
 // manejador_paquetes.h
 //
 // Subcomandos del manejador de paquetes de `latino` (ver
-// input/PLAN_MANEJADOR_PAQUETES.md). La fase P4 implementa `nuevo` y `ayuda`;
-// `construir` y `ejecutar` llegan en P6/P7.
+// input/PLAN_MANEJADOR_PAQUETES.md). La fase P4 implementó `nuevo`, P5 los
+// perfiles y P6 `construir`; `ejecutar` llega en P7.
 //
 // Convenciones del plan (D9): los mensajes de progreso, rutas y errores van a
 // stderr; stdout queda reservado para el programa del usuario. Códigos de
@@ -12,8 +12,13 @@
 #ifndef MANEJADOR_PAQUETES_H
 #define MANEJADOR_PAQUETES_H
 
+#include <functional>
 #include <ostream>
 #include <string>
+#include <vector>
+
+#include "driver_compilacion.h"
+#include "perfil.h"
 
 // Opciones de `latino nuevo` ya separadas de los argumentos de la CLI.
 struct OpcionesNuevo {
@@ -27,6 +32,31 @@ struct OpcionesNuevo {
     std::string directorioBase;
 };
 
+// Opciones de `latino construir` ya separadas de los argumentos de la CLI.
+struct OpcionesConstruir {
+    // `--manifiesto`: archivo o directorio. Vacío = buscar `latino.yaml` en el
+    // directorio actual y sus padres.
+    std::string manifiesto;
+    // Perfil resuelto por la CLI (`--release` equivale a produccion).
+    Perfil perfil = Perfil::Depuracion;
+    // "c" o "llvm". Vacío = backendPorDefecto().
+    std::string backend;
+    // Carpeta del runtime que se reenvía al driver. Vacío = config.h.
+    std::string runtimeDir;
+};
+
+// Puntos de extensión del manejador: producción usa el driver real;
+// las pruebas unitarias inyectan dobles que registran las opciones recibidas
+// sin compilar ni ejecutar nada (sección "Inyección para pruebas" del plan).
+struct DependenciasPaquete {
+    std::function<int(const OpcionesCompilacion&)> compilar;
+    std::function<int(const std::string&, const std::vector<std::string>&)>
+        ejecutar;
+};
+
+// Dependencias de producción: compilarArchivo() y ejecutarPrograma().
+DependenciasPaquete dependenciasReales();
+
 // Crea <directorioBase>/<nombre>/ con `latino.yaml`, `fuente/principal.lat`
 // (o `fuente/biblioteca.lat` con --lib) y `.gitignore`.
 //
@@ -35,6 +65,21 @@ struct OpcionesNuevo {
 // reservado de Windows, o `--bin` junto con `--lib`). No crea nada cuando
 // devuelve 2; si falla a mitad de la creación, elimina el árbol parcial.
 int crearPaqueteNuevo(const OpcionesNuevo& opciones);
+
+// `latino construir`: descubre y carga `latino.yaml`, resuelve perfil y
+// backend, crea `destino/<perfil>/` y llama al compilador.
+//
+// - Un objetivo `binario` produce `destino/<perfil>/<salida>[.exe]`.
+// - Un objetivo `biblioteca` solo recorre el pipeline y escribe el artefacto
+//   de verificación (`<salida>.c` en el backend C, `<salida>.ll` en LLVM),
+//   sin enlazar.
+//
+// Devuelve 0 si el artefacto se generó, 1 si falla la compilación/E/S (y
+// elimina el artefacto parcial de forma best-effort) y 2 si el manifiesto, el
+// perfil o el backend son inválidos.
+int construirPaquete(
+    const OpcionesConstruir& opciones,
+    const DependenciasPaquete& dependencias = dependenciasReales());
 
 // Imprime la ayuda completa: los subcomandos del manejador y las opciones de
 // la CLI legada. `latino ayuda` la escribe en stdout; los errores de uso, en
