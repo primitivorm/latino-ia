@@ -986,6 +986,50 @@ Verificación de la fase:
 Criterio de aceptación: suite completa verde y documentación reproducible
 desde cero.
 
+**Completada.** Documentación:
+
+- `README.md`: sección "Manejador de paquetes" con los tres comandos, el árbol
+  del proyecto, el manifiesto completo y su tabla de claves, el subconjunto
+  estricto de YAML, el descubrimiento de `latino.yaml`, la tabla de perfiles
+  (GNU/Clang, MSVC y LLVM, más el modo legado), la diferencia binario vs.
+  biblioteca, los códigos de salida y `stderr`/`stdout`. Se actualizaron el
+  resumen inicial, la tabla de fases (fase 37), la estructura del proyecto y la
+  lista de suites de prueba.
+- `CLAUDE.md`: los tres comandos en "Uso del CLI", la estructura
+  `fuente/` + `destino/`, los archivos nuevos del manejador (P1-P7) y una
+  sección propia con las decisiones que conviene recordar: compilación en
+  proceso, perfiles y `aplicarPerfil`, bibliotecas sin enlace, resolución de
+  rutas contra el manifiesto, diagnóstico por `stderr` y ausencia de red o
+  scripts. También se agregaron los archivos nuevos a la tabla de estructura y
+  las cinco suites del manejador a la tabla de pruebas.
+- `ejemplos/proyecto_hola/`: proyecto de muestra versionado con
+  `latino.yaml` (descripción, autores, licencia, perfiles explícitos),
+  `fuente/principal.lat` (`Hola, mundo`) y `.gitignore` (`destino/`). El glob
+  `ejemplos/*.lat` de CTest no lo toca porque vive en un subdirectorio, así que
+  no agrega casos E2E nuevos; se verificó a mano con ambos backends.
+- `input/PLAN_MANEJADOR_PAQUETES.md`: este estado final y la sección
+  "Estado" marcada como v1 completa.
+
+Verificación del gate (siempre en serie, sin `ctest -j`):
+
+- Build C (`build`, sin LLVM): **96/96 en verde**, en dos tandas
+  (52 + 44; 268.58 s + 3054.00 s = 3322.58 s). La primera tanda de la corrida
+  completa en segundo plano se interrumpió por el entorno (sin fallos: iba
+  87/96 con todo en verde), así que se repitió desde el principio; el resultado
+  de arriba es la corrida limpia.
+- Build LLVM (`build-llvm`, LLVM 18.1.6): **167/167 en verde**, en tres tandas
+  (56 + 56 + 55; 285.91 s + 252.53 s + 3963.90 s = 4502.34 s), incluidas las
+  variantes `_llvm`, `_llvm_jit`, `test_paquetes_e2e_llvm` y las cuatro suites
+  nuevas del manejador.
+- Proyecto de muestra: `latino ejecutar --manifiesto ejemplos/proyecto_hola`
+  produce `Hola, mundo` con el backend C y con LLVM; `construir --release`
+  deja el artefacto en `destino/produccion/` en ambos casos. Los artefactos de
+  la verificación se eliminaron y `destino/` está ignorado en Git.
+
+Con esto el plan v1 (P1-P8) queda completo. No se modificaron el lexer, el
+parser, el AST, la resolución de módulos, el expandidor de macros, el análisis
+semántico ni los generadores de código; P8 no requirió cambios de código.
+
 ## Pruebas
 
 ### Suites unitarias
@@ -1080,7 +1124,7 @@ Se registran dos variantes, `test_paquetes_e2e` (backend C) y
 
 ## Estado
 
-**Plan v1 en ejecución.**
+**Plan v1 completo.**
 
 - [x] P1 — Extracción del driver
 - [x] P2 — Parser YAML mínimo
@@ -1089,4 +1133,4 @@ Se registran dos variantes, `test_paquetes_e2e` (backend C) y
 - [x] P5 — Perfiles y banderas
 - [x] P6 — `latino construir`
 - [x] P7 — `latino ejecutar`
-- [ ] P8 — Documentación y gate completo
+- [x] P8 — Documentación y gate completo

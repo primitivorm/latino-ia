@@ -1,0 +1,21 @@
+# Manifiesto del paquete (subconjunto estricto de YAML, claves en español).
+paquete:
+  nombre: proyecto_hola
+  version: 0.1.0
+  descripcion: "Proyecto de muestra del manejador de paquetes"
+  autores:
+    - "Equipo Latino"
+  licencia: MIT
+
+objetivo:
+  tipo: binario
+  entrada: fuente/principal.lat
+  salida: proyecto_hola
+
+perfiles:
+  depuracion:
+    optimizacion: 0
+    simbolos: cierto
+  produccion:
+    optimizacion: 2
+    simbolos: falso

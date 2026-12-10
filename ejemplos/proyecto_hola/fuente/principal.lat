@@ -1,0 +1,3 @@
+funcion principal()
+    escribir("Hola, mundo")
+fin
