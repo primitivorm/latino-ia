@@ -19,13 +19,13 @@ El código C generado enlaza con `runtime/latino.c` y las librerías de `runtime
 
 | Carpeta / archivo | Contenido |
 |---|---|
-| `src/` | Compilador: `lexer.cpp`, `parser.cpp`, `ast.cpp`, `expandidor_macros.cpp`, `impresor_fuente.cpp`, `analizador_semantico.cpp`, `compiler.cpp`, `compiler_llvm.cpp`, `main.cpp` |
-| `include/` | Cabeceras del compilador |
+| `src/` | Compilador: `lexer.cpp`, `parser.cpp`, `ast.cpp`, `expandidor_macros.cpp`, `impresor_fuente.cpp`, `analizador_semantico.cpp`, `compiler.cpp`, `compiler_llvm.cpp`, `driver_compilacion.cpp`, `ejecutor_proceso.cpp`, `banderas_compilacion.cpp`, `yaml_latino.cpp`, `manifiesto.cpp`, `manejador_paquetes.cpp`, `manejador_paquetes_produccion.cpp`, `main.cpp` |
+| `include/` | Cabeceras del compilador (incluye `perfil.h`, `driver_compilacion.h`, `ejecutor_proceso.h`, `banderas_compilacion.h`, `yaml_latino.h`, `manifiesto.h` y `manejador_paquetes.h`) |
 | `runtime/latino.c/.h` | Runtime base: tipos dinámicos, aritmética, IO, memoria ref-contada |
 | `runtime/libs/` | Librerías estándar en C: `cadena`, `lista`, `dic`, `mate`, `sis`, `archivo`, `paquete` |
-| `ejemplos/` | Programas `.lat` con anotación `#salida:` para pruebas E2E |
+| `ejemplos/` | Programas `.lat` con anotación `#salida:` para pruebas E2E, más `ejemplos/proyecto_hola/` (proyecto de muestra del manejador de paquetes) |
 | `tests/` | Suites de prueba unitarias y E2E (CTest) |
-| `input/` | Planes de trabajo (`PLAN_BASE.md`, `PLAN_LIBS.md`, `PLAN_POO.md`, `PLAN_LLVM.md`, `PLAN_MACROS.md`, `PLAN_EXCEPCIONES.md`) |
+| `input/` | Planes de trabajo (`PLAN_BASE.md`, `PLAN_LIBS.md`, `PLAN_POO.md`, `PLAN_LLVM.md`, `PLAN_MACROS.md`, `PLAN_HILOS.md`, `PLAN_EXCEPCIONES.md`, `PLAN_MANEJADOR_PAQUETES.md`) |
 
 ## Cómo construir
 
@@ -128,6 +128,11 @@ Suites de prueba disponibles:
 | `test_macros` | Parser, impresor de fuente, expandedor/intérprete compile-time y generación C tras expansión (`PLAN_MACROS.md`) |
 | `test_macros_e2e` | Programas completos con macros (incluidas `@mostrar`/`@afirmar`/`@tiempo`/`@expandir_macro`), en C y LLVM |
 | `test_hilos_e2e` | Programas completos con `hilo`/`esperar`/`bloquear` y la API `hilos.*`, en C y LLVM |
+| `test_yaml_latino` | Parser del subconjunto YAML de `latino.yaml` (mapas, secuencias, comillas, comentarios, BOM/CRLF, errores con línea/columna) |
+| `test_manifiesto` | Esquema, valores predeterminados, validación y descubrimiento de `latino.yaml` |
+| `test_manejador_paquetes` | `latino nuevo`/`construir`/`ejecutar` con dependencias inyectadas (sin compilar): plantillas, perfiles, rutas y errores |
+| `test_banderas_compilacion` | Tabla perfil → flags GNU/MSVC/LLVM y preservación del modo legado |
+| `test_paquetes_e2e` | Manejador de punta a punta con el binario real (variantes `test_paquetes_e2e` y `test_paquetes_e2e_llvm`) |
 
 ## Convenciones del código
 
@@ -206,6 +211,32 @@ latino ejemplos/hola.lat --solo-c
 # Volcar el AST para depuración
 latino ejemplos/hola.lat --ast
 ```
+
+### Manejador de paquetes
+
+```powershell
+# Crear un paquete (--bin predeterminado; --lib para biblioteca)
+latino nuevo hola_mundo
+cd hola_mundo
+
+# Compilar con el perfil depuracion (destino/depuracion/)
+latino construir
+# Compilar con el perfil produccion (destino/produccion/)
+latino construir --release
+# Compilar y ejecutar; los argumentos del programa van tras `--`
+latino ejecutar -- uno dos
+# Apuntar a otro proyecto (todas las rutas relativas al manifiesto)
+latino construir --manifiesto ejemplos/proyecto_hola
+# Ayuda completa (también --ayuda y -h)
+latino ayuda
+```
+
+El manifiesto es `latino.yaml` (subconjunto estricto de YAML, claves en
+español); `construir`/`ejecutar` lo buscan en el directorio actual y sus
+padres. Los diagnósticos van a `stderr` y `stdout` queda para el programa.
+Códigos: `0` éxito, `1` compilación/E/S/ejecución, `2` uso o manifiesto
+inválido. La CLI legada no cambia; los perfiles son una capa del manejador
+(depuración por defecto, `--release` = producción).
 
 ## Referencia rápida del lenguaje
 
@@ -733,6 +764,77 @@ desde `generated/runtime_abi.ll` el símbolo nativo `setjmp` y el buffer de
 saltos según el ABI del target. Antes de `longjmp`, el runtime desenrolla los
 marcos de raíces de las funciones abandonadas para que el recolector no
 conserve punteros a celdas de pila ya inválidas.
+
+## Manejador de paquetes (input/PLAN_MANEJADOR_PAQUETES.md)
+
+Plan completo en [input/PLAN_MANEJADOR_PAQUETES.md](input/PLAN_MANEJADOR_PAQUETES.md).
+Agrega tres subcomandos inspirados en Cargo (`nuevo`, `construir`,
+`ejecutar`), despachados sobre `argv[1]`: si el primer argumento es
+exactamente uno de esos nombres (o `ayuda`), se ejecuta el manejador; en
+cualquier otro caso se usa la CLI legada (`latino archivo.lat`), que no cambia
+de comportamiento. El manifiesto es `latino.yaml`, un subconjunto estricto de
+YAML con claves y valores en español (no se usa TOML ni ninguna biblioteca
+YAML de terceros).
+
+**Estado:** P1-P8 completas (v1 cerrada). Estructura de un proyecto:
+
+```
+hola_mundo/
+├── latino.yaml
+├── fuente/
+│   └── principal.lat        # fuente/biblioteca.lat con --lib
+├── destino/                 # artefactos por perfil, ignorado en Git
+│   ├── depuracion/
+│   └── produccion/
+└── .gitignore               # `destino/`
+```
+
+Archivos nuevos (P1-P7):
+
+| Archivo | Responsabilidad |
+|---|---|
+| `include/perfil.h` | `enum class Perfil` y `AjustesPerfil`; `ajustesLegado()` y `ajustesDePerfil()`. |
+| `include/driver_compilacion.h` / `src/driver_compilacion.cpp` | Pipeline de compilación extraído de `main.cpp` (`compilarArchivo(OpcionesCompilacion)`). |
+| `include/ejecutor_proceso.h` / `src/ejecutor_proceso.cpp` | `ejecutarPrograma()` (antes en `main.cpp`); en Windows usa `CreateProcessA` con la línea de comandos armada según `CommandLineToArgvW` (rutas con espacios), en Unix `fork` + `execv`. |
+| `include/banderas_compilacion.h` / `src/banderas_compilacion.cpp` | Funciones puras perfil → flags GNU/MSVC/LLVM y `rutaPdb`. |
+| `include/yaml_latino.h` / `src/yaml_latino.cpp` | Parser sintáctico del subconjunto YAML, con línea/columna. |
+| `include/manifiesto.h` / `src/manifiesto.cpp` | Esquema, defaults, validación, `cargarManifiesto`, `buscarManifiesto`, `nombrePaqueteValido`. |
+| `include/manejador_paquetes.h` / `src/manejador_paquetes.cpp` | `crearPaqueteNuevo`, `construirPaquete`, `ejecutarPaquete` e `imprimirAyuda`, con `DependenciasPaquete` inyectable. |
+| `src/manejador_paquetes_produccion.cpp` | `dependenciasReales()` (solo la compila el target `latino`, para que la suite unitaria enlace el manejador sin LLVM). |
+
+Decisiones que conviene recordar:
+
+- **Compilación en proceso**, no autoinvocación: `construir`/`ejecutar` llaman
+  al mismo driver que la CLI legada, con salida explícita. Como siempre se
+  indica salida, el driver nunca auto-ejecuta; `ejecutar` lanza el artefacto
+  explícitamente.
+- **Perfiles**: `depuracion` (por defecto, `{0, símbolos}`) y `produccion`
+  (`--release`, `{2, sin símbolos}`), sobrescribibles por
+  `perfiles.<perfil>` del manifiesto. `aplicarPerfil` distingue ambos modos del
+  perfil legado `{2, false, false}`, que conserva exactamente los flags
+  históricos (CLI legada: `-O2` en GNU/Clang, sin flags en MSVC, `Default` sin
+  pases IR en LLVM). Los pases de IR solo se activan en `produccion` del
+  manejador; `simbolos` no aplica al backend LLVM en v1.
+- **Bibliotecas** (`--lib`): recorren todo el pipeline con `soloC`/`soloIr` y
+  dejan `destino/<perfil>/<salida>.c` o `.ll`, sin enlazar. `ejecutar` las
+  rechaza con `rc=2` antes de compilar.
+- **Rutas**: el artefacto y `entrada` se resuelven contra el directorio del
+  manifiesto, no contra el `cwd`. `destino/<perfil>/` se crea antes de
+  compilar; si la compilación falla se elimina el artefacto y su `.pdb`
+  best-effort.
+- **Diagnóstico**: todo va a `stderr` (stdout reservado al programa). Códigos
+  `0`/`1`/`2`; `ejecutar` propaga el código del programa tal cual.
+- **Sin red ni scripts**: el manifiesto es declarativo; `dependencias` falla
+  con un error explícito en v1.
+
+`ejemplos/proyecto_hola/` es el proyecto de muestra versionado (no lo toca el
+glob `ejemplos/*.lat` de CTest porque está en un subdirectorio). Se compila y
+ejecuta con `latino construir --manifiesto ejemplos/proyecto_hola` y
+`latino ejecutar --manifiesto ejemplos/proyecto_hola`.
+
+Verificación de P8: `ctest` completo en serie (sin `ctest -j`) en los builds
+`build` (backend C) y `build-llvm` (LLVM 18.1, con las variantes `_llvm`),
+más la compilación y ejecución del proyecto de muestra en ambos backends.
 
 ## Ramas y PRs
 

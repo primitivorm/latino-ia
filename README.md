@@ -17,7 +17,9 @@ opcional, Programación Orientada a Objetos (clases, herencia, interfaces,
 estructuras), genéricos al estilo de Rust (`<T>`, bounds, turbofish),
 módulos (`exportar`/`importar`), macros al estilo de Julia (`macro`, `quote`,
 `$`, `esc`, `@expandir_macro`, ver [Macros](#macros-al-estilo-de-julia)) y FFI con C
-al estilo de Rust (`externo`/`inseguro`, ver [FFI con C](#ffi-con-c-al-estilo-de-rust)).
+al estilo de Rust (`externo`/`inseguro`, ver [FFI con C](#ffi-con-c-al-estilo-de-rust)) y
+un manejador de paquetes (`latino nuevo`/`construir`/`ejecutar`, ver
+[Manejador de paquetes](#manejador-de-paquetes)).
 
 | Fase | Descripción | PR |
 |------|-------------|-----|
@@ -50,6 +52,7 @@ al estilo de Rust (`externo`/`inseguro`, ver [FFI con C](#ffi-con-c-al-estilo-de
 | 34   | Funciones como valores en diccionarios (callables/triggers) y acceso miembro `.longitud()` a listas y diccionarios | #87 |
 | 35   | Múltiples valores de retorno (estilo Go): `retornar v1, v2` y asignación múltiple `a, b = f()` | #91 |
 | 36   | Excepciones estilo TypeScript: `lanzar` / `intentar` / `atrapar` / `finalmente` (unchecked, sin exigencia de compilación) | #92 |
+| 37   | Manejador de paquetes: `latino nuevo` / `construir` / `ejecutar` y manifiesto `latino.yaml` — ver [Manejador de paquetes](#manejador-de-paquetes) (P1-P8 completas) | #105–#112 |
 
 ## Estrategia
 
@@ -69,9 +72,9 @@ El código C generado enlaza con `runtime/latino.c` y las librerías de
 | `include/`        | Cabeceras del compilador. |
 | `runtime/latino.c / .h` | Runtime base: tipos, aritmética, IO, memoria ref-contada. |
 | `runtime/libs/`   | Librerías estándar en C: `cadena`, `lista`, `dic`, `mate`, `sis`, `archivo`, `paquete`. |
-| `ejemplos/`       | Programas `.lat` de ejemplo con anotaciones `#salida:` para pruebas E2E. |
+| `ejemplos/`       | Programas `.lat` de ejemplo con anotaciones `#salida:` para pruebas E2E, más `ejemplos/proyecto_hola/` (proyecto de muestra del manejador de paquetes). |
 | `tests/`          | Suites de prueba unitarias y E2E (CTest). |
-| `input/`          | Planes de trabajo ([PLAN_BASE.md](input/PLAN_BASE.md), [PLAN_LIBS.md](input/PLAN_LIBS.md), [PLAN_POO.md](input/PLAN_POO.md), [PLAN_TIPADO.md](input/PLAN_TIPADO.md), [PLAN_LLVM.md](input/PLAN_LLVM.md), [PLAN_MODULOS.md](input/PLAN_MODULOS.md), [PLAN_GENERICOS.md](input/PLAN_GENERICOS.md), [PLAN_FFI.md](input/PLAN_FFI.md), [PLAN_EXCEPCIONES.md](input/PLAN_EXCEPCIONES.md)). |
+| `input/`          | Planes de trabajo ([PLAN_BASE.md](input/PLAN_BASE.md), [PLAN_LIBS.md](input/PLAN_LIBS.md), [PLAN_POO.md](input/PLAN_POO.md), [PLAN_TIPADO.md](input/PLAN_TIPADO.md), [PLAN_LLVM.md](input/PLAN_LLVM.md), [PLAN_MODULOS.md](input/PLAN_MODULOS.md), [PLAN_GENERICOS.md](input/PLAN_GENERICOS.md), [PLAN_FFI.md](input/PLAN_FFI.md), [PLAN_MACROS.md](input/PLAN_MACROS.md), [PLAN_HILOS.md](input/PLAN_HILOS.md), [PLAN_EXCEPCIONES.md](input/PLAN_EXCEPCIONES.md), [PLAN_MANEJADOR_PAQUETES.md](input/PLAN_MANEJADOR_PAQUETES.md)). |
 | `SINTAXIS.md`     | Especificación completa del lenguaje (fuente de verdad). |
 
 ## Construir
@@ -134,6 +137,143 @@ en el segundo caso reciben el número y la lista de argumentos del usuario,
 sin contar el ejecutable. **Si se declaran ambos nombres, `principal` tiene
 prioridad.** Sin una función de entrada el CLI conserva el comportamiento de
 solo compilar.
+
+## Manejador de paquetes
+
+`latino` incluye un manejador de paquetes mínimo inspirado en Cargo, sin TOML:
+el manifiesto es un archivo YAML llamado `latino.yaml`, con **claves y valores
+en español**. Plan completo en
+[input/PLAN_MANEJADOR_PAQUETES.md](input/PLAN_MANEJADOR_PAQUETES.md). v1 es un
+paquete único y local: no hay repositorio remoto, resolución de dependencias,
+scripts de compilación ni compilación incremental.
+
+```powershell
+# Crear un paquete binario (--bin es el valor predeterminado) o una biblioteca
+latino nuevo hola_mundo
+latino nuevo utilidades --lib
+
+cd hola_mundo
+
+latino construir              # perfil depuracion -> destino/depuracion/
+latino construir --release    # perfil produccion -> destino/produccion/
+latino ejecutar               # construye y ejecuta el artefacto
+latino ejecutar --release -- uno dos   # argumentos para principal(argc, argv)
+latino ayuda                  # ayuda completa (también --ayuda y -h)
+```
+
+`nuevo` crea el árbol de un proyecto:
+
+```
+hola_mundo/
+├── latino.yaml
+├── fuente/
+│   └── principal.lat     # fuente/biblioteca.lat con --lib
+├── destino/              # artefactos de cada perfil (ignorado en Git)
+│   ├── depuracion/
+│   └── produccion/
+└── .gitignore            # contiene `destino/`
+```
+
+`<nombre>` debe cumplir `^[a-z][a-z0-9_-]{0,63}$` y no ser un nombre reservado
+de Windows (`con`, `nul`, `com1`, …). `--bin` y `--lib` juntos son un error.
+El directorio no debe existir.
+
+### Manifiesto `latino.yaml`
+
+```yaml
+# Subconjunto estricto de YAML, claves en español.
+paquete:
+  nombre: hola_mundo
+  version: 0.1.0
+  descripcion: "Mi primer programa en Latino"
+  autores:
+    - "Ada Lovelace <ada@ejemplo.com>"
+  licencia: MIT
+
+objetivo:
+  tipo: binario                 # binario | biblioteca (alias bin/lib)
+  entrada: fuente/principal.lat
+  salida: hola_mundo
+
+perfiles:
+  depuracion:
+    optimizacion: 0
+    simbolos: cierto
+  produccion:
+    optimizacion: 2
+    simbolos: falso
+```
+
+| Clave | Obligatoria | Predeterminado |
+|---|---|---|
+| `paquete.nombre` / `paquete.version` | sí | — |
+| `paquete.descripcion` / `paquete.licencia` | no | `""` |
+| `paquete.autores` | no | `[]` |
+| `objetivo.tipo` | no | `binario` |
+| `objetivo.entrada` | no | `fuente/principal.lat` (`fuente/biblioteca.lat` si `biblioteca`) |
+| `objetivo.salida` | no | `paquete.nombre` |
+| `perfiles.depuracion.optimizacion` / `.simbolos` | no | `0` / `cierto` |
+| `perfiles.produccion.optimizacion` / `.simbolos` | no | `2` / `falso` |
+
+- Booleanos canónicos `cierto`/`falso` (se acepta `true`/`false`); nulo
+  `nulo`, `~` o `null`.
+- `version` es SemVer 2.0 (`MAYOR.MENOR.PARCHE` con pre-release/build opcional).
+- `entrada` es una ruta relativa, sin `..` ni formas absolutas;
+  `salida` es un nombre simple, sin `.` ni separadores (el `.exe` de Windows lo
+  agrega el manejador).
+- Claves desconocidas y duplicadas son error, con archivo, línea y columna.
+- `dependencias` no está soportado en v1: si aparece, se reporta un error claro.
+- El parser es un subconjunto estricto de YAML (mapas y secuencias en bloque,
+  escalares, comillas, comentarios, `[]`/`{}` vacíos). Multilínea (`|`/`>`),
+  anclas/alias, etiquetas, documentos múltiples, colecciones en flujo no vacías
+  y tabulaciones de indentación fallan con un error explícito.
+
+`construir` y `ejecutar` buscan `latino.yaml` en el directorio actual y en sus
+padres (se acepta `latino.yml` como alternativa si no existe el `.yaml`).
+`--manifiesto <ruta>` apunta a otro archivo o directorio y resuelve todas las
+rutas contra el directorio del manifiesto.
+
+### Perfiles
+
+| Ajuste | C GNU/Clang | C MSVC | LLVM |
+|---|---|---|---|
+| `optimizacion: 0` | `-O0` | `/Od` | `CodeGenOpt::None` |
+| `optimizacion: 1` | `-O1` | `/O1` | `Less` + pases O1 |
+| `optimizacion: 2` | `-O2` | `/O2` | `Default` + pases O2 |
+| `optimizacion: 3` | `-O3` | `/O2` | `Aggressive` + pases O3 |
+| `simbolos: cierto` | `-g` | `/Zi`, `/DEBUG`, PDB | no aplica en v1 |
+| CLI legada `latino archivo.lat` | `-O2`, sin `-g` | sin flags | `Default`, sin pases |
+
+`depuracion` es el perfil predeterminado de los subcomandos; `--release`
+equivale a `--perfil produccion`. La CLI legada (`latino archivo.lat`) conserva
+su comportamiento histórico. Los pases de IR de LLVM y los símbolos de
+depuración se aplican solo en los subcomandos; el backend LLVM todavía no emite
+información DWARF/PDB (limitación de v1).
+
+### Binarios y bibliotecas
+
+- `--bin` (predeterminado): `fuente/principal.lat` se enlaza a
+  `destino/<perfil>/<salida>[.exe]`.
+- `--lib`: `fuente/biblioteca.lat` recorre todo el pipeline (parseo, módulos,
+  macros, semántico y codegen) y deja un artefacto inspeccionable
+  `destino/<perfil>/<salida>.c` (backend C) o `.ll` (LLVM). No se enlaza y
+  `latino ejecutar` lo rechaza con `rc=2` y una sugerencia de `latino construir`.
+  Una biblioteca se consume con `importar { X } desde "../ruta/fuente/biblioteca.lat"`.
+
+Todos los mensajes del manejador (`Compilando`, `Artefacto`, errores) van a
+`stderr`; `stdout` queda reservado para el programa del usuario. Códigos de
+salida: `0` éxito, `1` error de compilación/E/S/ejecución y `2` uso incorrecto
+o manifiesto inválido. `latino ejecutar` propaga el código de salida del
+programa.
+
+El proyecto de muestra versionado [`ejemplos/proyecto_hola/`](ejemplos/proyecto_hola/)
+se compila con:
+
+```powershell
+latino construir --manifiesto ejemplos/proyecto_hola
+latino ejecutar  --manifiesto ejemplos/proyecto_hola
+# stdout: Hola, mundo
+```
 
 ## Lenguaje soportado
 
@@ -410,6 +550,11 @@ Las pruebas incluyen:
   `LATINO_LLVM_BACKEND` habilitado).
 - `test_modulos`: resolución unitaria de `exportar`/`importar`, sin pasar
   por el binario `latino` real.
+- Manejador de paquetes: `test_yaml_latino` (parser del subconjunto YAML),
+  `test_manifiesto` (esquema y descubrimiento), `test_manejador_paquetes`
+  (`nuevo`/`construir`/`ejecutar` con dependencias inyectadas),
+  `test_banderas_compilacion` (tabla perfil → flags) y
+  `test_paquetes_e2e` (con el binario real, en variantes `c` y `llvm`).
 
 ## Backend LLVM (en desarrollo)
 
