@@ -4,7 +4,8 @@
 // binaria y biblioteca), validacion del nombre y de los flags, y la ayuda
 // nueva. Fase P6: `latino construir`, que descubre el manifiesto, resuelve
 // perfil/backend y llama al driver de compilacion en proceso (nunca
-// autoinvoca `latino`).
+// autoinvoca `latino`). Fase P7: `latino ejecutar`, que reutiliza la misma
+// resolucion y ejecuta el artefacto con los argumentos que siguen a `--`.
 
 #include "manejador_paquetes.h"
 
@@ -163,7 +164,7 @@ int crearPaqueteNuevo(const OpcionesNuevo& opciones) {
 }
 
 // ---------------------------------------------------------------------------
-// Fase P6: `latino construir`
+// Fases P6/P7: `latino construir` y `latino ejecutar`
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -229,10 +230,27 @@ bool descubrirManifiesto(const std::string& pedido, fs::path* ruta,
     return false;
 }
 
-}  // namespace
+// Todo lo que `construir` y `ejecutar` comparten: manifiesto cargado, rutas,
+// backend, perfil efectivo y artefacto. Separarlo permite que ambos
+// subcomandos resuelvan igual y que `ejecutar` rechace una biblioteca antes de
+// compilar.
+struct ProyectoResuelto {
+    Manifiesto manifiesto;
+    fs::path directorio;
+    fs::path fuente;
+    fs::path dirDestino;
+    fs::path artefacto;
+    std::string backend;
+    bool biblioteca = false;
+    AjustesPerfil ajustes;
+};
 
-int construirPaquete(const OpcionesConstruir& opciones,
-                     const DependenciasPaquete& dependencias) {
+// Devuelve 0 si el proyecto quedó resuelto, 1 si falla la E/S y 2 si el
+// manifiesto, el perfil o el backend son inválidos. `permitirBiblioteca` es
+// false en `ejecutar`: un paquete biblioteca se rechaza aquí, antes de crear
+// `destino/` y de compilar.
+int resolverProyecto(const OpcionesConstruir& opciones,
+                     bool permitirBiblioteca, ProyectoResuelto* proyecto) {
     fs::path rutaManifiesto;
     std::string error;
     if (!descubrirManifiesto(opciones.manifiesto, &rutaManifiesto, &error)) {
@@ -245,77 +263,97 @@ int construirPaquete(const OpcionesConstruir& opciones,
         std::cerr << formatearErrorManifiesto(cargado.error) << "\n";
         return 2;
     }
-    const Manifiesto& manifiesto = cargado.manifiesto;
+    proyecto->manifiesto = cargado.manifiesto;
+    proyecto->biblioteca = cargado.manifiesto.objetivo.biblioteca;
+    proyecto->directorio = fs::path(cargado.manifiesto.directorio);
+    proyecto->fuente =
+        proyecto->directorio / cargado.manifiesto.objetivo.entrada;
 
-    const std::string backend =
+    if (proyecto->biblioteca && !permitirBiblioteca) {
+        std::cerr << "El paquete `" << cargado.manifiesto.paquete.nombre
+                  << "` es una biblioteca y no se puede ejecutar.\n"
+                     "Usa `latino construir` para verificar la biblioteca.\n";
+        return 2;
+    }
+
+    proyecto->backend =
         opciones.backend.empty() ? backendPorDefecto() : opciones.backend;
-    if (backend != "c" && backend != "llvm") {
-        std::cerr << "Backend desconocido: " << backend
+    if (proyecto->backend != "c" && proyecto->backend != "llvm") {
+        std::cerr << "Backend desconocido: " << proyecto->backend
                   << " (use 'c' o 'llvm')\n";
         return 2;
     }
 
-    const bool biblioteca = manifiesto.objetivo.biblioteca;
-    const fs::path directorio = fs::path(manifiesto.directorio);
-    const fs::path fuente = directorio / manifiesto.objetivo.entrada;
-
     std::error_code errorFs;
-    if (!fs::is_regular_file(fuente, errorFs)) {
+    if (!fs::is_regular_file(proyecto->fuente, errorFs)) {
         std::cerr << "No existe el archivo de entrada `"
-                  << manifiesto.objetivo.entrada << "` del objetivo "
-                  << (biblioteca ? "biblioteca" : "binario") << " en `"
-                  << directorio.generic_string() << "`.\n";
+                  << proyecto->manifiesto.objetivo.entrada << "` del objetivo "
+                  << (proyecto->biblioteca ? "biblioteca" : "binario")
+                  << " en `" << proyecto->directorio.generic_string() << "`.\n";
         return 2;
     }
 
-    const fs::path dirDestino =
-        directorio / "destino" / nombrePerfil(opciones.perfil);
-    fs::create_directories(dirDestino, errorFs);
-    if (errorFs) {
-        std::cerr << "No se pudo crear `" << dirDestino.generic_string()
-                  << "`: " << errorFs.message() << "\n";
-        return 1;
-    }
+    proyecto->dirDestino =
+        proyecto->directorio / "destino" / nombrePerfil(opciones.perfil);
 
     // Un binario se enlaza (`.exe` en Windows); una biblioteca solo produce el
     // artefacto de verificación del pipeline: `.c` en el backend C y `.ll` en
     // el backend LLVM (D7 del plan).
     std::string extension;
-    if (biblioteca) {
-        extension = backend == "llvm" ? ".ll" : ".c";
+    if (proyecto->biblioteca) {
+        extension = proyecto->backend == "llvm" ? ".ll" : ".c";
     } else {
 #ifdef _WIN32
         extension = ".exe";
 #endif
     }
-    const fs::path artefacto =
-        dirDestino / (manifiesto.objetivo.salida + extension);
+    proyecto->artefacto = proyecto->dirDestino /
+                          (proyecto->manifiesto.objetivo.salida + extension);
 
     // Perfil efectivo: los valores canónicos de `ajustesDePerfil` y, encima,
     // lo que declare el manifiesto (optimización y símbolos). Los pases de IR
     // siguen la tabla del plan: solo producción con optimización > 0.
     AjustesPerfil ajustes = ajustesDePerfil(opciones.perfil);
     const PerfilManifiesto& perfilManifiesto =
-        perfilDe(manifiesto, opciones.perfil);
+        perfilDe(proyecto->manifiesto, opciones.perfil);
     ajustes.optimizacion = perfilManifiesto.optimizacion;
     ajustes.simbolos = perfilManifiesto.simbolos;
     ajustes.pasesIR =
         opciones.perfil == Perfil::Produccion && ajustes.optimizacion > 0;
     ajustes.aplicarPerfil = true;
+    proyecto->ajustes = ajustes;
+    return 0;
+}
+
+// Compila el proyecto ya resuelto y deja el artefacto en `destino/<perfil>/`.
+// Devuelve 0 si se generó, 1 si falla la compilación/E/S y 2 si el driver
+// reporta un uso inválido; en el fallo elimina el artefacto parcial.
+int compilarProyecto(const OpcionesConstruir& opciones,
+                     const ProyectoResuelto& proyecto,
+                     const DependenciasPaquete& dependencias) {
+    std::error_code errorFs;
+    fs::create_directories(proyecto.dirDestino, errorFs);
+    if (errorFs) {
+        std::cerr << "No se pudo crear `" << proyecto.dirDestino.generic_string()
+                  << "`: " << errorFs.message() << "\n";
+        return 1;
+    }
 
     OpcionesCompilacion compilacion;
-    compilacion.rutaFuente = fuente.string();
-    compilacion.salida = artefacto.string();
+    compilacion.rutaFuente = proyecto.fuente.string();
+    compilacion.salida = proyecto.artefacto.string();
     compilacion.runtimeDir = opciones.runtimeDir;
-    compilacion.backend = backend;
-    compilacion.perfil = ajustes;
-    compilacion.soloC = biblioteca && backend == "c";
-    compilacion.soloIr = biblioteca && backend == "llvm";
+    compilacion.backend = proyecto.backend;
+    compilacion.perfil = proyecto.ajustes;
+    compilacion.soloC = proyecto.biblioteca && proyecto.backend == "c";
+    compilacion.soloIr = proyecto.biblioteca && proyecto.backend == "llvm";
 
-    std::cerr << (biblioteca ? "Verificando biblioteca " : "Compilando ")
-              << manifiesto.paquete.nombre << " v" << manifiesto.paquete.version
-              << " (perfil " << nombrePerfil(opciones.perfil) << ", backend "
-              << backend << ")\n";
+    std::cerr << (proyecto.biblioteca ? "Verificando biblioteca "
+                                      : "Compilando ")
+              << proyecto.manifiesto.paquete.nombre << " v"
+              << proyecto.manifiesto.paquete.version << " (perfil "
+              << nombrePerfil(opciones.perfil) << ", backend "
+              << proyecto.backend << ")\n";
 
     if (!dependencias.compilar) {
         std::cerr << "Error interno: falta la dependencia de compilacion.\n";
@@ -329,16 +367,49 @@ int construirPaquete(const OpcionesConstruir& opciones,
         // El `.pdb` de MSVC (símbolos del perfil depuracion) se deriva del
         // mismo nombre.
         std::error_code limpieza;
-        fs::remove(artefacto, limpieza);
-        fs::path pdb = artefacto;
+        fs::remove(proyecto.artefacto, limpieza);
+        fs::path pdb = proyecto.artefacto;
         pdb.replace_extension(".pdb");
         fs::remove(pdb, limpieza);
         return codigo == 2 ? 2 : 1;
     }
 
-    std::cerr << (biblioteca ? "Artefacto de verificacion: " : "Artefacto: ")
-              << rutaParaMensaje(artefacto) << "\n";
+    std::cerr << (proyecto.biblioteca ? "Artefacto de verificacion: "
+                                      : "Artefacto: ")
+              << rutaParaMensaje(proyecto.artefacto) << "\n";
     return 0;
+}
+
+}  // namespace
+
+int construirPaquete(const OpcionesConstruir& opciones,
+                     const DependenciasPaquete& dependencias) {
+    ProyectoResuelto proyecto;
+    const int resolucion = resolverProyecto(opciones, true, &proyecto);
+    if (resolucion != 0) return resolucion;
+    return compilarProyecto(opciones, proyecto, dependencias);
+}
+
+int ejecutarPaquete(const OpcionesConstruir& opciones,
+                    const std::vector<std::string>& argumentosPrograma,
+                    const DependenciasPaquete& dependencias) {
+    ProyectoResuelto proyecto;
+    const int resolucion = resolverProyecto(opciones, false, &proyecto);
+    if (resolucion != 0) return resolucion;
+
+    const int compilacion = compilarProyecto(opciones, proyecto, dependencias);
+    if (compilacion != 0) return compilacion;
+
+    if (!dependencias.ejecutar) {
+        std::cerr << "Error interno: falta la dependencia de ejecucion.\n";
+        return 1;
+    }
+
+    std::cerr << "Ejecutando " << rutaParaMensaje(proyecto.artefacto) << "\n";
+    // El código de salida del programa se propaga tal cual (D9): puede ser 1
+    // o 2 sin que eso signifique un error del manejador.
+    return dependencias.ejecutar(proyecto.artefacto.string(),
+                                 argumentosPrograma);
 }
 
 void imprimirAyuda(std::ostream& salida) {

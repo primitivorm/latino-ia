@@ -6,7 +6,9 @@
 // manifiesto generado con el esquema de P3. La fase P6 agrega `construir` con
 // dependencias inyectadas: se verifica la ruta del artefacto, el perfil
 // efectivo, el backend y la limpieza del artefacto parcial, sin invocar al
-// compilador real.
+// compilador real. La fase P7 agrega `ejecutar`: compila, ejecuta el artefacto
+// con los argumentos recibidos y propaga el código de salida, sin procesos
+// reales.
 
 #include <chrono>
 #include <filesystem>
@@ -357,10 +359,14 @@ struct DirectorioActual {
 };
 
 // Doble del compilador: registra las opciones y, si se pide, deja un artefacto
-// parcial en la ruta de salida (para probar la limpieza).
+// parcial en la ruta de salida (para probar la limpieza). Desde P7 también
+// registra las ejecuciones para comprobar `ejecutarPaquete` sin procesos.
 struct CompilacionFalsa {
     std::vector<OpcionesCompilacion> llamadas;
+    std::vector<std::string> ejecutables;
+    std::vector<std::vector<std::string>> argumentos;
     int resultado = 0;
+    int resultadoEjecucion = 0;
     bool escribirArtefacto = false;
 
     DependenciasPaquete dependencias() {
@@ -377,8 +383,12 @@ struct CompilacionFalsa {
             }
             return resultado;
         };
-        deps.ejecutar = [](const std::string&,
-                           const std::vector<std::string>&) { return 0; };
+        deps.ejecutar = [this](const std::string& ejecutable,
+                               const std::vector<std::string>& args) {
+            ejecutables.push_back(ejecutable);
+            argumentos.push_back(args);
+            return resultadoEjecucion;
+        };
         return deps;
     }
 };
@@ -715,6 +725,131 @@ static void prueba_construir_errores() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Fase P7: `latino ejecutar` con dependencias inyectadas
+// ---------------------------------------------------------------------------
+
+static void prueba_ejecutar_binario() {
+    DirectorioTemporal temporal;
+    const fs::path proyecto = crearProyectoSimple(temporal.ruta, "hola_run", false);
+
+    DirectorioActual cwd(proyecto);
+    CompilacionFalsa falsa;
+    falsa.escribirArtefacto = true;
+
+    const std::vector<std::string> argumentos = {"uno", "dos"};
+    const int rc = ejecutarPaquete(OpcionesConstruir{}, argumentos,
+                                   falsa.dependencias());
+
+    CHECK(rc == 0, "ejecutar de un binario deberia tener exito (rc=" << rc << ")");
+    CHECK(falsa.llamadas.size() == 1, "ejecutar deberia compilar una vez");
+    CHECK(falsa.ejecutables.size() == 1, "ejecutar deberia lanzar el artefacto");
+    if (falsa.llamadas.size() == 1 && falsa.ejecutables.size() == 1) {
+        const OpcionesCompilacion& compilacion = falsa.llamadas.front();
+        CHECK(terminaCon(fs::path(compilacion.salida).generic_string(),
+                         "destino/depuracion/hola_run" + sufijoEjecutable()),
+              "ejecutar deberia compilar a destino/depuracion: "
+                  << compilacion.salida);
+        CHECK(compilacion.perfil.aplicarPerfil &&
+                  compilacion.perfil.optimizacion == 0 &&
+                  compilacion.perfil.simbolos && !compilacion.perfil.pasesIR,
+              "ejecutar sin --release deberia usar el perfil depuracion");
+        CHECK(falsa.ejecutables.front() == compilacion.salida,
+              "deberia ejecutarse el artefacto recien compilado");
+        CHECK(falsa.argumentos.front() == argumentos,
+              "los argumentos del programa deberian llegar intactos");
+    }
+}
+
+static void prueba_ejecutar_produccion() {
+    DirectorioTemporal temporal;
+    const fs::path proyecto =
+        crearProyectoSimple(temporal.ruta, "run_release", false);
+
+    DirectorioActual cwd(proyecto);
+    CompilacionFalsa falsa;
+    falsa.escribirArtefacto = true;
+
+    OpcionesConstruir opciones;
+    opciones.perfil = Perfil::Produccion;
+
+    const int rc = ejecutarPaquete(opciones, {}, falsa.dependencias());
+
+    CHECK(rc == 0, "ejecutar --release deberia tener exito (rc=" << rc << ")");
+    CHECK(falsa.ejecutables.size() == 1,
+          "ejecutar --release deberia lanzar el artefacto");
+    if (falsa.llamadas.size() == 1 && falsa.ejecutables.size() == 1) {
+        const OpcionesCompilacion& compilacion = falsa.llamadas.front();
+        CHECK(terminaCon(fs::path(compilacion.salida).generic_string(),
+                         "destino/produccion/run_release" + sufijoEjecutable()),
+              "ejecutar --release deberia compilar a destino/produccion: "
+                  << compilacion.salida);
+        CHECK(compilacion.perfil.optimizacion == 2 &&
+                  !compilacion.perfil.simbolos && compilacion.perfil.pasesIR,
+              "ejecutar --release deberia usar el perfil produccion");
+        CHECK(falsa.argumentos.front().empty(),
+              "sin argumentos tras --, la lista deberia llegar vacia");
+    }
+    CHECK(!fs::exists(proyecto / "destino" / "depuracion"),
+          "ejecutar --release no deberia crear destino/depuracion/");
+}
+
+static void prueba_ejecutar_propaga_codigo() {
+    DirectorioTemporal temporal;
+    const fs::path proyecto = crearProyectoSimple(temporal.ruta, "run_codigo", false);
+
+    DirectorioActual cwd(proyecto);
+    CompilacionFalsa falsa;
+    falsa.escribirArtefacto = true;
+    falsa.resultadoEjecucion = 7;
+
+    const int rc = ejecutarPaquete(OpcionesConstruir{}, {}, falsa.dependencias());
+
+    CHECK(rc == 7, "ejecutar deberia propagar el codigo de salida (rc=" << rc
+                                                                      << ")");
+    CHECK(falsa.ejecutables.size() == 1,
+          "ejecutar deberia lanzar el programa aunque devuelva 7");
+}
+
+static void prueba_ejecutar_biblioteca() {
+    DirectorioTemporal temporal;
+    const fs::path proyecto = crearProyectoSimple(temporal.ruta, "utilidades", true);
+
+    DirectorioActual cwd(proyecto);
+    CompilacionFalsa falsa;
+
+    const int rc = ejecutarPaquete(OpcionesConstruir{}, {}, falsa.dependencias());
+
+    CHECK(rc == 2, "ejecutar una biblioteca deberia dar rc=2, fue " << rc);
+    CHECK(falsa.llamadas.empty(),
+          "una biblioteca no deberia compilarse al ejecutar");
+    CHECK(falsa.ejecutables.empty(),
+          "una biblioteca nunca deberia lanzarse como programa");
+    CHECK(!fs::exists(proyecto / "destino"),
+          "rechazar una biblioteca no deberia crear destino/");
+}
+
+static void prueba_ejecutar_falla_construccion() {
+    DirectorioTemporal temporal;
+    const fs::path proyecto = crearProyectoSimple(temporal.ruta, "run_falla", false);
+
+    DirectorioActual cwd(proyecto);
+    CompilacionFalsa falsa;
+    falsa.escribirArtefacto = true;
+    falsa.resultado = 1;
+
+    const int rc = ejecutarPaquete(OpcionesConstruir{}, {}, falsa.dependencias());
+
+    CHECK(rc == 1, "un fallo de compilacion deberia dar rc=1, fue " << rc);
+    CHECK(falsa.llamadas.size() == 1, "el compilador deberia haberse invocado");
+    CHECK(falsa.ejecutables.empty(),
+          "si la compilacion falla no deberia ejecutarse nada");
+    if (falsa.llamadas.size() == 1) {
+        CHECK(!fs::exists(falsa.llamadas.front().salida),
+              "el artefacto parcial no deberia quedar tras el fallo");
+    }
+}
+
 int main() {
     prueba_nuevo_binario();
     prueba_nuevo_biblioteca();
@@ -734,6 +869,13 @@ int main() {
     prueba_construir_subdirectorio();
     prueba_construir_manifiesto_explicito();
     prueba_construir_errores();
+
+    // Fase P7: `latino ejecutar`
+    prueba_ejecutar_binario();
+    prueba_ejecutar_produccion();
+    prueba_ejecutar_propaga_codigo();
+    prueba_ejecutar_biblioteca();
+    prueba_ejecutar_falla_construccion();
 
     std::cout << "\nComprobaciones: " << g_checks << "   Fallos: " << g_fallos
               << std::endl;

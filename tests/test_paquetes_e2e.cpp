@@ -3,8 +3,9 @@
 // Pruebas extremo a extremo del manejador de paquetes
 // (input/PLAN_MANEJADOR_PAQUETES.md). En P4 cubre `latino nuevo` y `latino
 // ayuda`, incluida la compilacion del proyecto generado con la CLI actual sin
-// editar nada. La fase P6 agrega `latino construir` de punta a punta; P7
-// ampliara la suite con `ejecutar`.
+// editar nada. La fase P6 agrega `latino construir` de punta a punta y la P7
+// `latino ejecutar`: argumentos tras `--`, propagación del código de salida,
+// rechazo de bibliotecas y rutas con espacios.
 //
 // Uso: <suite> <compilador> <runtime_dir> <temp_dir> [backend c|llvm]
 //
@@ -637,6 +638,221 @@ static void caso_construir_manifiesto_invalido(const Entorno& entorno) {
           "un manifiesto invalido no deberia crear destino/");
 }
 
+// ---------------------------------------------------------------------------
+// Fase P7: `latino ejecutar`
+// ---------------------------------------------------------------------------
+
+static std::string comandoEjecutar(const Entorno& entorno,
+                                   const std::string& extra = "") {
+    std::string comando = q(entorno.compilador) + " ejecutar --backend " +
+                          entorno.backend + " --runtime " +
+                          q(entorno.runtime);
+    if (!extra.empty()) comando += " " + extra;
+    return comando;
+}
+
+// Crea un proyecto con un `fuente/principal.lat` (o `biblioteca.lat`) propio,
+// sin pasar por `latino nuevo`: los casos de `ejecutar` necesitan controlar
+// `principal(argc, argv)`.
+static fs::path prepararProyectoConFuente(
+    const Entorno& entorno, const std::string& caso, const std::string& nombre,
+    const std::string& fuente, bool biblioteca = false) {
+    const fs::path dir = prepararCaso(entorno, caso);
+    std::error_code error;
+    fs::create_directories(dir / nombre / "fuente", error);
+    CHECK(!error, "no se pudo preparar el proyecto " << nombre << ": "
+                                                    << error.message());
+
+    {
+        std::ofstream manifiesto(dir / nombre / "latino.yaml", std::ios::binary);
+        manifiesto << (biblioteca ? manifiestoBiblioteca(nombre)
+                                  : manifiestoBinario(nombre));
+    }
+    {
+        std::ofstream archivo(dir / nombre / "fuente" /
+                                  (biblioteca ? "biblioteca.lat"
+                                              : "principal.lat"),
+                              std::ios::binary);
+        archivo << fuente;
+    }
+    return dir / nombre;
+}
+
+static void caso_ejecutar_sin_args(const Entorno& entorno) {
+    const fs::path proyecto =
+        prepararProyecto(entorno, "ejecutar_sin_args", "hola_run", false);
+
+    std::error_code errorFs;
+    fs::current_path(proyecto, errorFs);
+    CHECK(!errorFs, "no se pudo entrar al proyecto");
+
+    std::string salida;
+    std::string error;
+    const int rc = ejecutar(comandoEjecutar(entorno), entorno, salida, error);
+
+    CHECK(rc == 0, "ejecutar deberia tener exito (rc=" << rc << ")\n" << error);
+    CHECK(recortar(salida) == "Hola, mundo",
+          "stdout deberia ser solo la salida del programa: '" << salida << "'");
+    CHECK(error.find("Compilando hola_run") != std::string::npos,
+          "ejecutar deberia compilar antes de correr:\n" << error);
+    CHECK(error.find("Ejecutando destino/depuracion/hola_run") !=
+              std::string::npos,
+          "el mensaje deberia mostrar el artefacto ejecutado:\n" << error);
+    CHECK(fs::is_regular_file(proyecto / "destino" / "depuracion" /
+                              ("hola_run" + sufijoExe())),
+          "ejecutar deberia dejar el artefacto en destino/depuracion/");
+}
+
+static void caso_ejecutar_con_args(const Entorno& entorno) {
+    const fs::path proyecto = prepararProyectoConFuente(
+        entorno, "ejecutar_con_args", "args_run",
+        "funcion principal(argc, argv)\n"
+        "    poner(argv)\n"
+        "fin\n");
+
+    std::error_code errorFs;
+    fs::current_path(proyecto, errorFs);
+    CHECK(!errorFs, "no se pudo entrar al proyecto");
+
+    std::string salida;
+    std::string error;
+    // El ejemplo del plan: latino ejecutar --release -- uno dos.
+    const int rc = ejecutar(comandoEjecutar(entorno, "--release -- uno dos"),
+                            entorno, salida, error);
+
+    CHECK(rc == 0, "ejecutar con argumentos deberia tener exito (rc=" << rc
+                                                                     << ")\n"
+                                                                     << error);
+    CHECK(error.find("perfil produccion") != std::string::npos,
+          "ejecutar --release deberia usar el perfil produccion:\n" << error);
+    CHECK(recortar(salida) == "[\"uno\", \"dos\"]",
+          "principal(argc, argv) deberia recibir [\"uno\", \"dos\"]: '"
+              << salida << "'");
+    CHECK(fs::is_regular_file(proyecto / "destino" / "produccion" /
+                              ("args_run" + sufijoExe())),
+          "ejecutar --release deberia dejar el artefacto en destino/produccion/");
+}
+
+static void caso_ejecutar_codigo_salida(const Entorno& entorno) {
+    const fs::path proyecto = prepararProyectoConFuente(
+        entorno, "ejecutar_codigo_salida", "codigo_run",
+        "incluir \"sis\"\n"
+        "funcion principal()\n"
+        "    escribir(\"adios\")\n"
+        "    sis.salir(7)\n"
+        "fin\n");
+
+    std::error_code errorFs;
+    fs::current_path(proyecto, errorFs);
+    CHECK(!errorFs, "no se pudo entrar al proyecto");
+
+    std::string salida;
+    std::string error;
+    const int rc = ejecutar(comandoEjecutar(entorno), entorno, salida, error);
+
+    CHECK(rc == 7, "latino ejecutar deberia propagar sis.salir(7) (rc=" << rc
+                                                                       << ")");
+    CHECK(recortar(salida) == "adios",
+          "la salida previa a sis.salir no deberia perderse: '" << salida
+                                                                << "'");
+}
+
+static void caso_ejecutar_biblioteca(const Entorno& entorno) {
+    const fs::path proyecto =
+        prepararProyecto(entorno, "ejecutar_biblioteca", "utilidades", true);
+
+    std::error_code errorFs;
+    fs::current_path(proyecto, errorFs);
+    CHECK(!errorFs, "no se pudo entrar al proyecto");
+
+    std::string salida;
+    std::string error;
+    const int rc = ejecutar(comandoEjecutar(entorno), entorno, salida, error);
+
+    CHECK(rc == 2, "ejecutar una biblioteca deberia dar rc=2, fue " << rc);
+    CHECK(salida.empty(), "un error de uso no deberia escribir en stdout");
+    CHECK(error.find("biblioteca") != std::string::npos,
+          "el mensaje deberia explicar que es una biblioteca:\n" << error);
+    CHECK(error.find("latino construir") != std::string::npos,
+          "el mensaje deberia sugerir latino construir:\n" << error);
+    CHECK(!fs::exists(proyecto / "destino"),
+          "rechazar una biblioteca no deberia crear destino/");
+}
+
+static void caso_ejecutar_posicional_sin_separador(const Entorno& entorno) {
+    const fs::path proyecto = prepararProyectoConFuente(
+        entorno, "ejecutar_posicional", "posicional_run",
+        "funcion principal(argc, argv)\n"
+        "    poner(argv)\n"
+        "fin\n");
+
+    std::error_code errorFs;
+    fs::current_path(proyecto, errorFs);
+    CHECK(!errorFs, "no se pudo entrar al proyecto");
+
+    std::string salida;
+    std::string error;
+    const int rc =
+        ejecutar(comandoEjecutar(entorno, "uno"), entorno, salida, error);
+
+    CHECK(rc == 2, "un posicional sin -- deberia ser un error de uso (rc=2), "
+                   "fue "
+                       << rc);
+    CHECK(error.find("--") != std::string::npos,
+          "el error deberia indicar que los argumentos van tras --:\n"
+              << error);
+    CHECK(!fs::exists(proyecto / "destino"),
+          "un error de uso no deberia compilar ni crear destino/");
+}
+
+static void caso_ejecutar_ruta_con_espacios(const Entorno& entorno) {
+    // El nombre del paquete no admite espacios, pero el directorio que lo
+    // contiene sí: el ejecutable y sus argumentos deben sobrevivir al
+    // entrecomillado de Windows (hallazgo de P6).
+    const fs::path dir = prepararCaso(entorno, "ejecutar_ruta_con_espacios");
+    const fs::path proyecto = dir / "proyecto con espacios";
+    std::error_code error;
+    fs::create_directories(proyecto / "fuente", error);
+    CHECK(!error, "no se pudo crear el proyecto con espacios");
+
+    {
+        std::ofstream manifiesto(proyecto / "latino.yaml", std::ios::binary);
+        manifiesto << manifiestoBinario("proyecto_espacios");
+    }
+    {
+        std::ofstream archivo(proyecto / "fuente" / "principal.lat",
+                              std::ios::binary);
+        archivo << "funcion principal(argc, argv)\n"
+                   "    poner(argc)\n"
+                   "    poner(argv)\n"
+                   "fin\n";
+    }
+
+    fs::current_path(proyecto, error);
+    CHECK(!error, "no se pudo entrar al proyecto con espacios");
+
+    std::string salida;
+    std::string errorComando;
+    const int rc = ejecutar(
+        comandoEjecutar(entorno, "-- uno \"con espacio\" tres"), entorno,
+        salida, errorComando);
+
+    CHECK(rc == 0, "ejecutar en una ruta con espacios deberia tener exito "
+                   "(rc="
+                       << rc << ")\n"
+                       << errorComando);
+    CHECK(salida.find("3") != std::string::npos,
+          "argc deberia ser 3 (sin argumentos desplazados): '" << salida
+                                                               << "'");
+    CHECK(salida.find("[\"uno\", \"con espacio\", \"tres\"]") !=
+              std::string::npos,
+          "argv deberia llegar intacto, incluido el argumento con espacio: '"
+              << salida << "'");
+    CHECK(fs::is_regular_file(proyecto / "destino" / "depuracion" /
+                              ("proyecto_espacios" + sufijoExe())),
+          "el artefacto deberia quedar en destino/depuracion/");
+}
+
 static void caso_ayuda(const Entorno& entorno) {
     prepararCaso(entorno, "ayuda");
 
@@ -698,6 +914,12 @@ int main(int argc, char* argv[]) {
         {"construir_biblioteca", caso_construir_biblioteca},
         {"construir_sin_manifiesto", caso_construir_sin_manifiesto},
         {"construir_manifiesto_invalido", caso_construir_manifiesto_invalido},
+        {"ejecutar_sin_args", caso_ejecutar_sin_args},
+        {"ejecutar_con_args", caso_ejecutar_con_args},
+        {"ejecutar_codigo_salida", caso_ejecutar_codigo_salida},
+        {"ejecutar_biblioteca", caso_ejecutar_biblioteca},
+        {"ejecutar_posicional_sin_separador", caso_ejecutar_posicional_sin_separador},
+        {"ejecutar_ruta_con_espacios", caso_ejecutar_ruta_con_espacios},
         {"ayuda", caso_ayuda},
     };
 
