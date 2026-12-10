@@ -2,8 +2,8 @@
 //
 // Desde la fase P1 de input/PLAN_MANEJADOR_PAQUETES.md todo el pipeline de
 // compilación vive en driver_compilacion.cpp. Desde P4, este archivo solo
-// despacha los subcomandos del manejador de paquetes (`nuevo`, `construir` y
-// `ayuda`; `ejecutar` llega en P7) y conserva el parseo de la CLI legada
+// despacha los subcomandos del manejador de paquetes (`nuevo`, `construir`,
+// `ejecutar` desde P7, y `ayuda`) y conserva el parseo de la CLI legada
 // (`latino archivo.lat`).
 
 #include <iostream>
@@ -47,28 +47,44 @@ static int manejarNuevo(int argc, char** argv) {
     return crearPaqueteNuevo(opciones);
 }
 
-// `latino construir [--release | --perfil <depuracion|produccion>]
-//                  [--backend <c|llvm>] [--runtime <dir>] [--manifiesto <ruta>]`.
-// No acepta argumentos posicionales: para ejecutar el programa se usa
-// `latino ejecutar` (P7). La resolución del manifiesto y de los perfiles vive
-// en construirPaquete().
-static int manejarConstruir(int argc, char** argv) {
-    OpcionesConstruir opciones;
+// Opciones compartidas por `construir` y `ejecutar`:
+//   [--release | --perfil <depuracion|produccion>]
+//   [--backend <c|llvm>] [--runtime <dir>] [--manifiesto <ruta>]
+//
+// Con `permiteArgumentos`, lo que sigue a `--` se copia tal cual a
+// `argumentosPrograma` (`latino ejecutar`). Sin él, `--` y cualquier
+// posicional son un error de uso. Devuelve 0 si las opciones son válidas y 2
+// en caso contrario (la ayuda ya se habrá impreso).
+static int parsearOpcionesConstruccion(
+    int argc, char** argv, const char* comando, bool permiteArgumentos,
+    OpcionesConstruir* opciones, std::vector<std::string>* argumentosPrograma) {
     bool perfilFijado = false;
 
     const auto fijarPerfil = [&](Perfil perfil, const char* opcion) -> bool {
-        if (perfilFijado && opciones.perfil != perfil) {
+        if (perfilFijado && opciones->perfil != perfil) {
             std::cerr << "Opciones incompatibles: " << opcion
                       << " contradice el perfil ya indicado.\n";
             return false;
         }
-        opciones.perfil = perfil;
+        opciones->perfil = perfil;
         perfilFijado = true;
         return true;
     };
 
     for (int i = 2; i < argc; i++) {
         const std::string arg = argv[i];
+        if (arg == "--") {
+            if (!permiteArgumentos) {
+                std::cerr << "`latino " << comando
+                          << "` no acepta argumentos del programa; usa "
+                             "`latino ejecutar`.\n";
+                uso();
+                return 2;
+            }
+            for (int j = i + 1; j < argc; j++)
+                argumentosPrograma->push_back(argv[j]);
+            return 0;
+        }
         if (arg == "--release" || arg == "--produccion") {
             if (!fijarPerfil(Perfil::Produccion, arg.c_str())) {
                 uso();
@@ -103,9 +119,9 @@ static int manejarConstruir(int argc, char** argv) {
                 uso();
                 return 2;
             }
-            opciones.backend = argv[++i];
-            if (opciones.backend != "c" && opciones.backend != "llvm") {
-                std::cerr << "Backend desconocido: " << opciones.backend
+            opciones->backend = argv[++i];
+            if (opciones->backend != "c" && opciones->backend != "llvm") {
+                std::cerr << "Backend desconocido: " << opciones->backend
                           << " (use 'c' o 'llvm')\n";
                 return 2;
             }
@@ -114,28 +130,55 @@ static int manejarConstruir(int argc, char** argv) {
                 uso();
                 return 2;
             }
-            opciones.runtimeDir = argv[++i];
+            opciones->runtimeDir = argv[++i];
         } else if (arg == "--manifiesto") {
             if (i + 1 >= argc) {
                 uso();
                 return 2;
             }
-            opciones.manifiesto = argv[++i];
+            opciones->manifiesto = argv[++i];
         } else if (!arg.empty() && arg[0] == '-') {
             std::cerr << "Opción desconocida: " << arg << std::endl;
             uso();
             return 2;
-        } else {
-            std::cerr << "`latino construir` no acepta argumentos "
-                         "posicionales; sobra `"
-                      << arg << "`.\n"
+        } else if (!permiteArgumentos) {
+            std::cerr << "`latino " << comando
+                      << "` no acepta argumentos posicionales; sobra `" << arg
+                      << "`.\n"
                       << "Para ejecutar el programa, usa `latino ejecutar`.\n";
+            uso();
+            return 2;
+        } else {
+            std::cerr << "`latino " << comando
+                      << "` no acepta el argumento posicional `" << arg
+                      << "`.\n"
+                      << "Los argumentos del programa van después de `--`.\n";
             uso();
             return 2;
         }
     }
 
+    return 0;
+}
+
+static int manejarConstruir(int argc, char** argv) {
+    OpcionesConstruir opciones;
+    std::vector<std::string> sinArgumentos;
+    const int parseo = parsearOpcionesConstruccion(
+        argc, argv, "construir", false, &opciones, &sinArgumentos);
+    if (parseo != 0) return parseo;
     return construirPaquete(opciones);
+}
+
+// `latino ejecutar [...] [-- <argumentos del programa>...]`: compila y luego
+// ejecuta el artefacto, propagando su código de salida (fase P7).
+static int manejarEjecutar(int argc, char** argv) {
+    OpcionesConstruir opciones;
+    std::vector<std::string> argumentosPrograma;
+    const int parseo = parsearOpcionesConstruccion(
+        argc, argv, "ejecutar", true, &opciones, &argumentosPrograma);
+    if (parseo != 0) return parseo;
+    return ejecutarPaquete(opciones, argumentosPrograma);
 }
 
 int main(int argc, char** argv) {
@@ -150,14 +193,12 @@ int main(int argc, char** argv) {
         if (comando == "construir") {
             return manejarConstruir(argc, argv);
         }
+        if (comando == "ejecutar") {
+            return manejarEjecutar(argc, argv);
+        }
         if (comando == "ayuda" || comando == "--ayuda" || comando == "-h") {
             imprimirAyuda(std::cout);
             return 0;
-        }
-        if (comando == "ejecutar") {
-            std::cerr << "El subcomando `" << comando
-                      << "` todavía no está implementado." << std::endl;
-            return 2;
         }
     }
 

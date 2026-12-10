@@ -2,7 +2,7 @@
 //
 // Subcomandos del manejador de paquetes de `latino` (ver
 // input/PLAN_MANEJADOR_PAQUETES.md). La fase P4 implementó `nuevo`, P5 los
-// perfiles y P6 `construir`; `ejecutar` llega en P7.
+// perfiles, P6 `construir` y P7 `ejecutar`.
 //
 // Convenciones del plan (D9): los mensajes de progreso, rutas y errores van a
 // stderr; stdout queda reservado para el programa del usuario. Códigos de
@@ -79,6 +79,19 @@ int crearPaqueteNuevo(const OpcionesNuevo& opciones);
 // perfil o el backend son inválidos.
 int construirPaquete(
     const OpcionesConstruir& opciones,
+    const DependenciasPaquete& dependencias = dependenciasReales());
+
+// `latino ejecutar`: es `construir` seguido de la ejecución del artefacto con
+// `argumentosPrograma` (los que van después de `--`). Devuelve el código de
+// salida del programa ejecutado tal cual; 1 si falla la compilación/E/S y 2
+// si el manifiesto, el perfil o el backend son inválidos.
+//
+// Un objetivo `biblioteca` no se puede ejecutar: se rechaza con rc=2 y un
+// mensaje que sugiere `latino construir`, antes de compilar y sin crear
+// `destino/`.
+int ejecutarPaquete(
+    const OpcionesConstruir& opciones,
+    const std::vector<std::string>& argumentosPrograma,
     const DependenciasPaquete& dependencias = dependenciasReales());
 
 // Imprime la ayuda completa: los subcomandos del manejador y las opciones de

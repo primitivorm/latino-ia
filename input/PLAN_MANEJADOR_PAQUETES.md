@@ -915,6 +915,64 @@ Criterio de aceptación: `stdout` del programa intacto, diagnósticos en
 `stderr`, código de salida del programa propagado y argumentos visibles en
 `argv`.
 
+**Completada.** `include/manejador_paquetes.h` expone `ejecutarPaquete(opciones,
+argumentosPrograma, dependencias)`. La resolución que compartían `construir` y
+`ejecutar` se extrajo a `resolverProyecto`/`compilarProyecto` dentro de
+`src/manejador_paquetes.cpp`, así que `ejecutar` es resolver, compilar y
+lanzar el artefacto con `dependencias.ejecutar`; `construirPaquete` quedó como
+la misma resolución sin el lanzamiento.
+
+Resolución implementada:
+
+- `src/main.cpp` comparte el parseo de `construir` y `ejecutar`
+  (`parsearOpcionesConstruccion`): `--release`, `--perfil`, `--backend`,
+  `--runtime` y `--manifiesto` se comportan igual en ambos. Con
+  `ejecutar`, `--` termina las opciones y todo lo que sigue se pasa al
+  programa tal cual (incluidos valores que empiezan con `-`); un posicional
+  antes de `--` es un error de uso (`rc=2`) que explica la forma correcta.
+  En `construir`, `--` sigue siendo un error de uso.
+- Un paquete `biblioteca` se rechaza con `rc=2` y un mensaje que sugiere
+  `latino construir`, **antes** de crear `destino/` y de compilar.
+- Tras compilar, `ejecutar` imprime `Ejecutando <artefacto>` en stderr
+  (relativo al `cwd` cuando es posible, igual que `Artefacto:`) y llama al
+  ejecutor. El código de salida del programa se propaga tal cual, incluido
+  `1`/`2`, sin confundirlo con un error del manejador.
+- `ejecutarPrograma` (`src/ejecutor_proceso.cpp`) se corrigió en Windows
+  (hallazgo pendiente de P6): `_spawnv` no entrecomillaba `argv[0]`, así que
+  una ruta con espacios se partía y los argumentos se desplazaban. Ahora
+  arma la línea de comandos con las reglas de `CommandLineToArgvW` (comillas
+  para argumentos vacíos o con espacios y duplicado de las barras invertidas
+  que preceden a una comilla o al cierre) y usa `CreateProcessA` heredando
+  los handles, con `WaitForSingleObject` + `GetExitCodeProcess`. Unix
+  conserva `fork` + `execv`. La CLI legada también se beneficia del arreglo.
+
+Verificación de la fase:
+
+- `test_manejador_paquetes` crece a 154 comprobaciones, 0 fallos, en ambos
+  builds. `CompilacionFalsa` ahora registra también las ejecuciones: se
+  comprueba que `ejecutar` compila en `destino/depuracion` o
+  `destino/produccion` según el perfil, lanza exactamente el artefacto
+  recién compilado, entrega los argumentos intactos (o una lista vacía), no
+  lanza nada si la compilación falla, propaga un código 7 del programa y
+  rechaza una biblioteca sin compilar ni crear `destino/`.
+- `test_paquetes_e2e` agrega `ejecutar_sin_args` (stdout solo con la salida
+  del programa, mensajes `Compilando`/`Ejecutando` en stderr, artefacto en
+  `destino/depuracion/`), `ejecutar_con_args` (`--release -- uno dos`,
+  `principal(argc, argv)` ve `["uno", "dos"]` y el artefacto queda en
+  `destino/produccion/`), `ejecutar_codigo_salida` (`sis.salir(7)` propaga
+  `rc=7` sin perder el stdout previo), `ejecutar_biblioteca` (`rc=2`, sin
+  `destino/`, con sugerencia de `latino construir`),
+  `ejecutar_posicional_sin_separador` (`rc=2`, sin compilar) y
+  `ejecutar_ruta_con_espacios` (proyecto en un directorio con espacios y un
+  argumento con espacio: `argc` y `argv` llegan intactos, lo que cubre el
+  arreglo de Windows).
+- Build C y build LLVM: `test_manejador_paquetes`, `test_paquetes_e2e` y
+  `test_paquetes_e2e_llvm` en verde; `e2e_hola` y `test_principal_e2e` siguen
+  verdes como control de la CLI legada (que usa el mismo ejecutor).
+- Gate completo del build C en serie, sin `ctest -j`: 96/96 en verde
+  (2597.75 s), con las pruebas nuevas incluidas y sin regresiones de la CLI
+  legada. La corrida completa del build LLVM sigue reservada al gate de P8.
+
 ### P8 — Documentación y gate completo
 
 - `README.md`: sección del manejador con los tres comandos y el manifiesto.
@@ -1030,5 +1088,5 @@ Se registran dos variantes, `test_paquetes_e2e` (backend C) y
 - [x] P4 — `latino nuevo`
 - [x] P5 — Perfiles y banderas
 - [x] P6 — `latino construir`
-- [ ] P7 — `latino ejecutar`
+- [x] P7 — `latino ejecutar`
 - [ ] P8 — Documentación y gate completo
