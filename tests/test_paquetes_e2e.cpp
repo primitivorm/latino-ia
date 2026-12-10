@@ -3,7 +3,8 @@
 // Pruebas extremo a extremo del manejador de paquetes
 // (input/PLAN_MANEJADOR_PAQUETES.md). En P4 cubre `latino nuevo` y `latino
 // ayuda`, incluida la compilacion del proyecto generado con la CLI actual sin
-// editar nada. P6/P7 amplian la suite con `construir` y `ejecutar`.
+// editar nada. La fase P6 agrega `latino construir` de punta a punta; P7
+// ampliara la suite con `ejecutar`.
 //
 // Uso: <suite> <compilador> <runtime_dir> <temp_dir> [backend c|llvm]
 //
@@ -432,6 +433,210 @@ static void caso_nuevo_nombre_invalido(const Entorno& entorno) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Fase P6: `latino construir`
+// ---------------------------------------------------------------------------
+
+static std::string comandoConstruir(const Entorno& entorno,
+                                    const std::string& extra = "") {
+    std::string comando = q(entorno.compilador) + " construir --backend " +
+                          entorno.backend + " --runtime " +
+                          q(entorno.runtime);
+    if (!extra.empty()) comando += " " + extra;
+    return comando;
+}
+
+static fs::path prepararProyecto(const Entorno& entorno, const std::string& caso,
+                                 const std::string& nombre, bool biblioteca) {
+    const fs::path dir = prepararCaso(entorno, caso);
+    const std::string flag = biblioteca ? " --lib" : " --bin";
+
+    std::string salida;
+    std::string error;
+    const int rc =
+        ejecutar(q(entorno.compilador) + " nuevo " + nombre + flag, entorno,
+                 salida, error);
+    CHECK(rc == 0, "preparar '" << nombre << "' con nuevo deberia funcionar: "
+                                << error);
+    return dir / nombre;
+}
+
+static void caso_construir_depuracion(const Entorno& entorno) {
+    const fs::path proyecto =
+        prepararProyecto(entorno, "construir_depuracion", "hola_construir", false);
+
+    std::error_code errorFs;
+    fs::current_path(proyecto, errorFs);
+    CHECK(!errorFs, "no se pudo entrar al proyecto");
+
+    std::string salida;
+    std::string error;
+    const int rc = ejecutar(comandoConstruir(entorno), entorno, salida, error);
+
+    CHECK(rc == 0, "construir deberia tener exito (rc=" << rc << ")\n" << error);
+    CHECK(salida.empty(), "construir no debe escribir en stdout:\n" << salida);
+    CHECK(error.find("Compilando hola_construir v0.1.0 (perfil depuracion, "
+                     "backend " +
+                         entorno.backend + ")") != std::string::npos,
+          "falta el mensaje de progreso de construccion:\n" << error);
+
+    const fs::path artefacto =
+        proyecto / "destino" / "depuracion" /
+        ("hola_construir" + sufijoExe());
+    CHECK(fs::is_regular_file(artefacto),
+          "deberia existir el artefacto en destino/depuracion/: "
+              << artefacto.string());
+    CHECK(error.find("Artefacto: destino/depuracion/hola_construir") !=
+              std::string::npos,
+          "el mensaje deberia mostrar la ruta relativa del artefacto:\n"
+              << error);
+
+    if (fs::is_regular_file(artefacto)) {
+        const int rcEjecucion = ejecutar(q(artefacto.string()), entorno, salida,
+                                         error);
+        CHECK(rcEjecucion == 0,
+              "el ejecutable construido deberia correr (rc=" << rcEjecucion
+                                                             << ")");
+        CHECK(recortar(salida) == "Hola, mundo",
+              "salida inesperada del artefacto: '" << salida << "'");
+    }
+}
+
+static void caso_construir_produccion(const Entorno& entorno) {
+    const fs::path proyecto =
+        prepararProyecto(entorno, "construir_produccion", "hola_release", false);
+
+    std::error_code errorFs;
+    fs::current_path(proyecto, errorFs);
+    CHECK(!errorFs, "no se pudo entrar al proyecto");
+
+    std::string salida;
+    std::string error;
+    const int rc = ejecutar(comandoConstruir(entorno, "--release"), entorno,
+                            salida, error);
+
+    CHECK(rc == 0, "construir --release deberia tener exito (rc=" << rc << ")\n"
+                                                                 << error);
+    CHECK(salida.empty(), "construir no debe escribir en stdout:\n" << salida);
+    CHECK(error.find("perfil produccion") != std::string::npos,
+          "el perfil deberia ser produccion:\n" << error);
+
+    const fs::path artefacto =
+        proyecto / "destino" / "produccion" /
+        ("hola_release" + sufijoExe());
+    CHECK(fs::is_regular_file(artefacto),
+          "deberia existir el artefacto en destino/produccion/: "
+              << artefacto.string());
+    CHECK(!fs::exists(proyecto / "destino" / "depuracion"),
+          "--release no deberia crear destino/depuracion/");
+
+    if (fs::is_regular_file(artefacto)) {
+        const int rcEjecucion = ejecutar(q(artefacto.string()), entorno, salida,
+                                         error);
+        CHECK(rcEjecucion == 0, "el binario de produccion deberia correr");
+        CHECK(recortar(salida) == "Hola, mundo",
+              "el perfil produccion no deberia cambiar la salida: '"
+                  << salida << "'");
+    }
+}
+
+static void caso_construir_subdirectorio(const Entorno& entorno) {
+    const fs::path proyecto =
+        prepararProyecto(entorno, "construir_subdirectorio", "desde_fuente", false);
+
+    std::error_code errorFs;
+    fs::current_path(proyecto / "fuente", errorFs);
+    CHECK(!errorFs, "no se pudo entrar a fuente/");
+
+    std::string salida;
+    std::string error;
+    const int rc = ejecutar(comandoConstruir(entorno), entorno, salida, error);
+
+    CHECK(rc == 0, "construir desde fuente/ deberia encontrar latino.yaml "
+                   "(rc=" << rc << ")\n" << error);
+    CHECK(fs::is_regular_file(proyecto / "destino" / "depuracion" /
+                              ("desde_fuente" + sufijoExe())),
+          "el artefacto deberia quedar en el directorio del manifiesto, no en "
+          "el subdirectorio actual");
+}
+
+static void caso_construir_biblioteca(const Entorno& entorno) {
+    const fs::path proyecto =
+        prepararProyecto(entorno, "construir_biblioteca", "utilidades", true);
+
+    std::error_code errorFs;
+    fs::current_path(proyecto, errorFs);
+    CHECK(!errorFs, "no se pudo entrar al proyecto");
+
+    std::string salida;
+    std::string error;
+    const int rc = ejecutar(comandoConstruir(entorno), entorno, salida, error);
+
+    CHECK(rc == 0, "construir una biblioteca deberia tener exito (rc=" << rc
+                                                                      << ")\n"
+                                                                      << error);
+    CHECK(salida.empty(), "construir no debe escribir en stdout:\n" << salida);
+    CHECK(error.find("Verificando biblioteca utilidades") != std::string::npos,
+          "falta el mensaje de verificacion de biblioteca:\n" << error);
+
+    const std::string extension =
+        entorno.backend == "llvm" ? ".ll" : ".c";
+    const fs::path artefacto =
+        proyecto / "destino" / "depuracion" / ("utilidades" + extension);
+    CHECK(fs::is_regular_file(artefacto) && fs::file_size(artefacto) > 0,
+          "deberia existir el artefacto de verificacion "
+              << artefacto.string());
+    CHECK(error.find("Artefacto de verificacion: destino/depuracion/"
+                     "utilidades" +
+                         extension) != std::string::npos,
+          "el mensaje deberia indicar el artefacto de verificacion:\n" << error);
+    CHECK(!fs::exists(proyecto / "destino" / "depuracion" /
+                      ("utilidades" + sufijoExe())),
+          "una biblioteca no deberia enlazarse a un ejecutable");
+}
+
+static void caso_construir_sin_manifiesto(const Entorno& entorno) {
+    prepararCaso(entorno, "construir_sin_manifiesto");
+
+    std::string salida;
+    std::string error;
+    const int rc = ejecutar(comandoConstruir(entorno), entorno, salida, error);
+
+    CHECK(rc == 2, "construir sin manifiesto deberia dar rc=2, fue " << rc);
+    CHECK(salida.empty(), "construir no debe escribir en stdout");
+    CHECK(error.find("latino.yaml") != std::string::npos,
+          "el error deberia mencionar latino.yaml:\n" << error);
+}
+
+static void caso_construir_manifiesto_invalido(const Entorno& entorno) {
+    const fs::path proyecto =
+        prepararProyecto(entorno, "construir_manifiesto_invalido", "roto", false);
+
+    {
+        std::ofstream manifiesto(proyecto / "latino.yaml", std::ios::binary);
+        manifiesto << "paquete:\n"
+                      "  nombre: roto\n"
+                      "  version: 0.1.0\n"
+                      "clave_desconocida: 1\n";
+    }
+
+    std::error_code errorFs;
+    fs::current_path(proyecto, errorFs);
+    CHECK(!errorFs, "no se pudo entrar al proyecto");
+
+    std::string salida;
+    std::string error;
+    const int rc = ejecutar(comandoConstruir(entorno), entorno, salida, error);
+
+    CHECK(rc == 2, "un manifiesto invalido deberia dar rc=2, fue " << rc);
+    CHECK(error.find("clave_desconocida") != std::string::npos,
+          "el error deberia nombrar la clave desconocida:\n" << error);
+    CHECK(error.find("latino.yaml:") != std::string::npos,
+          "el error deberia indicar archivo y linea:\n" << error);
+    CHECK(!fs::exists(proyecto / "destino"),
+          "un manifiesto invalido no deberia crear destino/");
+}
+
 static void caso_ayuda(const Entorno& entorno) {
     prepararCaso(entorno, "ayuda");
 
@@ -487,6 +692,12 @@ int main(int argc, char* argv[]) {
         {"nuevo_conflicto", caso_nuevo_conflicto},
         {"nuevo_existente", caso_nuevo_existente},
         {"nuevo_nombre_invalido", caso_nuevo_nombre_invalido},
+        {"construir_depuracion", caso_construir_depuracion},
+        {"construir_produccion", caso_construir_produccion},
+        {"construir_subdirectorio", caso_construir_subdirectorio},
+        {"construir_biblioteca", caso_construir_biblioteca},
+        {"construir_sin_manifiesto", caso_construir_sin_manifiesto},
+        {"construir_manifiesto_invalido", caso_construir_manifiesto_invalido},
         {"ayuda", caso_ayuda},
     };
 

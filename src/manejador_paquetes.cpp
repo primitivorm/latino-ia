@@ -2,8 +2,9 @@
 //
 // Fase P4 de input/PLAN_MANEJADOR_PAQUETES.md: `latino nuevo` (plantillas
 // binaria y biblioteca), validacion del nombre y de los flags, y la ayuda
-// nueva. No vuelve a lanzar `latino` como proceso hijo: la creacion del
-// arbol es puramente de archivos.
+// nueva. Fase P6: `latino construir`, que descubre el manifiesto, resuelve
+// perfil/backend y llama al driver de compilacion en proceso (nunca
+// autoinvoca `latino`).
 
 #include "manejador_paquetes.h"
 
@@ -161,19 +162,201 @@ int crearPaqueteNuevo(const OpcionesNuevo& opciones) {
     return 0;
 }
 
+// ---------------------------------------------------------------------------
+// Fase P6: `latino construir`
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Ruta tal como se muestra al usuario: relativa al directorio actual cuando
+// es posible (el ejemplo del plan usa `destino/depuracion/...`), con
+// separadores `/` para que el mensaje sea igual en Windows y Unix.
+std::string rutaParaMensaje(const fs::path& ruta) {
+    std::error_code error;
+    const fs::path relativa = fs::relative(ruta, fs::current_path(), error);
+    if (!error && !relativa.empty()) return relativa.generic_string();
+    return ruta.generic_string();
+}
+
+// `--manifiesto <ruta>` omite la búsqueda: un archivo se usa tal cual y un
+// directorio debe contener `latino.yaml` (o `latino.yml`). Sin la bandera, se
+// busca desde el directorio actual hacia arriba, como `buscarManifiesto`.
+bool descubrirManifiesto(const std::string& pedido, fs::path* ruta,
+                         std::string* error) {
+    if (pedido.empty()) {
+        const ResultadoBusquedaManifiesto busqueda =
+            buscarManifiesto(fs::current_path().string());
+        if (!busqueda.ok) {
+            *error = formatearErrorManifiesto(busqueda.error);
+            return false;
+        }
+        *ruta = busqueda.ruta;
+        return true;
+    }
+
+    std::error_code errorFs;
+    const fs::path objetivo = fs::absolute(fs::path(pedido), errorFs);
+    if (errorFs) {
+        *error = "No se pudo resolver `" + pedido + "`: " + errorFs.message();
+        return false;
+    }
+
+    if (fs::is_directory(objetivo, errorFs)) {
+        const fs::path yaml = objetivo / "latino.yaml";
+        const fs::path yml = objetivo / "latino.yml";
+        const bool hayYaml = fs::is_regular_file(yaml, errorFs);
+        const bool hayYml = fs::is_regular_file(yml, errorFs);
+        if (hayYaml && hayYml) {
+            *error = "Hay `latino.yaml` y `latino.yml` en `" +
+                     objetivo.generic_string() + "`; deja solo uno.";
+            return false;
+        }
+        if (!hayYaml && !hayYml) {
+            *error = "No hay `latino.yaml` en `" + objetivo.generic_string() +
+                     "`.";
+            return false;
+        }
+        *ruta = hayYaml ? yaml : yml;
+        return true;
+    }
+
+    if (fs::is_regular_file(objetivo, errorFs)) {
+        *ruta = objetivo;
+        return true;
+    }
+
+    *error = "No existe el manifiesto `" + pedido + "`.";
+    return false;
+}
+
+}  // namespace
+
+int construirPaquete(const OpcionesConstruir& opciones,
+                     const DependenciasPaquete& dependencias) {
+    fs::path rutaManifiesto;
+    std::string error;
+    if (!descubrirManifiesto(opciones.manifiesto, &rutaManifiesto, &error)) {
+        std::cerr << error << "\n";
+        return 2;
+    }
+
+    const ResultadoManifiesto cargado = cargarManifiesto(rutaManifiesto.string());
+    if (!cargado.ok) {
+        std::cerr << formatearErrorManifiesto(cargado.error) << "\n";
+        return 2;
+    }
+    const Manifiesto& manifiesto = cargado.manifiesto;
+
+    const std::string backend =
+        opciones.backend.empty() ? backendPorDefecto() : opciones.backend;
+    if (backend != "c" && backend != "llvm") {
+        std::cerr << "Backend desconocido: " << backend
+                  << " (use 'c' o 'llvm')\n";
+        return 2;
+    }
+
+    const bool biblioteca = manifiesto.objetivo.biblioteca;
+    const fs::path directorio = fs::path(manifiesto.directorio);
+    const fs::path fuente = directorio / manifiesto.objetivo.entrada;
+
+    std::error_code errorFs;
+    if (!fs::is_regular_file(fuente, errorFs)) {
+        std::cerr << "No existe el archivo de entrada `"
+                  << manifiesto.objetivo.entrada << "` del objetivo "
+                  << (biblioteca ? "biblioteca" : "binario") << " en `"
+                  << directorio.generic_string() << "`.\n";
+        return 2;
+    }
+
+    const fs::path dirDestino =
+        directorio / "destino" / nombrePerfil(opciones.perfil);
+    fs::create_directories(dirDestino, errorFs);
+    if (errorFs) {
+        std::cerr << "No se pudo crear `" << dirDestino.generic_string()
+                  << "`: " << errorFs.message() << "\n";
+        return 1;
+    }
+
+    // Un binario se enlaza (`.exe` en Windows); una biblioteca solo produce el
+    // artefacto de verificación del pipeline: `.c` en el backend C y `.ll` en
+    // el backend LLVM (D7 del plan).
+    std::string extension;
+    if (biblioteca) {
+        extension = backend == "llvm" ? ".ll" : ".c";
+    } else {
+#ifdef _WIN32
+        extension = ".exe";
+#endif
+    }
+    const fs::path artefacto =
+        dirDestino / (manifiesto.objetivo.salida + extension);
+
+    // Perfil efectivo: los valores canónicos de `ajustesDePerfil` y, encima,
+    // lo que declare el manifiesto (optimización y símbolos). Los pases de IR
+    // siguen la tabla del plan: solo producción con optimización > 0.
+    AjustesPerfil ajustes = ajustesDePerfil(opciones.perfil);
+    const PerfilManifiesto& perfilManifiesto =
+        perfilDe(manifiesto, opciones.perfil);
+    ajustes.optimizacion = perfilManifiesto.optimizacion;
+    ajustes.simbolos = perfilManifiesto.simbolos;
+    ajustes.pasesIR =
+        opciones.perfil == Perfil::Produccion && ajustes.optimizacion > 0;
+    ajustes.aplicarPerfil = true;
+
+    OpcionesCompilacion compilacion;
+    compilacion.rutaFuente = fuente.string();
+    compilacion.salida = artefacto.string();
+    compilacion.runtimeDir = opciones.runtimeDir;
+    compilacion.backend = backend;
+    compilacion.perfil = ajustes;
+    compilacion.soloC = biblioteca && backend == "c";
+    compilacion.soloIr = biblioteca && backend == "llvm";
+
+    std::cerr << (biblioteca ? "Verificando biblioteca " : "Compilando ")
+              << manifiesto.paquete.nombre << " v" << manifiesto.paquete.version
+              << " (perfil " << nombrePerfil(opciones.perfil) << ", backend "
+              << backend << ")\n";
+
+    if (!dependencias.compilar) {
+        std::cerr << "Error interno: falta la dependencia de compilacion.\n";
+        return 1;
+    }
+
+    const int codigo = dependencias.compilar(compilacion);
+    if (codigo != 0) {
+        // Limpieza best-effort del artefacto parcial: un fallo no debe dejar
+        // un ejecutable o un `.c`/`.ll` a medias que parezca un build válido.
+        // El `.pdb` de MSVC (símbolos del perfil depuracion) se deriva del
+        // mismo nombre.
+        std::error_code limpieza;
+        fs::remove(artefacto, limpieza);
+        fs::path pdb = artefacto;
+        pdb.replace_extension(".pdb");
+        fs::remove(pdb, limpieza);
+        return codigo == 2 ? 2 : 1;
+    }
+
+    std::cerr << (biblioteca ? "Artefacto de verificacion: " : "Artefacto: ")
+              << rutaParaMensaje(artefacto) << "\n";
+    return 0;
+}
+
 void imprimirAyuda(std::ostream& salida) {
     salida <<
         "Uso: latino <archivo.lat> [opciones]\n"
         "     latino nuevo <nombre> [--bin|--lib]\n"
-        "     latino construir [--release] [--backend <c|llvm>] [--manifiesto <ruta>]\n"
-        "     latino ejecutar  [--release] [--backend <c|llvm>] [--manifiesto <ruta>] [-- <args>...]\n"
+        "     latino construir [--release | --perfil <depuracion|produccion>]\n"
+        "                      [--backend <c|llvm>] [--runtime <dir>] [--manifiesto <ruta>]\n"
+        "     latino ejecutar  [--release | --perfil <depuracion|produccion>]\n"
+        "                      [--backend <c|llvm>] [--runtime <dir>] [--manifiesto <ruta>] [-- <args>...]\n"
         "     latino ayuda\n"
         "\n"
         "Subcomandos del manejador de paquetes:\n"
         "  nuevo <nombre>     crea ./<nombre>/ con latino.yaml, fuente/ y .gitignore\n"
         "                     (--bin, predeterminado, o --lib para una biblioteca)\n"
         "  construir          compila el paquete del directorio actual o de sus padres\n"
-        "                     (--release usa el perfil produccion)\n"
+        "                     (--release usa el perfil produccion; --manifiesto apunta\n"
+        "                     a otro proyecto) y deja el artefacto en destino/<perfil>/\n"
         "  ejecutar           compila y ejecuta el paquete; los argumentos del programa\n"
         "                     van despues de --\n"
         "  ayuda              muestra esta ayuda\n"

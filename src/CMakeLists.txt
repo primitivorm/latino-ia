@@ -32,6 +32,7 @@ add_executable(latino
   yaml_latino.cpp
   manifiesto.cpp
   manejador_paquetes.cpp
+  manejador_paquetes_produccion.cpp
   banderas_compilacion.cpp
   interpreter.cpp
 )

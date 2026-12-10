@@ -835,6 +835,75 @@ rutas: entrecomillar correctamente o usar `CreateProcess` con una línea de
 comandos armada según las reglas de Windows. Se agrega el caso E2E
 `ejecutar_ruta_con_espacios` en P7.
 
+**Completada.** `include/manejador_paquetes.h` expone `OpcionesConstruir`,
+`DependenciasPaquete` (las funciones inyectables `compilar`/`ejecutar` del
+plan) y `construirPaquete(opciones, dependencias)`. La implementación vive en
+`src/manejador_paquetes.cpp`; `dependenciasReales()` (driver +
+`ejecutarPrograma`) se movió a `src/manejador_paquetes_produccion.cpp`, un
+archivo que solo compila el target `latino`: así
+`tests/test_manejador_paquetes.cpp` puede enlazar `manejador_paquetes.cpp` con
+dobles inyectados sin arrastrar el pipeline completo ni LLVM. `src/main.cpp`
+parsea `construir` y valida los flags antes de llamar al manejador.
+
+Resolución implementada:
+
+- Sin `--manifiesto`, `buscarManifiesto(cwd)` recorre el directorio actual y
+  sus padres (acepta `latino.yml`). Con `--manifiesto`, no hay búsqueda hacia
+  arriba: un archivo se usa tal cual; un directorio debe contener
+  `latino.yaml` (o `latino.yml`, nunca ambos). Cualquier fallo de
+  descubrimiento, lectura o esquema sale con `rc=2`.
+- `--release` y `--perfil produccion` son equivalentes; `--perfil
+  depuracion|produccion` es la forma explícita. Indicar perfiles
+  contradictorios, un perfil desconocido, un argumento posicional o un
+  `--backend` fuera de `c`/`llvm` es un error de uso (`rc=2`). `--runtime` se
+  reenvía al driver.
+- Perfil efectivo: `ajustesDePerfil(Perfil)` (depuracion `{0, simbolos}`,
+  produccion `{2, sin simbolos}`) con `optimizacion`/`simbolos` sobrescritos
+  por `perfiles.<perfil>` del manifiesto y `aplicarPerfil = true`. `pasesIR`
+  solo se activa en `produccion` con optimización > 0, según la tabla del
+  plan.
+- El artefacto se resuelve contra el **directorio del manifiesto**, no contra
+  el `cwd`: `destino/<perfil>/<objetivo.salida>` con `.exe` en Windows para
+  binarios, `.c` (backend C) o `.ll` (LLVM) para bibliotecas. Una biblioteca
+  usa `soloC`/`soloIr`, de modo que recorre parseo, módulos, macros, semántico
+  y codegen pero **no** se enlaza (D7). `destino/<perfil>/` se crea antes de
+  compilar.
+- Si el compilador devuelve un código distinto de cero, se eliminan de forma
+  best-effort el artefacto y su `.pdb` derivado (`<artefacto>.pdb`), y
+  `construirPaquete` propaga `2` para errores de uso/backend y `1` para
+  errores de compilación/E/S. Los mensajes (`Compilando`/`Verificando
+  biblioteca`, `Artefacto[: de verificacion]`) van a `stderr` y muestran la
+  ruta relativa al `cwd` cuando es posible.
+- `latino ayuda` documenta `--perfil`, `--runtime` y `--manifiesto`; la CLI
+  legada no cambia y `ejecutar` sigue respondiendo "todavía no implementado"
+  hasta P7.
+
+Verificación de la fase:
+
+- `test_manejador_paquetes` crece a 131 comprobaciones, 0 fallos, en ambos
+  builds. Con un `CompilacionFalsa` inyectado comprueba: perfil depuracion
+  (`destino/depuracion`, optimización 0, símbolos, sin pases IR), `--release`
+  (`destino/produccion`, O2, sin símbolos, con pases IR), perfiles
+  personalizados del manifiesto (`optimizacion`/`simbolos`/`salida`),
+  biblioteca C (`soloC`, `.c`) y LLVM (`soloIr`, `.ll`), descubrimiento desde
+  subdirectorios, `--manifiesto` como archivo/directorio/inexistente,
+  manifiesto inválido, entrada inexistente, backend desconocido y limpieza
+  del artefacto y su `.pdb` cuando la compilación falla.
+- `test_paquetes_e2e` agrega `construir_depuracion` (artefacto en
+  `destino/depuracion/`, mensajes en stderr, stdout vacío y ejecución real
+  con salida `Hola, mundo`), `construir_produccion` (`--release`, sin crear
+  `destino/depuracion/`), `construir_subdirectorio` (desde `fuente/`),
+  `construir_biblioteca` (`.c`/`.ll` no vacío y sin `.exe`),
+  `construir_sin_manifiesto` (`rc=2`) y `construir_manifiesto_invalido`
+  (`rc=2`, clave desconocida con archivo y línea, sin crear `destino/`).
+- Build C y build LLVM: `test_manejador_paquetes`, `test_paquetes_e2e` y
+  `test_paquetes_e2e_llvm` en verde; `e2e_hola` sigue verde como control de
+  la CLI legada.
+- Gate completo del build C en serie, sin `ctest -j`: 96/96 en verde
+  (2451.69 s), con la suite nueva incluida y sin regresiones de la CLI
+  legada. La corrida completa del build LLVM queda para el gate de P8; en P6
+  se ejecutaron las tres pruebas relevantes de ese build.
+
 ### P7 — `latino ejecutar`
 
 - Construir y luego ejecutar con `ejecutarPrograma`.
@@ -960,6 +1029,6 @@ Se registran dos variantes, `test_paquetes_e2e` (backend C) y
 - [x] P3 — Manifiesto y validación
 - [x] P4 — `latino nuevo`
 - [x] P5 — Perfiles y banderas
-- [ ] P6 — `latino construir`
+- [x] P6 — `latino construir`
 - [ ] P7 — `latino ejecutar`
 - [ ] P8 — Documentación y gate completo

@@ -2,9 +2,9 @@
 //
 // Desde la fase P1 de input/PLAN_MANEJADOR_PAQUETES.md todo el pipeline de
 // compilación vive en driver_compilacion.cpp. Desde P4, este archivo solo
-// despacha los subcomandos del manejador de paquetes (`nuevo` y `ayuda`;
-// `construir` y `ejecutar` llegan en P6/P7) y conserva el parseo de la CLI
-// legada (`latino archivo.lat`).
+// despacha los subcomandos del manejador de paquetes (`nuevo`, `construir` y
+// `ayuda`; `ejecutar` llega en P7) y conserva el parseo de la CLI legada
+// (`latino archivo.lat`).
 
 #include <iostream>
 #include <string>
@@ -12,6 +12,7 @@
 
 #include "driver_compilacion.h"
 #include "manejador_paquetes.h"
+#include "perfil.h"
 
 static void uso() {
     imprimirAyuda(std::cerr);
@@ -46,6 +47,97 @@ static int manejarNuevo(int argc, char** argv) {
     return crearPaqueteNuevo(opciones);
 }
 
+// `latino construir [--release | --perfil <depuracion|produccion>]
+//                  [--backend <c|llvm>] [--runtime <dir>] [--manifiesto <ruta>]`.
+// No acepta argumentos posicionales: para ejecutar el programa se usa
+// `latino ejecutar` (P7). La resolución del manifiesto y de los perfiles vive
+// en construirPaquete().
+static int manejarConstruir(int argc, char** argv) {
+    OpcionesConstruir opciones;
+    bool perfilFijado = false;
+
+    const auto fijarPerfil = [&](Perfil perfil, const char* opcion) -> bool {
+        if (perfilFijado && opciones.perfil != perfil) {
+            std::cerr << "Opciones incompatibles: " << opcion
+                      << " contradice el perfil ya indicado.\n";
+            return false;
+        }
+        opciones.perfil = perfil;
+        perfilFijado = true;
+        return true;
+    };
+
+    for (int i = 2; i < argc; i++) {
+        const std::string arg = argv[i];
+        if (arg == "--release" || arg == "--produccion") {
+            if (!fijarPerfil(Perfil::Produccion, arg.c_str())) {
+                uso();
+                return 2;
+            }
+        } else if (arg == "--perfil") {
+            if (i + 1 >= argc) {
+                std::cerr << "Falta el valor de --perfil "
+                             "(depuracion|produccion).\n";
+                uso();
+                return 2;
+            }
+            const std::string valor = argv[++i];
+            if (valor == "depuracion") {
+                if (!fijarPerfil(Perfil::Depuracion, "--perfil")) {
+                    uso();
+                    return 2;
+                }
+            } else if (valor == "produccion") {
+                if (!fijarPerfil(Perfil::Produccion, "--perfil")) {
+                    uso();
+                    return 2;
+                }
+            } else {
+                std::cerr << "Perfil desconocido: " << valor
+                          << " (use 'depuracion' o 'produccion')\n";
+                uso();
+                return 2;
+            }
+        } else if (arg == "--backend") {
+            if (i + 1 >= argc) {
+                uso();
+                return 2;
+            }
+            opciones.backend = argv[++i];
+            if (opciones.backend != "c" && opciones.backend != "llvm") {
+                std::cerr << "Backend desconocido: " << opciones.backend
+                          << " (use 'c' o 'llvm')\n";
+                return 2;
+            }
+        } else if (arg == "--runtime") {
+            if (i + 1 >= argc) {
+                uso();
+                return 2;
+            }
+            opciones.runtimeDir = argv[++i];
+        } else if (arg == "--manifiesto") {
+            if (i + 1 >= argc) {
+                uso();
+                return 2;
+            }
+            opciones.manifiesto = argv[++i];
+        } else if (!arg.empty() && arg[0] == '-') {
+            std::cerr << "Opción desconocida: " << arg << std::endl;
+            uso();
+            return 2;
+        } else {
+            std::cerr << "`latino construir` no acepta argumentos "
+                         "posicionales; sobra `"
+                      << arg << "`.\n"
+                      << "Para ejecutar el programa, usa `latino ejecutar`.\n";
+            uso();
+            return 2;
+        }
+    }
+
+    return construirPaquete(opciones);
+}
+
 int main(int argc, char** argv) {
     // D1: despacho determinista sobre argv[1]. Un archivo llamado
     // literalmente `nuevo`/`construir`/`ejecutar` se invoca como ./archivo
@@ -55,11 +147,14 @@ int main(int argc, char** argv) {
         if (comando == "nuevo") {
             return manejarNuevo(argc, argv);
         }
+        if (comando == "construir") {
+            return manejarConstruir(argc, argv);
+        }
         if (comando == "ayuda" || comando == "--ayuda" || comando == "-h") {
             imprimirAyuda(std::cout);
             return 0;
         }
-        if (comando == "construir" || comando == "ejecutar") {
+        if (comando == "ejecutar") {
             std::cerr << "El subcomando `" << comando
                       << "` todavía no está implementado." << std::endl;
             return 2;
