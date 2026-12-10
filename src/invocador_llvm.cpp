@@ -19,13 +19,17 @@
 #include <system_error>
 
 #include <llvm/ADT/SmallString.h>
+#include <llvm/Analysis/CGSCCPassManager.h>
+#include <llvm/Analysis/LoopAnalysisManager.h>
 #include <llvm/ExecutionEngine/Orc/ExecutionUtils.h>
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
 #include <llvm/ExecutionEngine/Orc/ThreadSafeModule.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/Module.h>
+#include <llvm/IR/PassManager.h>
 #include <llvm/MC/TargetRegistry.h>
+#include <llvm/Passes/PassBuilder.h>
 #include <llvm/Support/Error.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/Path.h>
@@ -35,6 +39,7 @@
 #include <llvm/Target/TargetOptions.h>
 #include <llvm/TargetParser/Host.h>
 
+#include "banderas_compilacion.h"
 #include "invocador_c.h"
 
 namespace fs = std::filesystem;
@@ -50,6 +55,46 @@ void inicializarTargetNativoUnaVez() {
     llvm::InitializeNativeTarget();
     llvm::InitializeNativeTargetAsmPrinter();
     inicializado = true;
+}
+
+// Fase P5: nivel 0..3 del perfil -> CodeGenOptLevel. La CLI legada aporta el
+// nivel 2 (Default), exactamente el comportamiento previo a los perfiles.
+llvm::CodeGenOptLevel aNivelCodeGen(int nivel) {
+    switch (nivel) {
+        case 0: return llvm::CodeGenOptLevel::None;
+        case 1: return llvm::CodeGenOptLevel::Less;
+        case 3: return llvm::CodeGenOptLevel::Aggressive;
+        default: return llvm::CodeGenOptLevel::Default;
+    }
+}
+
+llvm::OptimizationLevel aNivelPasesIR(int nivel) {
+    switch (nivel) {
+        case 1: return llvm::OptimizationLevel::O1;
+        case 3: return llvm::OptimizationLevel::O3;
+        default: return llvm::OptimizationLevel::O2;
+    }
+}
+
+// Pipeline de optimización de IR (nuevo PassManager de LLVM). Solo se ejecuta
+// en el camino del manejador de paquetes (ver usarPasesIRLLVM): la CLI legada
+// conserva el módulo sin pases para no alterar la paridad de la Fase L12.
+void aplicarPasesIR(llvm::Module& modulo, llvm::TargetMachine& maquina, int nivel) {
+    llvm::PassBuilder constructor(&maquina);
+    llvm::LoopAnalysisManager analisisBucles;
+    llvm::FunctionAnalysisManager analisisFunciones;
+    llvm::CGSCCAnalysisManager analisisCgscc;
+    llvm::ModuleAnalysisManager analisisModulo;
+    constructor.registerModuleAnalyses(analisisModulo);
+    constructor.registerCGSCCAnalyses(analisisCgscc);
+    constructor.registerFunctionAnalyses(analisisFunciones);
+    constructor.registerLoopAnalyses(analisisBucles);
+    constructor.crossRegisterProxies(analisisBucles, analisisFunciones,
+                                     analisisCgscc, analisisModulo);
+
+    llvm::ModulePassManager pases =
+        constructor.buildPerModuleDefaultPipeline(aNivelPasesIR(nivel));
+    pases.run(modulo, analisisModulo);
 }
 
 }  // namespace
@@ -70,14 +115,23 @@ int compilarLLVMAEjecutable(llvm::Module& modulo, const std::string& salidaExe,
     }
 
     llvm::TargetOptions opcionesTarget;
+    // Fase P5: el nivel de optimización del perfil llega al CodeGen del
+    // TargetMachine (None/Less/Default/Aggressive).
     std::unique_ptr<llvm::TargetMachine> maquina(target->createTargetMachine(
-        triple, "generic", "", opcionesTarget, llvm::Reloc::PIC_));
+        triple, "generic", "", opcionesTarget, llvm::Reloc::PIC_, std::nullopt,
+        aNivelCodeGen(nivelCodeGenLLVM(opciones.perfil))));
     if (!maquina) {
         std::cerr << "Error: no se pudo crear el TargetMachine de LLVM para '"
                   << triple << "'." << std::endl;
         return 1;
     }
     modulo.setDataLayout(maquina->createDataLayout());
+
+    // Fase P5: pases de IR opcionales (perfil produccion del manejador). Se
+    // aplican antes de emitir el objeto, con el TargetMachine ya configurado
+    // para que los análisis dependientes del target sean correctos.
+    if (usarPasesIRLLVM(opciones.perfil))
+        aplicarPasesIR(modulo, *maquina, nivelPasesIRLLVM(opciones.perfil));
 
     // ".obj" (no ".o") para que cl.exe la reconozca sin advertencia; gcc/
     // clang no distinguen por extensión al enlazar un objeto ya compilado.
@@ -111,11 +165,13 @@ int compilarLLVMAEjecutable(llvm::Module& modulo, const std::string& salidaExe,
     // LLVM en vez de GeneradorC.
     OpcionesC opcionesC;
     opcionesC.runtimeDir = opciones.runtimeDir;
+    opcionesC.perfil = opciones.perfil;
     opcionesC.bibliotecasEnlazar = opciones.bibliotecasEnlazar;  // PLAN_FFI.md (F6)
     return compilarAEjecutable(rutaObj.string(), salidaExe, opcionesC);
 }
 
-int ejecutarJit(std::unique_ptr<llvm::Module> modulo, std::unique_ptr<llvm::LLVMContext> contexto) {
+int ejecutarJit(std::unique_ptr<llvm::Module> modulo, std::unique_ptr<llvm::LLVMContext> contexto,
+                const std::vector<std::string>& argumentos) {
     inicializarTargetNativoUnaVez();
 
     auto jit = llvm::orc::LLJITBuilder().create();
@@ -126,9 +182,7 @@ int ejecutarJit(std::unique_ptr<llvm::Module> modulo, std::unique_ptr<llvm::LLVM
     }
 
     // Resuelve lat_set_args/lat_abi_verificar/lat_escribir/... contra
-    // latino_runtime_estatico (Decisión 4 del plan), cargada explícitamente
-    // por ruta desde junto al propio ejecutable (ver el `add_custom_command`
-    // en src/CMakeLists.txt que la copia ahí en cada build).
+    // latino_runtime_estatico (Decisión 4 del plan).
     //
     // Hallazgo real (ver el comentario extenso junto al target
     // latino_runtime_estatico en el CMakeLists.txt raíz): en Windows,
@@ -136,18 +190,24 @@ int ejecutarJit(std::unique_ptr<llvm::Module> modulo, std::unique_ptr<llvm::LLVM
     // GetProcAddress() sobre el propio latino.exe, que nunca exporta nada
     // (MSVC no exporta símbolos de un .exe sin un .def/dllexport
     // explícitos) -- por eso no basta enlazar el runtime dentro de
-    // latino.exe (STATIC): hay que cargarlo como biblioteca DINÁMICA y
-    // apuntar el generador directamente a su ruta con Load(), no a "el
-    // proceso actual".
+    // latino.exe (STATIC): en Windows hay que cargarlo como biblioteca
+    // DINÁMICA desde junto al ejecutable, no desde "el proceso actual".
+#ifdef _WIN32
     llvm::SmallString<260> rutaRuntimeDll(
         llvm::sys::path::parent_path(llvm::sys::fs::getMainExecutable(
             nullptr, reinterpret_cast<void*>(&ejecutarJit))));
     llvm::sys::path::append(rutaRuntimeDll, LATINO_RUNTIME_ESTATICO_NOMBRE);
-
     auto generadorSimbolos = llvm::orc::DynamicLibrarySearchGenerator::Load(
         rutaRuntimeDll.c_str(), (*jit)->getDataLayout().getGlobalPrefix());
+#else
+    // En ELF/Mach-O el runtime ya está cargado como dependencia del driver.
+    // Cargar la copia junto al ejecutable crearía una segunda instancia con
+    // globales distintos (p.ej. g_excepcion_buf) de los usados por lat_lanzar.
+    auto generadorSimbolos = llvm::orc::DynamicLibrarySearchGenerator::GetForCurrentProcess(
+        (*jit)->getDataLayout().getGlobalPrefix());
+#endif
     if (!generadorSimbolos) {
-        std::cerr << "Error: no se pudo cargar " << rutaRuntimeDll.c_str() << ": "
+        std::cerr << "Error: no se pudo resolver el runtime para el JIT: "
                   << llvm::toString(generadorSimbolos.takeError()) << std::endl;
         return 1;
     }
@@ -170,17 +230,21 @@ int ejecutarJit(std::unique_ptr<llvm::Module> modulo, std::unique_ptr<llvm::LLVM
         return 1;
     }
 
-    // El main generado tiene la firma int main(int argc, char** argv) --
-    // paridad con GeneradorLLVM::generar() (Fase L9). En este modo no hay
-    // argumentos de línea de comandos adicionales que reenviar: latino
-    // --jit archivo.lat no toma más argumentos que el propio archivo.
-    // Almacenamiento estático (no de pila): lat_set_args (llamado dentro de
-    // este main JIT-eado) guarda 'argv' tal cual en la variable global
-    // lat_argv del runtime -- si fuera un arreglo de pila de esta función,
-    // quedaría colgante en cuanto ejecutarJit retornara.
+    // El main generado recibe los argumentos de ejecución igual que el
+    // ejecutable AOT. El almacenamiento estático mantiene vivo argv mientras
+    // lat_set_args conserva su dirección en una global del runtime.
     using FnMain = int (*)(int, char**);
     FnMain fnMain = simboloMain->toPtr<FnMain>();
-    static char nombrePrograma[] = "latino_jit";
-    static char* argvJit[] = {nombrePrograma, nullptr};
-    return fnMain(1, argvJit);
+    static std::vector<std::string> valoresJit;
+    static std::vector<char*> argvJit;
+    valoresJit.clear();
+    valoresJit.reserve(argumentos.size() + 1);
+    valoresJit.emplace_back("latino_jit");
+    valoresJit.insert(valoresJit.end(), argumentos.begin(), argumentos.end());
+    argvJit.clear();
+    argvJit.reserve(valoresJit.size() + 1);
+    for (std::string& valor : valoresJit)
+        argvJit.push_back(valor.data());
+    argvJit.push_back(nullptr);
+    return fnMain(static_cast<int>(valoresJit.size()), argvJit.data());
 }

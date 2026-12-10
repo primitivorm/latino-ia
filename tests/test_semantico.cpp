@@ -98,6 +98,16 @@ static void prueba_romper_dentro_de_bucle_ok() {
                          "fin\n");
 }
 
+static void prueba_para_rango_y_romper_ok() {
+  esperarOK("para_rango",
+            "para i en rango(5)\n"
+            "  si i == 2\n"
+            "    romper\n"
+            "  fin\n"
+            "fin\n"
+            "escribir(i)\n");
+}
+
 static void prueba_retornar_fuera_de_funcion() {
   esperarError("retornar", "retornar 1\n", "'retornar' fuera de una función");
 }
@@ -188,6 +198,46 @@ static void prueba_semantico_var_y_const() {
                "const PI = 3.14\n"
                "PI = 3\n",
                "no se puede reasignar la constante 'PI'");
+}
+
+static void prueba_semantico_global() {
+  esperarOK("global_nivel_superior_ok", "global contador = 0\n"
+                                        "escribir(contador)\n");
+
+  esperarOK("global_funcion_nivel_superior_ok",
+            "global fun cuadrado(x)\n"
+            "  ret x * x\n"
+            "fin\n"
+            "escribir(cuadrado(3))\n");
+
+  esperarOK("global_leida_y_escrita_dentro_de_funcion_ok",
+            "global contador = 0\n"
+            "funcion incrementar()\n"
+            "    contador = contador + 1\n"
+            "fin\n"
+            "incrementar()\n");
+
+  esperarError("global_dentro_de_funcion_error",
+               "funcion mal()\n"
+               "    global x = 1\n"
+               "fin\n",
+               "'global' solo puede usarse a nivel superior del módulo");
+
+  esperarError("global_funcion_dentro_de_funcion_error",
+               "funcion mal()\n"
+               "    global fun x()\n"
+               "      ret 1\n"
+               "    fin\n"
+               "fin\n",
+               "'global' solo puede usarse a nivel superior del módulo");
+
+  esperarError("global_dentro_de_metodo_error",
+               "clase Contador\n"
+               "    funcion metodo()\n"
+               "        global x = 1\n"
+               "    fin\n"
+               "fin\n",
+               "'global' solo puede usarse a nivel superior del módulo");
 }
 
 static void prueba_poo_nuevo_clase_ok() {
@@ -514,6 +564,7 @@ int main() {
   prueba_constante_reasignada();
   prueba_romper_fuera_de_bucle();
   prueba_romper_dentro_de_bucle_ok();
+  prueba_para_rango_y_romper_ok();
   prueba_retornar_fuera_de_funcion();
   prueba_funcion_no_definida();
   prueba_aridad_incorrecta();
@@ -526,6 +577,7 @@ int main() {
   prueba_acceso_indice_variable_declarada();
   prueba_acceso_indice_no_declarada();
   prueba_semantico_var_y_const();
+  prueba_semantico_global();
   prueba_poo_nuevo_clase_ok();
   prueba_poo_este_fuera_de_metodo();
   prueba_poo_nuevo_interfaz_error();

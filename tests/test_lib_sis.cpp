@@ -13,6 +13,11 @@ static const harness::CasoTest CASOS[] = {
       INC "escribir(sis.dormir(1))",
       "nulo" },
 
+    // sis.dormir_seg: acepta segundos decimales, devuelve nulo
+    { "sis_dormir_seg_retorna_nulo",
+      INC "escribir(sis.dormir_seg(0.001))",
+      "nulo" },
+
     // sis.operativo: debe ser "windows", "linux" o "macos"
     { "sis_operativo_valido",
       INC "incluir \"cadena\"\n"
@@ -60,6 +65,19 @@ static const harness::CasoTest CASOS[] = {
 #endif
           "escribir(cadena.longitud(salida) > 0)",
       "cierto" },
+
+    // sis.pipe: cadena con pipeline y lista de comandos encadenados
+    { "sis_pipe_cadena",
+      INC "escribir(sis.pipe(\"echo hola mundo\"))",
+      "hola mundo" },
+
+    { "sis_pipe_lista",
+#ifdef _WIN32
+      INC "escribir(sis.pipe([\"echo hola\", \"findstr hola\"]))",
+#else
+      INC "escribir(sis.pipe([\"echo hola\", \"grep hola\"]))",
+#endif
+      "hola" },
 
     // sis.iraxy: solo verificar que no falla (retorna nulo)
     { "sis_iraxy_retorna_nulo",

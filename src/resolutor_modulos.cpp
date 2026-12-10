@@ -25,7 +25,7 @@ namespace {
 //
 // Latino no tiene ámbito de bloque (ver AnalizadorSemantico::analizarBloque):
 // toda asignación dentro de una función, sin importar cuán anidada esté en
-// si/desde/mientras/repetir/elegir, declara una variable local a la función
+// si/desde/para/mientras/repetir/elegir, declara una variable local a la función
 // completa (no hay 'global' implementado, ver PLAN_MODULOS.md). Por eso esta
 // recolección "levanta" (hoisting) todos los destinos de asignación del
 // cuerpo entero antes de decidir qué identificadores están sombreados,
@@ -52,6 +52,9 @@ void recolectarLocalesDeSentencia(const Sentencia* s, std::unordered_set<std::st
     } else if (auto* d = dynamic_cast<const Desde*>(s)) {
         recolectarLocalesDeSentencia(d->inicio.get(), out);
         recolectarLocales(d->cuerpo, out);
+    } else if (auto* p = dynamic_cast<const Para*>(s)) {
+        out.insert(p->variable);
+        recolectarLocales(p->cuerpo, out);
     } else if (auto* m = dynamic_cast<const Mientras*>(s)) {
         recolectarLocales(m->cuerpo, out);
     } else if (auto* r = dynamic_cast<const Repetir*>(s)) {
@@ -189,7 +192,8 @@ public:
     void visitar(Elegir& n) override {
         visitarExpr(n.opcion);
         for (auto& c : n.casos) {
-            visitarExpr(c.valor);
+            for (auto& v : c.valores)
+                visitarExpr(v);
             visitarBloque(c.cuerpo);
         }
         visitarBloque(n.defecto);
@@ -198,6 +202,11 @@ public:
         if (n.inicio) n.inicio->aceptar(*this);
         visitarExpr(n.condicion);
         if (n.incremento) n.incremento->aceptar(*this);
+        visitarBloque(n.cuerpo);
+    }
+    void visitar(Para& n) override {
+        visitarExpr(n.iterable);
+        renombrarUso(n.variable);
         visitarBloque(n.cuerpo);
     }
     void visitar(Mientras& n) override {
@@ -209,7 +218,10 @@ public:
         visitarExpr(n.condicionHasta);
     }
     void visitar(Romper&) override {}
-    void visitar(Retornar& n) override { visitarExpr(n.valor); }
+    void visitar(Retornar& n) override {
+        for (auto& v : n.valores)
+            visitarExpr(v);
+    }
     void visitar(LlamadaBase& n) override {
         for (auto& a : n.argumentos)
             visitarExpr(a);
@@ -219,6 +231,29 @@ public:
         renombrarBounds(n.genericos);
         renombrarListaTipos(n.tipoRetornoArgs);
         visitarCuerpoFuncion(n.parametros, n.tipoRetorno, n.tipoRetornoClase, n.cuerpo);
+    }
+
+    void visitar(FuncionAnonima& n) override {
+        std::string tipoRetornoClase;  // las anónimas no declaran tipo de retorno
+        visitarCuerpoFuncion(n.parametros, TipoAnotado::Ninguno, tipoRetornoClase, n.cuerpo);
+    }
+
+    void visitar(HiloDef& n) override {
+        // El manejar es una variable local del ámbito que crea el hilo; el
+        // cuerpo se visita como una anónima (sus parámetros sombrean nombres
+        // de nivel superior, igual que en cualquier función). Las capturas
+        // se evalúan en el ámbito CREador, antes de entrar al cuerpo.
+        if (n.cuerpo) {
+            for (auto& p : n.cuerpo->parametros) visitarExpr(p.valorInicial);
+            std::string tipoRetornoClase;
+            visitarCuerpoFuncion(n.cuerpo->parametros, TipoAnotado::Ninguno,
+                                 tipoRetornoClase, n.cuerpo->cuerpo);
+        }
+    }
+    void visitar(Esperar& n) override { visitarExpr(n.hilo); }
+    void visitar(Bloquear& n) override {
+        visitarExpr(n.cerrojo);
+        visitarBloque(n.cuerpo);
     }
 
     void visitar(ClaseDef& n) override {
@@ -348,6 +383,35 @@ private:
                             return;
                         }
                         auto nuevo = std::make_unique<Identificador>();
+                        nuevo->nombre = itMiembro->second;
+                        nuevo->linea = e->linea;
+                        e = std::move(nuevo);
+                        return;
+                    }
+                }
+            }
+        }
+        e->aceptar(*this);
+    }
+
+    // PLAN_HILOS: las capturas de un `hilo` se guardan en un shared_ptr para
+    // que ParamFuncion siga siendo copiable. Reescribe ns.X exactamente igual
+    // que visitarExpr(ExprPtr&), pero sin transferir propiedad del nodo.
+    void visitarExpr(std::shared_ptr<Expresion>& e) {
+        if (!e) return;
+        if (auto* am = dynamic_cast<AccesoMiembro*>(e.get())) {
+            if (auto* id = dynamic_cast<Identificador*>(am->objeto.get())) {
+                if (!estaSombreado(id->nombre)) {
+                    auto itNs = namespaces_.find(id->nombre);
+                    if (itNs != namespaces_.end()) {
+                        auto itMiembro = itNs->second.tabla->find(am->miembro);
+                        if (itMiembro == itNs->second.tabla->end()) {
+                            reportarError("'" + id->nombre + "." + am->miembro +
+                                          "' no esta exportado por '" +
+                                          itNs->second.rutaMostrada + "'");
+                            return;
+                        }
+                        auto nuevo = std::make_shared<Identificador>();
                         nuevo->nombre = itMiembro->second;
                         nuevo->linea = e->linea;
                         e = std::move(nuevo);
@@ -643,6 +707,9 @@ private:
             std::cerr << "Error de sintaxis en el modulo importado: '" << rutaImport << "'\n";
             return nullptr;
         }
+        ResolutorModulos::elevarFuncionesAnidadas(*programa);
+        if (!ResolutorModulos::adaptarIncluirComoModulo(*programa))
+            return nullptr;
 
         if (!ResolutorModulos::participaDeModulos(*programa)) {
             std::cerr << "Error: '" << rutaImport << "' no usa 'exportar' -- "
@@ -670,7 +737,133 @@ private:
     }
 };
 
+// --- Funciones anidadas -----------------------------------------------------
+//
+// Saca de `f.cuerpo` las FuncionDef declaradas directamente en él, las
+// renombra a "__anid_<f>__<nombre>" (así dos funciones distintas pueden tener
+// una interna con el mismo nombre) y reescribe, con el mismo
+// ReescritorReferencias de los módulos (respeta el sombreado por parámetros/
+// locales), cada llamada a ellas dentro de `f` y de sus hermanas. Las anidadas
+// de segundo nivel se elevan recursivamente. No hay captura de variables
+// (cierres): una función interna solo ve sus parámetros y sus propios locales.
+void elevarDeFuncion(FuncionDef& f, std::vector<SentPtr>& destino) {
+    // Retorno implícito: si la última sentencia es una expresión, su valor es
+    // el de la función (como si llevara "retornar").
+    if (!f.cuerpo.empty()) {
+        if (auto* es = dynamic_cast<ExprSentencia*>(f.cuerpo.back().get())) {
+            auto ret = std::make_unique<Retornar>();
+            ret->linea = es->linea;
+            ret->valores.push_back(std::move(es->expr));
+            f.cuerpo.back() = std::move(ret);
+        }
+    }
+    std::vector<std::unique_ptr<FuncionDef>> anidadas;
+    ListaSent resto;
+    for (auto& s : f.cuerpo) {
+        if (dynamic_cast<FuncionDef*>(s.get()))
+            anidadas.emplace_back(static_cast<FuncionDef*>(s.release()));
+        else
+            resto.push_back(std::move(s));
+    }
+    f.cuerpo = std::move(resto);
+    if (anidadas.empty()) return;
+
+    std::unordered_map<std::string, std::string> renombres;
+    for (auto& a : anidadas)
+        renombres[a->nombre] = "__anid_" + f.nombre + "__" + a->nombre;
+
+    ReescritorReferencias reescritor(renombres);
+    reescritor.visitar(f);
+    for (auto& a : anidadas) reescritor.visitar(*a);
+
+    for (auto& a : anidadas) {
+        a->nombre = renombres[a->nombre];
+        elevarDeFuncion(*a, destino);
+        destino.push_back(std::move(a));
+    }
+}
+
 }  // namespace
+
+void ResolutorModulos::elevarFuncionesAnidadas(Programa& programa) {
+    std::vector<SentPtr> elevadas;
+    for (auto& s : programa.sentencias)
+        if (auto* f = dynamic_cast<FuncionDef*>(s.get()))
+            elevarDeFuncion(*f, elevadas);
+    for (auto& e : elevadas) programa.sentencias.push_back(std::move(e));
+}
+
+bool ResolutorModulos::adaptarIncluirComoModulo(Programa& programa) {
+    bool ok = true;
+
+    // Lado llamador: `mod = incluir("ruta")` -> importar * como mod desde "ruta.lat".
+    for (auto& s : programa.sentencias) {
+        auto* a = dynamic_cast<Asignacion*>(s.get());
+        if (!a || a->destinos.size() != 1 || a->valores.size() != 1) continue;
+        auto* id = dynamic_cast<Identificador*>(a->destinos[0].get());
+        auto* ll = dynamic_cast<Llamada*>(a->valores[0].get());
+        if (!id || !ll) continue;
+        auto* fn = dynamic_cast<Identificador*>(ll->destino.get());
+        if (!fn || fn->nombre != "incluir" || ll->argumentos.size() != 1) continue;
+        auto* lit = dynamic_cast<LitCadena*>(ll->argumentos[0].get());
+        if (!lit) continue;
+
+        auto imp = std::make_unique<ImportarDecl>();
+        imp->linea = a->linea;
+        imp->tipo = TipoImportar::Espacio;
+        imp->aliasEspacio = id->nombre;
+        imp->ruta = lit->valor;
+        if (imp->ruta.size() < 4 || imp->ruta.substr(imp->ruta.size() - 4) != ".lat")
+            imp->ruta += ".lat";
+        s = std::move(imp);
+    }
+
+    // Lado módulo: `retornar { "nombre": nombre, ... }` como última sentencia.
+    auto& sents = programa.sentencias;
+    if (sents.empty()) return ok;
+    auto* ret = dynamic_cast<Retornar*>(sents.back().get());
+    if (!ret) return ok;
+    if (ret->valores.size() != 1) return ok;
+    auto* dic = dynamic_cast<DiccionarioLiteral*>(ret->valores[0].get());
+    if (!dic) return ok;  // 'retornar' de otro tipo: no es el estilo módulo, se deja intacto
+
+    for (auto& par : dic->pares) {
+        auto* clave = dynamic_cast<LitCadena*>(par.clave.get());
+        auto* valor = dynamic_cast<Identificador*>(par.valor.get());
+        if (!clave || !valor || clave->valor != valor->nombre) {
+            std::cerr << "Error (linea " << ret->linea << "): cada entrada del 'retornar' de un "
+                         "modulo debe ser \"nombre\": nombre (misma clave que el identificador)\n";
+            ok = false;
+            continue;
+        }
+        bool encontrado = false;
+        for (auto& s : sents) {
+            Sentencia* sp = s.get();
+            if (auto* f = dynamic_cast<FuncionDef*>(sp)) {
+                if (f->nombre == valor->nombre) { f->exportado = encontrado = true; }
+            } else if (auto* c = dynamic_cast<ClaseDef*>(sp)) {
+                if (c->nombre == valor->nombre) { c->exportado = encontrado = true; }
+            } else if (auto* e = dynamic_cast<EstructuraDef*>(sp)) {
+                if (e->nombre == valor->nombre) { e->exportado = encontrado = true; }
+            } else if (auto* i = dynamic_cast<InterfazDef*>(sp)) {
+                if (i->nombre == valor->nombre) { i->exportado = encontrado = true; }
+            } else if (auto* a = dynamic_cast<Asignacion*>(sp)) {
+                for (auto& d : a->destinos) {
+                    auto* did = dynamic_cast<Identificador*>(d.get());
+                    if (did && did->nombre == valor->nombre) { a->exportado = encontrado = true; }
+                }
+            }
+        }
+        if (!encontrado) {
+            std::cerr << "Error (linea " << ret->linea << "): '" << valor->nombre
+                      << "' no es una declaracion de nivel superior del modulo\n";
+            ok = false;
+        }
+    }
+
+    sents.pop_back();
+    return ok;
+}
 
 std::string ResolutorModulos::slugDesdeRuta(const std::string& ruta) {
     std::string slug;

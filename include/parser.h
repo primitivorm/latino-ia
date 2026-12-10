@@ -30,6 +30,7 @@ private:
     // seguido de un tipo válido se devuelve al flujo).
     bool  tieneTokenDevuelto_ = false;
     Token tokenDevuelto_;
+    bool globalPendiente_ = false;
 
     // --- Manejo del flujo de tokens ---
     void avanzar();
@@ -53,6 +54,17 @@ private:
     // Convierte un nombre de tipo Latino ("numero", "cadena", etc.) al enum
     // TipoAnotado. Devuelve TipoAnotado::Ninguno si no es un tipo reconocido.
     static TipoAnotado mapearNombreTipo(const std::string& nombre);
+
+    // Parsea una anotación de tipo: "numero", "MiClase", "numero[]", "MiClase[]".
+    // Asume que actual es el identificador del tipo. Rellena tipo/tipoClase/tipoArgs
+    // y, si es arreglo, tipoElemento/tipoElementoClase. Consume los tokens del tipo.
+    void parseTipoAnotado(TipoAnotado& tipo, std::string& tipoClase,
+                          std::vector<std::string>& tipoArgs,
+                          TipoAnotado& tipoElemento, std::string& tipoElementoClase);
+    void parseTipoAnotado(TipoAnotado& tipo, std::string& tipoClase,
+                          std::vector<std::string>& tipoArgs,
+                          TipoAnotado& tipoElemento, std::string& tipoElementoClase,
+                          std::vector<long long>& tamanosArreglo);
 
     // Nombre de tipo/clase posiblemente calificado por namespace de módulo
     // (PLAN_MODULOS.md M6: "ns.Clase", ver "importar * como ns"). Asume que
@@ -98,6 +110,7 @@ private:
     SentPtr parseSi();
     SentPtr parseElegir();
     SentPtr parseDesde();
+    SentPtr parsePara();
     SentPtr parseMientras();
     SentPtr parseRepetir();
     SentPtr parseFuncion();
@@ -105,6 +118,7 @@ private:
     SentPtr parseIncluir();
     SentPtr parseVar();
     SentPtr parseConst();
+    SentPtr parseGlobal();
 
     // Módulos (PLAN_MODULOS.md): exportar / importar
     SentPtr parseExportar();
@@ -116,6 +130,9 @@ private:
     SentPtr parseInterfaz();
     SentPtr parseLlamadaBase();
 
+    // Enumeradores (enum Nombre: ... fin)
+    SentPtr parseEnum();
+
     // Auxiliares para parseo dentro de clases
     ModificadorAcceso parseModificadorAcceso();
     MetodoDef parseMetodoDef(const std::string& nombreClase, bool fuerzaAbstracto = false);
@@ -124,6 +141,19 @@ private:
     // FFI con C (PLAN_FFI.md): externo / enlazar / inseguro
     SentPtr parseExterno();
     SentPtr parseInseguro();
+
+    // Hilos al estilo de C# (PLAN_HILOS.md): hilo / esperar / bloquear
+    SentPtr parseHilo();
+    SentPtr parseEsperar();
+    SentPtr parseBloquear();
+
+    // Excepciones (input/PLAN_EXCEPCIONES.md): lanzar / intentar / atrapar / finalmente
+    SentPtr parseLanzar();
+    SentPtr parseIntentarAtrapar();
+
+    // Macros estilo Julia (PLAN_MACROS.md): macro / @ / quote / $ / :simbolo
+    SentPtr parseMacro();
+    ExprPtr parseQuote();
     FuncionExterna parseFuncionExterna();
     // Convierte un nombre de tipo FFI ("numero", "entero32", "puntero", ...)
     // al enum TipoFFI. Devuelve false (sin tocar `out`) si no es un tipo FFI
@@ -139,7 +169,6 @@ private:
     ExprPtr parseTernario();
     ExprPtr parseO();
     ExprPtr parseY();
-    ExprPtr parseIgualdad();
     ExprPtr parseRelacional();
     ExprPtr parseConcatenacion();
     ExprPtr parseAditivo();
@@ -149,6 +178,8 @@ private:
     ExprPtr parsePostfijo();
     ExprPtr parsePrimario();
     ExprPtr parseNuevo();
+    // Función anónima como expresión:  fun (p0, p1, ...) ... fin
+    ExprPtr parseFuncionAnonima();
 
     ExprPtr parseLlamada(ExprPtr destino, std::vector<std::string> tipoArgsExplicitos = {});
     ExprPtr parseLista();

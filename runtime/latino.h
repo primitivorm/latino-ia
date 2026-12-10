@@ -4,14 +4,18 @@
  * Define el tipo dinámico LatValor y las operaciones que el código generado por
  * el compilador (Fase 5) utiliza.
  *
- * Fase 19: El runtime usa conteo de referencias para cadenas, listas y
- * diccionarios.  Llama a lat_valor_retener/lat_valor_liberar al asignar o
- * descartar valores de heap para controlar el ciclo de vida de la memoria.
+ * Fase 19: El runtime incorporó conteo de referencias para cadenas, listas y
+ * diccionarios; PLAN_PERF conserva esas APIs para las bajas internas y las
+ * pruebas, pero el ciclo de vida del código generado se gestiona con el
+ * registro global de bloques y el barrido desde raíces descrito más abajo.
+ * lat_valor_retener no se usa en el código generado: no mezclar su propiedad
+ * con el barrido (este último ignora refs).
  */
 
 #ifndef LATINO_H
 #define LATINO_H
 
+#include <setjmp.h>
 #include <stddef.h>
 
 typedef enum {
@@ -24,7 +28,10 @@ typedef enum {
     LAT_OBJETO,
     LAT_FUNCION,
     LAT_MODULO,
-    LAT_PUNTERO  /* PLAN_FFI.md (F3): puntero nativo opaco (void*) */
+    LAT_PUNTERO, /* PLAN_FFI.md (F3): puntero nativo opaco (void*) */
+    LAT_ENUM,    /* Enumerador: valor entero con nombre */
+    LAT_RANGO,   /* Rango entero lazy (no materializa sus elementos). */
+    LAT_ARREGLO  /* Arreglo de tamaño fijo tipado (estilo C#). */
 } LatTipo;
 
 typedef struct LatValor LatValor;
@@ -32,8 +39,24 @@ typedef struct LatLista LatLista;
 typedef struct LatDic LatDic;
 typedef struct LatObjeto LatObjeto;
 typedef struct LatModulo LatModulo;
+typedef struct LatArreglo LatArreglo;
+typedef struct {
+    double inicio;
+    double fin;
+    double paso;
+} LatRango;
+
+/* Enumerador: tipo + miembro + valor. Se declara completo antes de LatValor
+ * porque el struct LatValor contiene un puntero a LatEnum y el runtime
+ * accede a sus campos (tipo, miembro, valor). */
+typedef struct LatEnum {
+    const char* tipo;    /* nombre del enumerador, p.ej. "DiasDeLaSemana" */
+    const char* miembro; /* nombre del miembro, p.ej. "Lunes" */
+    double valor;        /* valor entero */
+} LatEnum;
 
 typedef LatValor (*LatFnModulo)(int nargs, LatValor* args);
+typedef void (*LatFnLLVM)(LatValor* resultado, int nargs, LatValor* args);
 
 struct LatValor {
     LatTipo tipo;
@@ -47,6 +70,9 @@ struct LatValor {
         LatFnModulo funcion;
         LatModulo* modulo;
         void* puntero;  /* PLAN_FFI.md (F3): opaco, sin ref-conteo */
+        LatRango rango;
+        LatArreglo* arreglo;
+        LatEnum* enu;   /* Enumerador: tipo + miembro + valor (cadenas estaticas) */
     } como;
 };
 
@@ -65,6 +91,17 @@ struct LatLista {
     size_t capacidad;
 };
 
+/* Arreglo de tamaño fijo tipado (estilo C#). tipo_elemento guarda el LatTipo
+ * esperado para cada elemento; clase_elemento se usa cuando tipo_elemento es
+ * LAT_OBJETO. longitud es fija: no hay append ni redimensionado. */
+struct LatArreglo {
+    size_t refs;
+    LatValor* datos;
+    size_t longitud;
+    int tipo_elemento;
+    char* clase_elemento;
+};
+
 struct LatDic {
     size_t refs;      /* Fase 19: contador de referencias */
     char** claves;
@@ -80,6 +117,8 @@ LatValor lat_numero(double n);
 LatValor lat_cadena(const char* s);
 LatValor lat_lista_de(size_t n, ...);            /* n elementos LatValor */
 LatValor lat_dic_de(size_t n, ...);              /* n pares: clave, valor (ambos LatValor) */
+LatValor lat_lista_de_args(size_t n, const LatValor* args);
+LatValor lat_dic_de_args(size_t n, const LatValor* args);
 
 /* PLAN_FFI.md (F3): puntero nativo opaco devuelto/recibido por una función
  * "externo" (p.ej. malloc, un handle de Win32). No es indexable ni legible
@@ -88,6 +127,23 @@ LatValor lat_dic_de(size_t n, ...);              /* n pares: clave, valor (ambos
  * el ciclo de vida de la memoria que apunta es responsabilidad del
  * programador, igual que en un "unsafe" de Rust. */
 LatValor lat_puntero(void* p);
+
+/* Rango entero lazy: lat_rango recibe 1-3 LatValor empaquetados en args. */
+LatValor lat_rango(size_t nargs, const LatValor* args);
+LatValor lat_rango_inicio(LatValor rango);
+int lat_rango_contiene(LatValor rango, LatValor actual);
+LatValor lat_rango_siguiente(LatValor rango, LatValor actual);
+
+/* --- Arreglos fijos tipados (estilo C#) --- */
+LatValor lat_arreglo_nuevo(size_t longitud, int tipo_elemento, const char* clase_elemento);
+LatValor lat_arreglo_de(size_t n, int tipo_elemento, const char* clase_elemento, ...);
+LatValor lat_arreglo_de_args(size_t n, int tipo_elemento, const char* clase_elemento,
+                             const LatValor* args);
+/* Multidimensional: dims[0] es la dimensión más externa. tipo_elemento/clase_elemento
+ * describen el elemento hoja. */
+LatValor lat_arreglo_nuevo_multi(size_t ndims, const size_t* dims, int tipo_elemento_hoja,
+                                 const char* clase_elemento_hoja);
+LatValor lat_longitud(LatValor v);
 
 /* --- Objetos (POO) --- */
 /* Nota: API mínima para soporte POO en el runtime. El compilador usará estas
@@ -99,9 +155,37 @@ LatValor lat_obj_get_seguro(LatValor objeto, const char* nombre);
 void     lat_obj_set(LatValor objeto, const char* nombre, LatValor valor);
 void     lat_obj_set_metodo(LatValor objeto, const char* nombre, LatValor fn);
 LatValor lat_obj_llamar_metodo(LatValor objeto, const char* nombre, int nargs, ...);
+LatValor lat_obj_llamar_metodo_args(LatValor objeto, const char* nombre, int nargs,
+                                    const LatValor* args);
+LatValor lat_obj_llamar_metodo_llvm_args(LatValor objeto, const char* nombre, int nargs,
+                                         const LatValor* args);
 LatValor lat_funcion_nueva(LatFnModulo fn);
+LatValor lat_funcion_nueva_llvm(LatFnLLVM fn);
+LatValor lat_llamar_funcion_llvm_args(LatValor fn, int nargs, LatValor* args);
+/* Invoca un valor de tipo función (LAT_FUNCION). Si 'fn' no es invocable
+ * devuelve lat_nulo(). Se usa para llamar funciones anónimas o cualquier
+ * valor funcion almacenado en una variable, lista, etc. */
+LatValor lat_llamar_funcion(LatValor fn, int nargs, LatValor* args);
 void     lat_obj_set_clase(LatValor objeto, const char* clase);
 int      lat_obj_es_instancia(LatValor objeto, const char* clase);
+
+/* --- Excepciones (input/PLAN_EXCEPCIONES.md) --- */
+/* Contexto de salto no local para lanzar/atrapar. El código generado emite
+ * setjmp directamente (no vía función) para que longjmp desde lat_lanzar()
+ * restaure el marco correcto (ver nota en PLAN_EXCEPCIONES.md). */
+extern jmp_buf g_excepcion_buf[32];
+extern int g_excepcion_tope;
+
+/* Empuja un contexto de salto (incrementa el tope) y retorna el índice.
+ * El código generado debe llamar a setjmp(g_excepcion_buf[idx]) directamente. */
+int  lat_intentar_push(void);
+/* Saca el contexto de salto del tope de la pila. */
+void lat_intentar_pop(void);
+/* Obtiene el valor de excepción lanzado por lat_lanzar(). */
+LatValor lat_obtener_excepcion(void);
+/* Lanza una excepción: guarda el valor y salta al contexto de intento más
+ * reciente. Si no hay intento activo, termina el programa. */
+void lat_lanzar(LatValor valor);
 
 /* --- Aritmética --- */
 LatValor lat_sumar(LatValor a, LatValor b);
@@ -130,7 +214,13 @@ int lat_es_verdadero(LatValor v);
 
 /* --- Indexación / acceso --- */
 LatValor lat_obtener_indice(LatValor cont, LatValor indice);
+LatValor lat_obtener_miembro(LatValor cont, LatValor indice);
 void lat_asignar_indice(LatValor cont, LatValor indice, LatValor valor);
+/* Desempaqueta el i-ésimo valor de retorno de una función (estilo Go).
+ * Si 'resultado' es una lista, devuelve datos[indice] (o lat_nulo si está
+ * fuera de rango). Si no es lista, devuelve resultado cuando indice == 0 y
+ * lat_nulo en cualquier otro índice. */
+LatValor lat_desempaquetar_elem(LatValor resultado, size_t indice);
 
 /* --- Conversión a cadena (devuelve memoria en el heap) --- */
 char* lat_a_cadena(LatValor v);
@@ -144,15 +234,113 @@ LatValor lat_anumero(LatValor v);
 LatValor lat_leer(void);
 LatValor lat_tipo(LatValor v);
 void lat_imprimirf(size_t n, ...);
+void lat_imprimirf_args(size_t n, const LatValor* args);
 LatValor lat_limpiar(void);
 LatValor lat_error(LatValor v);
 LatValor lat_incluir(LatValor v);
+/* PLAN_MACROS.md: reloj monotónico en nanosegundos, usado por @tiempo. */
+LatValor lat_tiempo_ns(void);
 
-/* --- Gestión de memoria por conteo de referencias (Fase 19) --- */
+/* --- Enumeradores ----------------------------------------------------------
+ * Un valor de enumerador (LAT_ENUM) consta de:
+ *   - tipo: nombre del enumerador (p.ej. "DiasDeLaSemana")
+ *   - miembro: nombre del miembro (p.ej. "Lunes")
+ *   - valor: valor entero (double)
+ *
+ * lat_enum_agregar_miembro registra un miembro de un enumerador (llamado
+ * desde el codigo generado al inicio de main). lat_enum_obtener busca un
+ * miembro por (tipo, miembro) y lat_enum_valores devuelve la lista de todos
+ * los miembros de un enumerador. Las cadenas de tipo/miembro apuntan a
+ * literales estaticos del programa generado (registrados en memoria estatica),
+ * nunca se liberan, por lo que un LAT_ENUM no requiere rastreo del
+ * recolector de bloques.
+ */
+LatValor lat_enum_agregar_miembro(const char* tipo, const char* miembro, double valor);
+LatValor lat_enum_obtener(const char* tipo, const char* miembro);
+LatValor lat_enum_valores(const char* tipo);
+int lat_es_enum(LatValor v);
+
+/* --- Gestión de memoria por conteo de referencias (Fase 19) ---
+ * APIs heredadas: lat_valor_liberar se usa en las bajas internas del runtime
+ * y en pruebas; lat_valor_retener queda por compatibilidad de ABI y no debe
+ * combinarse con el barrido de PLAN_PERF (que ignora el contador). */
 /* Incrementa el contador del valor heap; devuelve el mismo valor. */
 LatValor lat_valor_retener(LatValor v);
 /* Decrementa el contador; libera la memoria cuando llega a cero. */
 void     lat_valor_liberar(LatValor v);
+
+/* --- PLAN_HILOS: cerrojos y manejar de hilo ------------------------
+ * `lat_hilo_crear` devuelve un LAT_PUNTERO opaco. La función `fn` debe tener
+ * la firma `void* (*)(void*)` (pthread/qthreads) y recibe un `LatHiloArgs*`
+ * con la copia privada de los argumentos. Los cerrojos se crean con
+ * lat_hilo_cerrojo();
+ * lat_hilo_entrar/salir son anidables sobre el mismo cerrojo desde un mismo
+ * hilo (como lock/Monitor de C#).
+ */
+typedef void* (*LatFnHilo)(void*);
+typedef struct {
+    LatFnHilo fn;
+    size_t nargs;
+    LatValor* args;
+} LatHiloArgs;
+
+LatValor lat_hilo_crear(LatFnHilo fn, LatHiloArgs args);
+void lat_hilo_iniciar(LatValor hilo);
+void lat_hilo_esperar(LatValor hilo);
+void lat_hilo_dormir(double segundos);
+/* Libera los recursos TLS del hilo que abandona el código Latino (arreglo de
+ * temporales). Lo llama el trampolín al terminar; también lo usa lat_liberar_todo
+ * para el hilo principal. */
+void lat_hilo_liberar_recursos(void);
+LatValor lat_hilo_cerrojo(void);
+void lat_hilo_entrar(LatValor cerrojo);
+void lat_hilo_salir(LatValor cerrojo);
+void lat_hilo_cerrojo_liberar(LatValor cerrojo);
+
+/* --- PLAN_PERF: registro global y recolección por raíces -------------
+ * El runtime registra aquí todo bloque heap que posee un LatValor. El código
+ * generado publica las celdas que siguen vivas (variables, parámetros y
+ * temporales de ámbito) y llama a lat_recoger al final de cada sentencia y
+ * antes de cada retorno. Los bloques inalcanzables se liberan de forma
+ * determinista; los supervivientes se liberan en lat_liberar_todo (atexit).
+ *
+ * No se registran LAT_RANGO (valor por copia), LAT_FUNCION (puntero a código)
+ * ni LAT_PUNTERO (memoria FFI, propiedad del programador). LAT_MODULO se
+ * registra solo para liberar el struct; el handle dlopen/LoadLibrary no se
+ * cierra automáticamente.
+ *
+ * Con hilos (PLAN_HILOS.md), la pila de marcos y los temporales son propios
+ * de cada hilo (TLS) y el registro global de bloques está protegido por un
+ * mutex. `lat_recoger` solo barre cuando no hay otro hilo Latino activo, para
+ * no liberar raíces que otro hilo todavía está usando. Cada marco guarda un
+ * puntero al array de celdas que el código generado mantiene vivo mientras la
+ * función está en la pila.
+ */
+typedef enum {
+    LAT_BLOQUE_CADENA,
+    LAT_BLOQUE_LISTA,
+    LAT_BLOQUE_DIC,
+    LAT_BLOQUE_OBJETO,
+    LAT_BLOQUE_MODULO,
+    LAT_BLOQUE_ARREGLO
+} LatBloqueTipo;
+
+void lat_registro_registrar(void* ptr, LatBloqueTipo tipo);
+void lat_registro_dar_de_baja(void* ptr);
+/* Solo para diagnóstico/pruebas: número de bloques vivos en el registro. */
+size_t lat_registro_cantidad(void);
+
+void lat_raices_empujar(LatValor** raices, size_t cantidad);
+void lat_raices_empujar_temporal(LatValor* celda);
+void lat_raices_sacar_temporal(void);
+void lat_raices_sacar(void);
+
+/* 'extra' es una referencia poseída por la sentencia que se está cerrando
+ * (normalmente el valor de un retorno). Puede ser lat_nulo(). */
+void lat_recoger(LatValor extra);
+
+/* Red de seguridad instalada con atexit; idempotente. */
+void lat_liberar_todo(void);
 
 /* --- Fase 26: argumentos de línea de comandos --- */
 extern int   lat_argc;

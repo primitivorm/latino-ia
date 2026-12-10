@@ -7,6 +7,8 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
+#include <stdio.h>
 
 /* -------------------------------------------------------------------------
  * Utilidades internas
@@ -18,6 +20,65 @@ static LatLista *lista_de_valor(LatValor v) {
 
 static int valores_iguales(LatValor a, LatValor b) {
     return lat_es_verdadero(lat_igual(a, b));
+}
+
+static void error_materializar_rango(const char *mensaje) {
+    fprintf(stderr, "Error de ejecución: %s\n", mensaje);
+    exit(1);
+}
+
+LatValor lat_lista_a_lista(LatValor valor) {
+    if (valor.tipo != LAT_RANGO)
+        error_materializar_rango("lista.a_lista espera un valor rango");
+
+    LatRango rango = valor.como.rango;
+    if (!isfinite(rango.inicio) || !isfinite(rango.fin) ||
+        !isfinite(rango.paso) || rango.paso == 0.0 ||
+        trunc(rango.inicio) != rango.inicio ||
+        trunc(rango.fin) != rango.fin ||
+        trunc(rango.paso) != rango.paso)
+        error_materializar_rango("lista.a_lista recibió un rango inválido");
+    long double distancia = rango.paso > 0
+                                ? (long double)rango.fin - rango.inicio
+                                : (long double)rango.inicio - rango.fin;
+    long double cantidad = distancia <= 0
+                               ? 0
+                               : ceill(distancia / fabsl((long double)rango.paso));
+    size_t max_elementos = (size_t)-1 / sizeof(LatValor);
+    if (!isfinite(cantidad) || cantidad > (long double)max_elementos)
+        error_materializar_rango("el rango es demasiado grande para materializarlo como lista");
+
+    size_t n = (size_t)cantidad;
+    LatLista *lista = (LatLista *)malloc(sizeof(LatLista));
+    if (!lista)
+        error_materializar_rango("no hay memoria para materializar el rango");
+    lista->refs = 1;
+    lista->longitud = 0;
+    lista->capacidad = n ? n : 4;
+    if (lista->capacidad > max_elementos) {
+        free(lista);
+        error_materializar_rango("el rango es demasiado grande para materializarlo como lista");
+    }
+    lista->datos = (LatValor *)malloc(sizeof(LatValor) * lista->capacidad);
+    if (!lista->datos) {
+        free(lista);
+        error_materializar_rango("no hay memoria para materializar el rango");
+    }
+    lat_registro_registrar(lista, LAT_BLOQUE_LISTA);
+
+    LatValor actual = lat_rango_inicio(valor);
+    for (size_t i = 0; i < n; ++i) {
+        if (!lat_rango_contiene(valor, actual))
+            break;
+        lista->datos[i] = actual;
+        lista->longitud = i + 1;
+        if (i + 1 < n)
+            actual = lat_rango_siguiente(valor, actual);
+    }
+    LatValor resultado;
+    resultado.tipo = LAT_LISTA;
+    resultado.como.lista = lista;
+    return resultado;
 }
 
 /* Garantiza que la lista tiene al menos cap_extra espacios libres. */
@@ -76,6 +137,7 @@ LatValor lat_lista_concatenar(LatValor l1v, LatValor l2v) {
     r->longitud  = total;
     r->datos     = (LatValor *)malloc(sizeof(LatValor) * r->capacidad);
     if (!r->datos) { free(r); return lat_nulo(); }
+    lat_registro_registrar(r, LAT_BLOQUE_LISTA);
 
     if (l1) memcpy(r->datos,      l1->datos, sizeof(LatValor) * n1);
     if (l2) memcpy(r->datos + n1, l2->datos, sizeof(LatValor) * n2);
@@ -112,6 +174,7 @@ LatValor lat_lista_crear(LatValor nv, LatValor v) {
     l->longitud  = (size_t)n;
     l->datos     = (LatValor *)malloc(sizeof(LatValor) * l->capacidad);
     if (!l->datos) { free(l); return lat_nulo(); }
+    lat_registro_registrar(l, LAT_BLOQUE_LISTA);
     for (int i = 0; i < n; i++) l->datos[i] = v;
 
     LatValor r;
@@ -183,9 +246,9 @@ LatValor lat_lista_extender(LatValor l1v, LatValor l2v) {
 }
 
 /* -------------------------------------------------------------------------
- * 10. lista.insertar(l, i, v) — inserta v en posición i
+ * 10. lista.insertar(l, v, i) — inserta v en posición i
  * ---------------------------------------------------------------------- */
-LatValor lat_lista_insertar(LatValor lv, LatValor iv, LatValor v) {
+LatValor lat_lista_insertar(LatValor lv, LatValor v, LatValor iv) {
     LatLista *l = lista_de_valor(lv);
     if (!l) return lat_nulo();
     int idx = (int)(iv.tipo == LAT_NUMERO ? iv.como.numero : 0);
@@ -261,6 +324,7 @@ LatValor lat_lista_unico(LatValor lv) {
     r->longitud  = 0;
     r->datos     = (LatValor *)malloc(sizeof(LatValor) * r->capacidad);
     if (!r->datos) { free(r); return lat_nulo(); }
+    lat_registro_registrar(r, LAT_BLOQUE_LISTA);
 
     for (size_t i = 0; i < n; i++) {
         int ya_esta = 0;
@@ -301,6 +365,7 @@ LatValor lat_lista_rebanada(LatValor lv, LatValor iniv, LatValor finv) {
     r->longitud  = tam;
     r->datos     = (LatValor *)malloc(sizeof(LatValor) * r->capacidad);
     if (!r->datos) { free(r); return lat_nulo(); }
+    lat_registro_registrar(r, LAT_BLOQUE_LISTA);
 
     if (tam > 0)
         memcpy(r->datos, src->datos + ini, sizeof(LatValor) * tam);

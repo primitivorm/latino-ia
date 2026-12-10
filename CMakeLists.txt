@@ -1,6 +1,12 @@
 cmake_minimum_required(VERSION 3.12)
 project(latino)
 
+# PLAN_HILOS: pthreads en Unix (en Windows se usa la API Win32 directamente).
+if(NOT WIN32)
+  set(THREADS_PREFER_PTHREAD_FLAG ON)
+  find_package(Threads REQUIRED)
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -15,6 +21,14 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # solo major; hay que pedir "18.1" explícitamente.)
 option(LATINO_LLVM_BACKEND "Habilitar el backend de codegen basado en LLVM" ON)
 if(LATINO_LLVM_BACKEND)
+  # LLVMExports.cmake publica LLVMSupport con la dependencia ZLIB::ZLIB.
+  # Hay que crear ese target antes de cargar la configuración de LLVM.
+  # Solo hace falta en Linux: ahí el paquete de LLVM (p.ej. llvm-18-dev)
+  # enlaza contra la zlib del sistema; en Windows (vcpkg) y macOS (brew) el
+  # LLVMExports.cmake correspondiente no depende de ZLIB::ZLIB.
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(ZLIB REQUIRED)
+  endif()
   find_package(LLVM 18.1 CONFIG QUIET)
   if(NOT LLVM_FOUND)
     message(WARNING
@@ -83,14 +97,12 @@ if(LATINO_LLVM_BACKEND)
 endif()
 
 # Fase L10 (ver input/PLAN_LLVM.md, Decisión 4): modo --jit. El runtime +
-# las 7 bibliotecas se compilan una segunda vez aquí y se cargan JUNTO a
+# las 7 bibliotecas se compilan como biblioteca dinámica y se enlazan con
 # latino.exe (ver src/CMakeLists.txt) -- distinto del uso normal, donde
 # invocador_c.cpp los recompila desde cero en cada invocación para el
-# ejecutable del USUARIO. El propósito de esta copia es que sus símbolos
-# lat_* sean resolubles en el propio proceso de latino.exe, para que
-# llvm::orc::DynamicLibrarySearchGenerator::GetForCurrentProcess() los
-# encuentre por nombre. Solo se agrega si el backend LLVM está habilitado --
-# el modo --jit no existe sin él.
+# ejecutable del USUARIO. En Linux/macOS, ORC resuelve los símbolos desde
+# esta dependencia ya cargada; en Windows, la copia junto al ejecutable se
+# carga explícitamente por ruta. Solo se agrega si LLVM está habilitado.
 #
 # Hallazgo real (no anticipado en el texto original de la Decisión 4): en
 # Windows, GetForCurrentProcess() resuelve símbolos vía GetProcAddress()
@@ -111,9 +123,10 @@ endif()
 # todo símbolo de función del target en Windows, sin necesitar un .def a
 # mano para las ~185 funciones del runtime; no-op en Linux/macOS, donde los
 # símbolos de una biblioteca dinámica ya son visibles por defecto). Cargada
-# implícitamente al iniciar latino.exe (enlace dinámico normal), sus
-# símbolos exportados sí quedan dentro del conjunto de módulos que
-# GetForCurrentProcess() enumera. El nombre del target se conserva
+# implícitamente al iniciar latino.exe (enlace dinámico normal); ORC carga
+# explícitamente esa DLL por ruta para acceder a sus símbolos exportados.
+# En Linux/macOS, la dependencia dinámica ya cargada se obtiene mediante
+# GetForCurrentProcess(). El nombre del target se conserva
 # (`latino_runtime_estatico`) porque es el que fija la Decisión 4 del plan;
 # lo que cambió es CÓMO se enlaza dentro de latino.exe, no su propósito.
 if(LATINO_LLVM_BACKEND)
@@ -122,11 +135,15 @@ if(LATINO_LLVM_BACKEND)
     runtime/libs/archivo.c
     runtime/libs/cadena.c
     runtime/libs/dic.c
+    runtime/libs/hilos.c
     runtime/libs/lista.c
     runtime/libs/mate.c
     runtime/libs/paquete.c
     runtime/libs/sis.c)
   target_include_directories(latino_runtime_estatico PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/runtime)
+  if(NOT WIN32)
+    target_link_libraries(latino_runtime_estatico PUBLIC Threads::Threads)
+  endif()
   set_target_properties(latino_runtime_estatico PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 endif()
 
@@ -134,8 +151,24 @@ add_subdirectory(src)
 
 # Runtime en C que usan los programas Latino generados. Se compila aquí para
 # verificar que sigue siendo válido; los programas generados se enlazan con él.
-add_library(latino_runtime STATIC runtime/latino.c)
+# Incluye todas las bibliotecas del runtime, no solo latino.c, porque
+# funciones como lat_lista_longitud/lat_dic_longitud y el resto de la API de
+# runtime son referenciadas desde lat_obj_llamar_metodo_args y desde los
+# programas generados.
+add_library(latino_runtime STATIC
+  runtime/latino.c
+  runtime/libs/archivo.c
+  runtime/libs/cadena.c
+  runtime/libs/dic.c
+  runtime/libs/hilos.c
+  runtime/libs/lista.c
+  runtime/libs/mate.c
+  runtime/libs/paquete.c
+  runtime/libs/sis.c)
 target_include_directories(latino_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/runtime)
+if(NOT WIN32)
+  target_link_libraries(latino_runtime PUBLIC Threads::Threads)
+endif()
 
 enable_testing()
 add_subdirectory(tests)

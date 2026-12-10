@@ -19,6 +19,7 @@
 // Tipos de anotación que el usuario puede escribir junto a una variable o
 // parámetro de función (p.ej.  n: numero = 42  ó  funcion f(a: cadena): logico).
 // Ninguno == sin anotación; la variable sigue siendo completamente dinámica.
+// Arreglo == arreglo de tamaño fijo tipado (estilo C#): numero[] / MiClase[].
 enum class TipoAnotado {
     Ninguno,
     Numero,
@@ -27,15 +28,27 @@ enum class TipoAnotado {
     Lista,
     Dic,
     Nulo,
-    Objeto  // NUEVO: tipo personalizado (clase/estructura/interfaz)
+    Objeto,  // NUEVO: tipo personalizado (clase/estructura/interfaz)
+    Arreglo  // Arreglo fijo tipado: numero[], cadena[], MiClase[], etc.
 };
+
+// Declaración adelantada y alias de puntero de expresión (necesario antes de
+// ParamFuncion: un hilo captura argumentos por valor como Expresión).
+struct Expresion;
+using ExprPtr = std::unique_ptr<Expresion>;
 
 // Parámetro de función con anotación de tipo opcional.
 struct ParamFuncion {
     std::string nombre;
+    // PLAN_HILOS.md: expresión evaluada en el hilo creador para inicializar el
+    // parámetro (captura por valor). Vacío en parámetros de función/método.
+    std::shared_ptr<Expresion> valorInicial;
     TipoAnotado tipo = TipoAnotado::Ninguno;
     std::string tipoClase;        // nombre de clase si tipo == Objeto
     std::vector<std::string> tipoArgs;  // PLAN_GENERICOS.md: argumentos entre <> de tipoClase (p.ej. "Pila<numero>")
+    TipoAnotado tipoElemento = TipoAnotado::Ninguno;  // tipo de elemento si tipo == Arreglo
+    std::string tipoElementoClase;  // nombre de clase si tipoElemento == Objeto
+    std::vector<long long> tamanosArreglo; // [5], [3,4] para multidimensional; vacío si no especificado
 };
 
 // --- FFI con C al estilo de Rust (PLAN_FFI.md) -----------------------------
@@ -136,10 +149,12 @@ struct ExprSentencia;
 struct Si;
 struct Elegir;
 struct Desde;
+struct Para;
 struct Mientras;
 struct Repetir;
 struct Romper;
 struct FuncionDef;
+struct FuncionAnonima;
 struct Retornar;
 
 // Declaraciones adelantadas para definiciones de tipos (clase/estructura/interfaz)
@@ -148,9 +163,28 @@ struct EstructuraDef;
 struct InterfazDef;
 struct LlamadaBase;
 
+// Declaraciones adelantadas para enumeradores
+struct EnumDef;
+
 // Declaraciones adelantadas para FFI (PLAN_FFI.md)
 struct ExternoBloque;
 struct InseguroBloque;
+
+// Declaraciones adelantadas para hilos (al estilo de C#, PLAN_HILOS.md)
+struct HiloDef;
+struct Esperar;
+struct Bloquear;
+
+// Declaraciones adelantadas para macros estilo Julia (PLAN_MACROS.md)
+struct MacroDef;
+struct MacroInvocacion;
+struct CitaExpr;
+struct InterpolacionExpr;
+struct SimboloExpr;
+struct BloqueMacroExpr;
+struct FragmentoExpr;
+struct Lanzar;
+struct IntentarAtrapar;
 
 // --- Interfaz del Visitante -----------------------------------------------
 struct Visitante {
@@ -172,6 +206,7 @@ struct Visitante {
     virtual void visitar(ListaLiteral&) = 0;
     virtual void visitar(DiccionarioLiteral&) = 0;
     virtual void visitar(VarArgs&) = 0;
+    virtual void visitar(FuncionAnonima&) = 0;  // función anónima como expresión
 
     // Visitantes por defecto para nodos POO (no-op aquí para no romper visitantes existentes)
     virtual void visitar(ClaseDef&) {}
@@ -181,6 +216,7 @@ struct Visitante {
     virtual void visitar(EsExpr&) {}
     virtual void visitar(AccesoEste&) {}
     virtual void visitar(LlamadaBase&) {}
+    virtual void visitar(EnumDef&) {}  // enumerador: enum Nombre: ... fin
 
     // Sentencias
     virtual void visitar(Programa&) = 0;
@@ -194,21 +230,43 @@ struct Visitante {
     // hasta que el análisis semántico/codegen los implementen (F4/F5/F6).
     virtual void visitar(ExternoBloque&) {}
     virtual void visitar(InseguroBloque&) {}
+    // Visitantes por defecto para hilos (PLAN_HILOS.md): no-op, igual que en
+    // FFI/POO, para no romper visitantes que no necesitan saber de ellos.
+    virtual void visitar(HiloDef&) {}
+    virtual void visitar(Esperar&) {}
+    virtual void visitar(Bloquear&) {}
+    // Visitantes por defecto para macros (PLAN_MACROS.md): no-op, como en
+    // FFI/POO. El ExpandidorMacros consume y elimina estos nodos antes de que
+    // lleguen al análisis semántico o a los backends.
+    virtual void visitar(MacroDef&) {}
+    virtual void visitar(MacroInvocacion&) {}
+    virtual void visitar(CitaExpr&) {}
+    virtual void visitar(InterpolacionExpr&) {}
+    virtual void visitar(SimboloExpr&) {}
+    virtual void visitar(BloqueMacroExpr&) {}
+    virtual void visitar(FragmentoExpr&) {}
     virtual void visitar(Asignacion&) = 0;
     virtual void visitar(ExprSentencia&) = 0;
     virtual void visitar(Si&) = 0;
     virtual void visitar(Elegir&) = 0;
     virtual void visitar(Desde&) = 0;
+    virtual void visitar(Para&) = 0;
     virtual void visitar(Mientras&) = 0;
     virtual void visitar(Repetir&) = 0;
     virtual void visitar(Romper&) = 0;
     virtual void visitar(FuncionDef&) = 0;
     virtual void visitar(Retornar&) = 0;
+    virtual void visitar(Lanzar&) {}
+    virtual void visitar(IntentarAtrapar&) {}
 };
 
 // --- Clases base -----------------------------------------------------------
 struct Nodo {
     int linea = 0;
+    // Uso interno del expandedor de macros (PLAN_MACROS.md): true en los
+    // subárboles inyectados con esc(), que por tanto no se renombran en la
+    // pasada de higiene. Los backends lo ignoran.
+    bool macroEscapado = false;
     virtual ~Nodo();  // anclaje de vtable definido en ast.cpp
     virtual void aceptar(Visitante& v) = 0;
 };
@@ -216,7 +274,6 @@ struct Nodo {
 struct Expresion : Nodo {};
 struct Sentencia : Nodo {};
 
-using ExprPtr = std::unique_ptr<Expresion>;
 using SentPtr = std::unique_ptr<Sentencia>;
 using ListaSent = std::vector<SentPtr>;
 
@@ -233,6 +290,9 @@ struct CampoDef {
     TipoAnotado tipoAnotado = TipoAnotado::Ninguno;
     std::string tipoClase;        // nombre de clase si tipoAnotado == Objeto
     std::vector<std::string> tipoArgs;  // PLAN_GENERICOS.md: argumentos entre <> de tipoClase
+    TipoAnotado tipoElemento = TipoAnotado::Ninguno;  // tipo de elemento si tipoAnotado == Arreglo
+    std::string tipoElementoClase;  // nombre de clase si tipoElemento == Objeto
+    std::vector<long long> tamanosArreglo;
     ModificadorAcceso acceso = ModificadorAcceso::Publico;
     bool esEstatico = false;
     ExprPtr valorDefecto;         // valor por defecto (opcional)
@@ -246,6 +306,9 @@ struct MetodoDef {
     TipoAnotado tipoRetorno = TipoAnotado::Ninguno;
     std::string tipoRetornoClase;  // nombre de clase como tipo retorno
     std::vector<std::string> tipoRetornoArgs;  // PLAN_GENERICOS.md: argumentos entre <> de tipoRetornoClase
+    TipoAnotado tipoRetornoElemento = TipoAnotado::Ninguno;  // elemento si tipoRetorno == Arreglo
+    std::string tipoRetornoElementoClase;
+    std::vector<long long> tamanosRetornoArreglo;
     std::vector<ParametroGenerico> genericos;  // PLAN_GENERICOS.md: <T, U: Bound> propio del método
     ModificadorAcceso acceso = ModificadorAcceso::Publico;
     bool esEstatico = false;
@@ -366,6 +429,16 @@ struct VarArgs : Expresion {
     LATINO_ACEPTAR
 };
 
+// Función anónima como expresión:  fun (p0, p1, ...) ... fin
+// No tiene nombre; su valor es un LatValor de tipo LAT_FUNCION que se puede
+// asignar a una variable, meter en una lista/diccionario o llamar directamente.
+struct FuncionAnonima : Expresion {
+    std::vector<ParamFuncion> parametros;
+    bool variadico = false;
+    ListaSent cuerpo;
+    LATINO_ACEPTAR
+};
+
 // --- Sentencias ------------------------------------------------------------
 
 // Raíz del árbol: lista de sentencias del programa.
@@ -412,10 +485,19 @@ struct Asignacion : Sentencia {
     std::vector<ExprPtr> destinos;
     std::vector<ExprPtr> valores;
     std::vector<TipoAnotado> tiposDestino;
+    std::vector<TipoAnotado> tiposElementoDestino;  // elemento si tiposDestino[i] == Arreglo
+    std::vector<std::string> tiposElementoClaseDestino;  // clase de elemento si Objeto
+    std::vector<std::vector<long long>> tamanosDestinoArreglo; // dims por destino
     bool esVar = false;
     bool esConst = false;
     bool exportado = false;  // PLAN_MODULOS.md: prefijo "exportar" en nivel superior
     bool esDefecto = false;  // "exportar por defecto ..."
+    // "global": solo válida a nivel superior del módulo (fuera de cualquier
+    // función/método). A diferencia de var/const, una variable "global" no
+    // se sombrea al asignarle dentro de una función/método -- la asignación
+    // muta la celda real de nivel superior (ver excluir()/recolectarVariables
+    // en compiler.cpp/compiler_llvm.cpp).
+    bool esGlobal = false;
     LATINO_ACEPTAR
 };
 
@@ -441,9 +523,10 @@ struct Si : Sentencia {
     LATINO_ACEPTAR
 };
 
-// Un caso de un elegir: valor + cuerpo.
+// Un caso de un elegir: uno o más valores + cuerpo.
+// Soporta "caso 'A', 'B':" (múltiples valores comparten el mismo cuerpo).
 struct CasoElegir {
-    ExprPtr valor;
+    std::vector<ExprPtr> valores;
     ListaSent cuerpo;
 };
 
@@ -461,6 +544,14 @@ struct Desde : Sentencia {
     SentPtr inicio;        // p.ej. Asignacion  i = 0
     ExprPtr condicion;     // p.ej. i <= 10
     SentPtr incremento;    // p.ej. ExprSentencia  i++  ó  Asignacion i = i + 10
+    ListaSent cuerpo;
+    LATINO_ACEPTAR
+};
+
+// para variable en rango(...) ... fin
+struct Para : Sentencia {
+    std::string variable;
+    ExprPtr iterable;
     ListaSent cuerpo;
     LATINO_ACEPTAR
 };
@@ -494,17 +585,52 @@ struct FuncionDef : Sentencia {
     TipoAnotado tipoRetorno = TipoAnotado::Ninguno;
     std::string tipoRetornoClase;  // nombre de clase si tipoRetorno == Objeto
     std::vector<std::string> tipoRetornoArgs;  // PLAN_GENERICOS.md: argumentos entre <> de tipoRetornoClase
+    TipoAnotado tipoRetornoElemento = TipoAnotado::Ninguno;  // elemento si tipoRetorno == Arreglo
+    std::string tipoRetornoElementoClase;
+    std::vector<long long> tamanosRetornoArreglo;
     bool variadico = false;  // true si el último parámetro es "..."
     ListaSent cuerpo;
     bool exportado = false;  // PLAN_MODULOS.md: prefijo "exportar"
     bool esDefecto = false;  // "exportar por defecto funcion ..."
     bool inseguro = false;   // PLAN_FFI.md: "funcion inseguro nombre(...)"
+    bool esGlobal = false;   // "global funcion nombre(...)" / "global fun nombre(...)"
     LATINO_ACEPTAR
 };
 
-// regresar/retornar/ret  [valor]
+// regresar/retornar/ret  [valor1, valor2, ...]
+// Múltiples valores de retorno al estilo Go: se empaquetan en una lista que el
+// llamador puede desempaquetar en una asignación múltiple ("a, b = f()").
 struct Retornar : Sentencia {
-    ExprPtr valor;  // puede ser nulo (retornar sin valor)
+    std::vector<ExprPtr> valores;  // vacío == retornar sin valor (nulo)
+    LATINO_ACEPTAR
+};
+
+// --- Excepciones (input/PLAN_EXCEPCIONES.md) ------------------------------
+
+// lanzar expresion
+// Lanza una excepción en runtime. `excepcion` debe evaluarse a un objeto
+// (típicamente una instancia de Error o subclase), pero el compilador no
+// obliga a envolver la llamada en intentar/atrapar (todo es unchecked).
+struct Lanzar : Sentencia {
+    ExprPtr excepcion;
+    LATINO_ACEPTAR
+};
+
+// Rama de un atrapar: "atrapar (ident : TipoClase?) { cuerpo }"
+struct RamaAtrapar {
+    std::string variable;   // nombre de la variable que recibe la excepción
+    std::string tipoClase;  // "" = atrapar cualquier tipo
+    ListaSent cuerpo;
+    // No hereda de Nodo: es un auxiliar, no un nodo del árbol por sí mismo.
+};
+
+// intentar { ... } atrapar (e: Tipo) { ... } [atrapar ...]* [finalmente { ... }] fin
+// Todas las excepciones son unchecked: no hay exigencia de captura en tiempo
+// de compilación. @lanzar es solo metadata/documentación.
+struct IntentarAtrapar : Sentencia {
+    ListaSent intento;
+    std::vector<RamaAtrapar> capturas;
+    ListaSent finalmente;
     LATINO_ACEPTAR
 };
 
@@ -555,10 +681,16 @@ struct InterfazDef : Sentencia {
 
 // nuevo NombreClase(arg1, arg2, ...)
 // nuevo NombreClase<TipoArg, ...>(arg1, arg2, ...)  (PLAN_GENERICOS.md)
+// nuevo numero[5] / nuevo MiClase[n]  (arreglo fijo tipado, estilo C#)
 struct NuevoExpr : Expresion {
     std::string clase;
     std::vector<std::string> tipoArgs;  // PLAN_GENERICOS.md: argumentos entre <> tras el nombre de clase
     std::vector<ExprPtr> argumentos;
+    bool esArreglo = false;  // true para "nuevo Tipo[tamano]"
+    TipoAnotado tipoElemento = TipoAnotado::Ninguno;  // tipo de elemento del arreglo
+    std::string tipoElementoClase;  // nombre de clase si tipoElemento == Objeto
+    ExprPtr tamanoArreglo;  // compat: primera dimensión
+    std::vector<ExprPtr> tamanosArreglo; // todas las dimensiones [d1,d2,...]
     LATINO_ACEPTAR
 };
 
@@ -577,6 +709,30 @@ struct AccesoEste : Expresion {
 // base(args...)  (llamada al constructor padre)
 struct LlamadaBase : Sentencia {
     std::vector<ExprPtr> argumentos;
+    LATINO_ACEPTAR
+};
+
+// --- Nodos añadidos para enumeradores --------------------------------------
+
+// enum Nombre:
+//     Miembro1 = valor1,
+//     Miembro2,
+//     ...
+// fin
+//
+// Cada miembro es una constante con nombre cuyo valor es un entero (por
+// defecto, el anterior mas uno, empezando en 0).
+struct EnumMiembro {
+    std::string nombre;
+    long long valor = 0;      // valor entero asignado
+    bool tieneValor = false;  // true si se especifico "= valor" expresamente
+};
+
+struct EnumDef : Sentencia {
+    std::string nombre;
+    std::vector<EnumMiembro> miembros;
+    bool exportado = false;  // PLAN_MODULOS.md: prefijo "exportar" (aceptado sin efecto especial por ahora)
+    bool esDefecto = false;
     LATINO_ACEPTAR
 };
 
@@ -600,6 +756,97 @@ struct ExternoBloque : Sentencia {
 // diseño 5 de PLAN_FFI.md).
 struct InseguroBloque : Sentencia {
     ListaSent cuerpo;
+    LATINO_ACEPTAR
+};
+
+// --- Hilos al estilo de C# (PLAN_HILOS.md) ---------------------------------
+
+// hilo nombre(param0, param1, ...) ... fin
+// Crea e inicia un hilo. `nombre` es la variable donde se guarda el manejar
+// (handle) opaco devuelto por el runtime. Los parámetros se comportan como los
+// de una función anónima: son variables locales del cuerpo, inicializadas con
+// las expresiones evaluadas en el hilo creador en el momento del arranque.
+struct HiloDef : Sentencia {
+    std::string nombre;
+    std::unique_ptr<FuncionAnonima> cuerpo;
+    LATINO_ACEPTAR
+};
+
+// esperar expresion  (equivalente a Thread.Join() de C#)
+// La expresión debe evaluar a un manejar de hilo creado por `hilo` o por
+// `hilos.crear`. Al terminar, el hilo queda marcado como ya esperado.
+struct Esperar : Sentencia {
+    ExprPtr hilo;
+    LATINO_ACEPTAR
+};
+
+// bloquear(expresion) ... fin  (equivalente a lock(obj) de C#)
+// La expresión debe evaluar a un cerrojo creado con hilos.cerrojo().
+struct Bloquear : Sentencia {
+    ExprPtr cerrojo;
+    ListaSent cuerpo;
+    LATINO_ACEPTAR
+};
+
+// --- Macros al estilo de Julia (PLAN_MACROS.md) -----------------------------
+
+// macro nombre(p0, p1, ...) ... fin
+// Define una funcion que se ejecuta en tiempo de expansion, no en runtime.
+// Los parametros reciben EXPRESIONES SIN EVALUAR (AST) y el cuerpo devuelve
+// otra expresion que se inserta en el lugar de la invocacion.
+struct MacroDef : Sentencia {
+    std::string nombre;
+    std::vector<std::string> parametros;
+    ListaSent cuerpo;
+    bool exportado = false;
+    LATINO_ACEPTAR
+};
+
+// @nombre arg0, arg1, ...
+// Invocacion de macro. `argumentos` son los subarboles originales (no se
+// evaluan aqui: se pasan como valores Expr al cuerpo de la macro).
+struct MacroInvocacion : Expresion {
+    std::string nombre;
+    std::vector<ExprPtr> argumentos;
+    LATINO_ACEPTAR
+};
+
+// quote ... fin
+// Cuasi-cita: produce una expresion como valor, sin evaluar su contenido.
+// Los $ dentro se interpolan en tiempo de expansion.
+struct CitaExpr : Expresion {
+    ListaSent cuerpo;
+    LATINO_ACEPTAR
+};
+
+// $expr  (solo tiene sentido dentro de quote o en un cuerpo de macro)
+// Se evalua en tiempo de expansion y su valor se inserta en el AST.
+struct InterpolacionExpr : Expresion {
+    ExprPtr expresion;
+    LATINO_ACEPTAR
+};
+
+// :nombre  (simbolo, equivalente al Symbol de Julia)
+// Se usa como primer argumento de Expr(:llamada, ...) y como nombre en el
+// depurado de @expandir_macro.
+struct SimboloExpr : Expresion {
+    std::string nombre;
+    LATINO_ACEPTAR
+};
+
+// Nodo interno: bloque de sentencias devuelto por una macro. No se puede
+// escribir directamente; `quote` lo produce cuando tiene varias sentencias.
+struct BloqueMacroExpr : Expresion {
+    ListaSent sentencias;
+    LATINO_ACEPTAR
+};
+
+// Nodo interno: fragmento inyectado desde la llamada ($expr o esc(expr)).
+// `escapado == true` indica que la higiene NO debe renombrar sus variables
+// (equivale a esc() de Julia). Se elimina al terminar la expansion.
+struct FragmentoExpr : Expresion {
+    ExprPtr expresion;
+    bool escapado = false;
     LATINO_ACEPTAR
 };
 

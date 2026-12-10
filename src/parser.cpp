@@ -3,6 +3,7 @@
 #include "parser.h"
 
 #include <iostream>
+#include <set>
 #include <stdexcept>
 #include <string>
 
@@ -72,6 +73,69 @@ std::string Parser::parseNombreTipoCalificado() {
         avanzar();
     }
     return nombre;
+}
+
+void Parser::parseTipoAnotado(TipoAnotado& tipo, std::string& tipoClase,
+                              std::vector<std::string>& tipoArgs,
+                              TipoAnotado& tipoElemento, std::string& tipoElementoClase) {
+    std::vector<long long> tamanos;
+    parseTipoAnotado(tipo, tipoClase, tipoArgs, tipoElemento, tipoElementoClase, tamanos);
+}
+
+void Parser::parseTipoAnotado(TipoAnotado& tipo, std::string& tipoClase,
+                              std::vector<std::string>& tipoArgs,
+                              TipoAnotado& tipoElemento, std::string& tipoElementoClase,
+                              std::vector<long long>& tamanosArreglo) {
+    tipo = TipoAnotado::Ninguno;
+    tipoClase.clear();
+    tipoArgs.clear();
+    tipoElemento = TipoAnotado::Ninguno;
+    tipoElementoClase.clear();
+    tamanosArreglo.clear();
+
+    if (actual.type != TokenType::Identificador)
+        error("se esperaba un tipo válido");
+    TipoAnotado base = mapearNombreTipo(actual.lexeme);
+    if (base == TipoAnotado::Ninguno)
+        error("tipo no reconocido '" + actual.lexeme + "'");
+
+    std::string baseClase;
+    if (base == TipoAnotado::Objeto) {
+        baseClase = parseNombreTipoCalificado();
+    } else {
+        avanzar();
+    }
+    tipoArgs = parseArgsTipoGenericos();
+
+    if (esDelimitador("[")) {
+        std::vector<long long> dims;
+        while (esDelimitador("[")) {
+            avanzar();
+            long long tam = -1;
+            if (!esDelimitador("]")) {
+                ExprPtr tamExpr = parseExpresion();
+                if (auto* ln = dynamic_cast<LitNumero*>(tamExpr.get())) {
+                    if (ln->esEntero && ln->valor >= 0) tam = (long long)ln->valor;
+                }
+            }
+            if (!esDelimitador("]"))
+                error("se esperaba ']' en declaración de tipo arreglo");
+            avanzar();
+            dims.push_back(tam);
+        }
+        tipo = TipoAnotado::Arreglo;
+        tamanosArreglo = dims;
+        // tipoElemento/tipoElementoClase siempre refieren al elemento hoja/base.
+        // tamanosArreglo.size() > 1 indica multidimensional.
+        tipoElemento = base;
+        tipoElementoClase = baseClase;
+        tipoClase.clear();
+        tipoArgs.clear();
+        return;
+    }
+
+    tipo = base;
+    tipoClase = baseClase;
 }
 
 // --- Genéricos (PLAN_GENERICOS.md) ------------------------------------------
@@ -260,17 +324,25 @@ SentPtr Parser::parseSentencia() {
         if (p == "si")       return parseSi();
         if (p == "elegir")   return parseElegir();
         if (p == "desde")    return parseDesde();
+        if (p == "para")     return parsePara();
         if (p == "mientras") return parseMientras();
         if (p == "repetir")  return parseRepetir();
         if (p == "funcion" || p == "fun")                 return parseFuncion();
-        if (p == "regresar" || p == "retornar" || p == "ret") return parseRetornar();
+        if (p == "regresar" || p == "retornar" || p == "ret" || p == "retorno") return parseRetornar();
         if (p == "incluir") return parseIncluir();
-        if (p == "var")     return parseVar();
-        if (p == "const")   return parseConst();
+        if (p == "var" || p == "variable")   return parseVar();
+        if (p == "const" || p == "constante") return parseConst();
+        if (p == "global")  return parseGlobal();
         if (p == "exportar") return parseExportar();
         if (p == "importar") return parseImportar();
         if (p == "externo")  return parseExterno();
         if (p == "inseguro") return parseInseguro();
+        if (p == "hilo")     return parseHilo();
+        if (p == "esperar")  return parseEsperar();
+        if (p == "bloquear") return parseBloquear();
+        if (p == "lanzar")   return parseLanzar();
+        if (p == "intentar") return parseIntentarAtrapar();
+        if (p == "macro")    return parseMacro();
         if (p == "romper") {
             int l = actual.line;
             avanzar();
@@ -283,6 +355,7 @@ SentPtr Parser::parseSentencia() {
         if (p == "clase")    return parseClase();
         if (p == "estructura") return parseEstructura();
         if (p == "interfaz")  return parseInterfaz();
+        if (p == "enum")     return parseEnum();
         if (p == "abstracto") {
             // lookahead: abstracto clase ...
             avanzar();
@@ -306,6 +379,80 @@ SentPtr Parser::parseSentencia() {
 SentPtr Parser::parseAsignacionOExpr() {
     int l = actual.line;
 
+    // Declaración C#-style: "tipo[] nombre = ..." / "Tipo[] nombre = ..."
+    if (actual.type == TokenType::Identificador) {
+        auto posLexer = lexer.guardar();
+        Token guardadoActual = actual;
+        bool guardadoTiene = tieneTokenDevuelto_;
+        Token guardadoDev = tokenDevuelto_;
+        TipoAnotado tipoBaseLook = mapearNombreTipo(actual.lexeme);
+        std::string nombreTipo0 = actual.lexeme;
+        avanzar();
+        parseArgsTipoGenericos();
+        bool esDeclArreglo = false;
+        std::vector<long long> dimsLook;
+        while (esDelimitador("[")) {
+            avanzar(); // '['
+            long long tam = -1;
+            if (!esDelimitador("]")) {
+                ExprPtr tamExpr = parseExpresion();
+                if (auto* ln = dynamic_cast<LitNumero*>(tamExpr.get())) {
+                    if (ln->esEntero && ln->valor >= 0) tam = (long long)ln->valor;
+                }
+            }
+            if (!esDelimitador("]")) break;
+            avanzar(); // ']'
+            dimsLook.push_back(tam);
+        }
+        if (!dimsLook.empty() && actual.type == TokenType::Identificador) {
+            Token nombreVar = actual;
+            avanzar();
+            if (esOperador("=")) {
+                esDeclArreglo = true;
+                TipoAnotado tipoEl = tipoBaseLook;
+                std::string tipoElClase;
+                if (tipoEl == TipoAnotado::Objeto) tipoElClase = nombreTipo0;
+                esperarOperador("=");
+                std::vector<ExprPtr> valores;
+                if (esDelimitador("{")) {
+                    avanzar();
+                    auto lista = std::make_unique<ListaLiteral>();
+                    saltarNuevasLineas();
+                    if (!esDelimitador("}")) {
+                        for (;;) {
+                            lista->elementos.push_back(parseExpresion());
+                            saltarNuevasLineas();
+                            if (esDelimitador(",")) { avanzar(); saltarNuevasLineas(); continue; }
+                            break;
+                        }
+                    }
+                    esperarDelimitador("}");
+                    valores.push_back(std::move(lista));
+                } else {
+                    valores = parseListaExpresiones();
+                }
+                auto id = std::make_unique<Identificador>();
+                id->nombre = nombreVar.lexeme;
+                id->linea = nombreVar.line;
+                auto a = std::make_unique<Asignacion>();
+                a->linea = l;
+                a->destinos.push_back(std::move(id));
+                a->valores = std::move(valores);
+                a->tiposDestino.push_back(TipoAnotado::Arreglo);
+                a->tiposElementoDestino.push_back(tipoEl);
+                a->tiposElementoClaseDestino.push_back(tipoElClase);
+                a->tamanosDestinoArreglo.push_back(dimsLook);
+                return a;
+            }
+        }
+        if (!esDeclArreglo) {
+            lexer.restaurar(posLexer);
+            tieneTokenDevuelto_ = guardadoTiene;
+            tokenDevuelto_ = guardadoDev;
+            actual = guardadoActual;
+        }
+    }
+
     // Detección de anotación de tipo: "identificador : tipo = valor"
     // Solo se intenta cuando la sentencia comienza con un identificador simple.
     if (actual.type == TokenType::Identificador) {
@@ -317,17 +464,33 @@ SentPtr Parser::parseAsignacionOExpr() {
             if (actual.type == TokenType::Identificador)
                 tipo = mapearNombreTipo(actual.lexeme);
             if (tipo != TipoAnotado::Ninguno) {
-                avanzar();  // consume nombre del tipo
-                // PLAN_GENERICOS.md: "p: Pila<numero> = ..." / "lst: lista<numero> = ...".
-                // Nota: igual que ya ocurría con "p: Pila = ..." antes de este plan,
-                // Asignacion no guarda el nombre de clase de un destino Objeto, así
-                // que los argumentos de tipo se aceptan sintácticamente y se
-                // descartan (no hay verificación semántica de variables anotadas
-                // como tipo de objeto a nivel de sentencia; ver CampoDef/ParamFuncion
-                // para los casos que sí se verifican).
-                parseArgsTipoGenericos();
+                TipoAnotado tipoBase = TipoAnotado::Ninguno;
+                std::string tipoClase;
+                std::vector<std::string> tipoArgs;
+                TipoAnotado tipoEl = TipoAnotado::Ninguno;
+                std::string tipoElClase;
+                std::vector<long long> tamanosTipo;
+                parseTipoAnotado(tipoBase, tipoClase, tipoArgs, tipoEl, tipoElClase, tamanosTipo);
+
                 esperarOperador("=");
-                auto valores = parseListaExpresiones();
+                std::vector<ExprPtr> valores;
+                if (tipoBase == TipoAnotado::Arreglo && esDelimitador("{")) {
+                    avanzar();
+                    auto lista = std::make_unique<ListaLiteral>();
+                    saltarNuevasLineas();
+                    if (!esDelimitador("}")) {
+                        for (;;) {
+                            lista->elementos.push_back(parseExpresion());
+                            saltarNuevasLineas();
+                            if (esDelimitador(",")) { avanzar(); saltarNuevasLineas(); continue; }
+                            break;
+                        }
+                    }
+                    esperarDelimitador("}");
+                    valores.push_back(std::move(lista));
+                } else {
+                    valores = parseListaExpresiones();
+                }
                 auto id = std::make_unique<Identificador>();
                 id->nombre = tk.lexeme;
                 id->linea  = tk.line;
@@ -335,7 +498,10 @@ SentPtr Parser::parseAsignacionOExpr() {
                 a->linea = l;
                 a->destinos.push_back(std::move(id));
                 a->valores = std::move(valores);
-                a->tiposDestino.push_back(tipo);
+                a->tiposDestino.push_back(tipoBase);
+                a->tiposElementoDestino.push_back(tipoEl);
+                a->tiposElementoClaseDestino.push_back(tipoElClase);
+                a->tamanosDestinoArreglo.push_back(tamanosTipo);
                 return a;
             }
             // ":" existe pero lo que sigue no es un tipo válido.
@@ -423,7 +589,14 @@ SentPtr Parser::parseElegir() {
     while (esReservada("caso")) {
         avanzar();
         CasoElegir caso;
-        caso.valor = parseExpresion();
+        // Un caso puede tener uno o varios valores separados por coma:
+        //   caso 'A':
+        //   caso 'B', 'C':
+        caso.valores.push_back(parseExpresion());
+        while (esDelimitador(",")) {
+            avanzar();
+            caso.valores.push_back(parseExpresion());
+        }
         esperarOperador(":");
         caso.cuerpo = parseBloque({"caso", "defecto", "otro", "fin"});
         nodo->casos.push_back(std::move(caso));
@@ -452,6 +625,23 @@ SentPtr Parser::parseDesde() {
     esperarDelimitador(";");
     nodo->incremento = parseAsignacionOExpr();
     esperarDelimitador(")");
+    nodo->cuerpo = parseBloque({"fin"});
+    esperarReservada("fin");
+    return nodo;
+}
+
+SentPtr Parser::parsePara() {
+    int l = actual.line;
+    avanzar();  // para
+    if (actual.type != TokenType::Identificador)
+        error("se esperaba el nombre de la variable después de 'para'");
+
+    auto nodo = std::make_unique<Para>();
+    nodo->linea = l;
+    nodo->variable = actual.lexeme;
+    avanzar();
+    esperarReservada("en");
+    nodo->iterable = parseExpresion();
     nodo->cuerpo = parseBloque({"fin"});
     esperarReservada("fin");
     return nodo;
@@ -491,11 +681,17 @@ SentPtr Parser::parseFuncion() {
         esInsegura = true;
         avanzar();
     }
+    bool esGlobal = false;
+    if (esReservada("global")) {
+        esGlobal = true;
+        avanzar();
+    }
     if (actual.type != TokenType::Identificador)
         error("se esperaba el nombre de la función");
     auto nodo = std::make_unique<FuncionDef>();
     nodo->linea = l;
     nodo->inseguro = esInsegura;
+    nodo->esGlobal = esGlobal;
     nodo->nombre = actual.lexeme;
     avanzar();
     nodo->genericos = parseParametrosGenericos();
@@ -539,14 +735,8 @@ SentPtr Parser::parseFuncion() {
         avanzar();
         if (actual.type != TokenType::Identificador)
             error("se esperaba un tipo de retorno válido");
-        nodo->tipoRetorno = mapearNombreTipo(actual.lexeme);
-        if (nodo->tipoRetorno == TipoAnotado::Ninguno)
-            error("tipo de retorno no reconocido '" + actual.lexeme + "'");
-        if (nodo->tipoRetorno == TipoAnotado::Objeto)
-            nodo->tipoRetornoClase = parseNombreTipoCalificado();
-        else
-            avanzar();
-        nodo->tipoRetornoArgs = parseArgsTipoGenericos();
+        parseTipoAnotado(nodo->tipoRetorno, nodo->tipoRetornoClase, nodo->tipoRetornoArgs,
+                         nodo->tipoRetornoElemento, nodo->tipoRetornoElementoClase, nodo->tamanosRetornoArreglo);
     }
     parseClausulaDonde(nodo->genericos);
 
@@ -555,13 +745,64 @@ SentPtr Parser::parseFuncion() {
     return nodo;
 }
 
+// fun (p0, p1, ...) ... fin   como EXPRESIÓN (sin nombre).
+// Devuelve un FuncionAnonima cuyo valor es un LatValor de tipo LAT_FUNCION.
+ExprPtr Parser::parseFuncionAnonima() {
+    int l = actual.line;
+    avanzar();  // fun / funcion
+    auto nodo = std::make_unique<FuncionAnonima>();
+    nodo->linea = l;
+
+    esperarDelimitador("(");
+    if (!esDelimitador(")")) {
+        for (;;) {
+            if (esOperador("...")) {
+                nodo->variadico = true;
+                avanzar();
+                break;  // el variádico debe ser el último parámetro
+            }
+            if (actual.type != TokenType::Identificador)
+                error("se esperaba el nombre de un parámetro");
+            ParamFuncion param;
+            param.nombre = actual.lexeme;
+            avanzar();
+            if (esOperador(":")) {
+                avanzar();
+                if (actual.type != TokenType::Identificador)
+                    error("se esperaba un tipo válido después de ':'");
+                parseTipoAnotado(param.tipo, param.tipoClase, param.tipoArgs,
+                                 param.tipoElemento, param.tipoElementoClase, param.tamanosArreglo);
+            }
+            nodo->parametros.push_back(std::move(param));
+            if (esDelimitador(",")) { avanzar(); continue; }
+            break;
+        }
+    }
+    esperarDelimitador(")");
+
+    nodo->cuerpo = parseBloque({"fin"});
+    esperarReservada("fin");
+    return nodo;
+}
+
 SentPtr Parser::parseRetornar() {
     int l = actual.line;
-    avanzar();  // regresar / retornar / ret
+    avanzar();  // regresar / retornar / ret / retorno
     auto nodo = std::make_unique<Retornar>();
     nodo->linea = l;
-    if (!esFinDeLinea() && !esEOF() && !esTerminadorBloque())
-        nodo->valor = parseExpresion();
+    if (!esFinDeLinea() && !esEOF() && !esTerminadorBloque()) {
+        // Uno o más valores de retorno separados por coma (estilo Go).
+        for (;;) {
+            nodo->valores.push_back(parseExpresion());
+            if (esDelimitador(",")) {
+                avanzar();
+                if (esFinDeLinea() || esEOF() || esTerminadorBloque())
+                    error("se esperaba una expresión después de ',' en 'retornar'");
+                continue;
+            }
+            break;
+        }
+    }
     consumirFinDeSentencia();
     return nodo;
 }
@@ -609,6 +850,46 @@ SentPtr Parser::parseVar() {
         }
     }
     error("se esperaba una declaración de variable o asignación válida después de 'var'");
+}
+
+// global nombre = valor    (ver PLAN_MODULOS.md, "no existe 'global' ... no se
+// implementó nunca" -- esta es la implementación real). Solo válida a nivel
+// superior del módulo; AnalizadorSemantico rechaza su uso dentro de una
+// función/método (ver profundidadFuncion en analizador_semantico.cpp).
+SentPtr Parser::parseGlobal() {
+    avanzar();  // consume "global"
+    if (esReservada("fun") || esReservada("funcion")) {
+        auto s = parseFuncion();
+        if (auto* f = dynamic_cast<FuncionDef*>(s.get()))
+            f->esGlobal = true;
+        return s;
+    }
+
+    auto s = parseAsignacionOExpr();
+    if (auto* a = dynamic_cast<Asignacion*>(s.get())) {
+        a->esGlobal = true;
+        consumirFinDeSentencia();
+        return s;
+    } else if (auto* es = dynamic_cast<ExprSentencia*>(s.get())) {
+        if (auto* id = dynamic_cast<Identificador*>(es->expr.get())) {
+            auto a = std::make_unique<Asignacion>();
+            a->linea = es->linea;
+
+            auto destId = std::make_unique<Identificador>();
+            destId->linea = id->linea;
+            destId->nombre = id->nombre;
+            a->destinos.push_back(std::move(destId));
+
+            auto nullVal = std::make_unique<LitNulo>();
+            nullVal->linea = id->linea;
+            a->valores.push_back(std::move(nullVal));
+
+            a->esGlobal = true;
+            consumirFinDeSentencia();
+            return a;
+        }
+    }
+    error("se esperaba una declaración de variable o una función válida después de 'global'");
 }
 
 SentPtr Parser::parseConst() {
@@ -783,14 +1064,14 @@ SentPtr Parser::parseExportar() {
         i->exportado = true;
         return s;
     }
-    if (esReservada("var")) {
+    if (esReservada("var") || esReservada("variable")) {
         if (esDefecto) error("'exportar por defecto' no admite 'var'");
         SentPtr s = parseVar();
         auto* a = static_cast<Asignacion*>(s.get());
         a->exportado = true;
         return s;
     }
-    if (esReservada("const")) {
+    if (esReservada("const") || esReservada("constante")) {
         if (esDefecto) error("'exportar por defecto' no admite 'const'");
         SentPtr s = parseConst();
         auto* a = static_cast<Asignacion*>(s.get());
@@ -918,6 +1199,173 @@ SentPtr Parser::parseInseguro() {
     return nodo;
 }
 
+// ---------------------------------------------------------------------------
+// Hilos al estilo de C# (PLAN_HILOS.md)
+// ---------------------------------------------------------------------------
+
+// hilo nombre(p0, p1, ...) ... fin
+// `nombre` identifica la variable que recibe el manejar del hilo; los
+// parámetros son locales del cuerpo y se inicializan con las expresiones
+// evaluadas en el creador (semántica de "captura por valor" de C#).
+SentPtr Parser::parseHilo() {
+    int l = actual.line;
+    avanzar();  // consume "hilo"
+    if (actual.type != TokenType::Identificador)
+        error("se esperaba el nombre de la variable de hilo después de 'hilo'");
+
+    auto nodo = std::make_unique<HiloDef>();
+    nodo->linea = l;
+    nodo->nombre = actual.lexeme;
+    avanzar();
+
+    auto fn = std::make_unique<FuncionAnonima>();
+    fn->linea = l;
+    if (esDelimitador("(")) {
+        avanzar();
+        if (!esDelimitador(")")) {
+            for (;;) {
+                if (actual.type != TokenType::Identificador)
+                    error("se esperaba el nombre de un parámetro del hilo");
+                ParamFuncion p;
+                p.nombre = actual.lexeme;
+                avanzar();
+                // Argumento del hilo: `hilo t(x) ... fin` captura el valor de
+                // `x` del ámbito creador (captura por valor, como en C#).
+                esperarOperador(":");
+                p.valorInicial = parseExpresion();
+                fn->parametros.push_back(p);
+                if (esDelimitador(",")) { avanzar(); continue; }
+                break;
+            }
+        }
+        esperarDelimitador(")");
+    }
+    fn->cuerpo = parseBloque({"fin"});
+    esperarReservada("fin");
+    nodo->cuerpo = std::move(fn);
+    return nodo;
+}
+
+// esperar expresion  (Thread.Join)
+SentPtr Parser::parseEsperar() {
+    int l = actual.line;
+    avanzar();  // consume "esperar"
+    auto nodo = std::make_unique<Esperar>();
+    nodo->linea = l;
+    nodo->hilo = parseExpresion();
+    consumirFinDeSentencia();
+    return nodo;
+}
+
+// bloquear(expresion) ... fin  (lock)
+SentPtr Parser::parseBloquear() {
+    int l = actual.line;
+    avanzar();  // consume "bloquear"
+    esperarDelimitador("(");
+    auto nodo = std::make_unique<Bloquear>();
+    nodo->linea = l;
+    nodo->cerrojo = parseExpresion();
+    esperarDelimitador(")");
+    nodo->cuerpo = parseBloque({"fin"});
+    esperarReservada("fin");
+    return nodo;
+}
+
+// lanzar expresion
+SentPtr Parser::parseLanzar() {
+    int l = actual.line;
+    avanzar();  // consume "lanzar"
+    auto nodo = std::make_unique<Lanzar>();
+    nodo->linea = l;
+    nodo->excepcion = parseExpresion();
+    consumirFinDeSentencia();
+    return nodo;
+}
+
+// intentar { ... } atrapar (ident : TipoClase?) { ... } [atrapar ...]* [finalmente { ... }] fin
+SentPtr Parser::parseIntentarAtrapar() {
+    int l = actual.line;
+    avanzar();  // consume "intentar"
+    auto nodo = std::make_unique<IntentarAtrapar>();
+    nodo->linea = l;
+
+    // Bloque "intentar": termina en 'atrapar', 'finalmente' o 'fin'.
+    nodo->intento = parseBloque({"atrapar", "finalmente", "fin"});
+
+    // Capturas "atrapar (ident : TipoClase?) { ... }" (una o más).
+    while (esReservada("atrapar")) {
+        avanzar();  // consume "atrapar"
+        esperarDelimitador("(");
+        if (actual.type != TokenType::Identificador)
+            error("se esperaba el nombre de la variable de excepción después de 'atrapar ('");
+        RamaAtrapar rama;
+        rama.variable = actual.lexeme;
+        avanzar();
+        // Anotación opcional de tipo: "atrapar (e: Error)"
+        if (esOperador(":")) {
+            avanzar();
+            if (actual.type != TokenType::Identificador)
+                error("se esperaba un nombre de tipo después de ':' en 'atrapar'");
+            rama.tipoClase = actual.lexeme;
+            avanzar();
+        }
+        esperarDelimitador(")");
+        rama.cuerpo = parseBloque({"atrapar", "finalmente", "fin"});
+        nodo->capturas.push_back(std::move(rama));
+    }
+
+    // Bloque "finalmente" opcional.
+    if (esReservada("finalmente")) {
+        avanzar();
+        nodo->finalmente = parseBloque({"fin"});
+    }
+
+    esperarReservada("fin");
+    return nodo;
+}
+
+// macro nombre(p0, p1, ...) ... fin
+// Los parámetros son nombres sin tipo: reciben expresiones sin evaluar (AST).
+SentPtr Parser::parseMacro() {
+    int l = actual.line;
+    avanzar();  // consume "macro"
+    // El nombre de una macro puede ser un identificador o una palabra
+    // reservada (p.ej. "macro lanzar(x)" define una macro llamada "lanzar",
+    // aunque "lanzar" sea palabra reservada del lenguaje).
+    if (actual.type != TokenType::Identificador && actual.type != TokenType::PalabraReservada)
+        error("se esperaba el nombre de la macro");
+    auto nodo = std::make_unique<MacroDef>();
+    nodo->linea = l;
+    nodo->nombre = actual.lexeme;
+    avanzar();
+    esperarDelimitador("(");
+    if (!esDelimitador(")")) {
+        for (;;) {
+            if (actual.type != TokenType::Identificador)
+                error("se esperaba el nombre de un parámetro de macro");
+            nodo->parametros.push_back(actual.lexeme);
+            avanzar();
+            if (esDelimitador(",")) { avanzar(); continue; }
+            break;
+        }
+    }
+    esperarDelimitador(")");
+    nodo->cuerpo = parseBloque({"fin"});
+    esperarReservada("fin");
+    return nodo;
+}
+
+// quote ... fin: produce una expresion (cuasi-cita) en tiempo de expansion.
+ExprPtr Parser::parseQuote() {
+    int l = actual.line;
+    avanzar();  // consume "quote"
+    auto nodo = std::make_unique<CitaExpr>();
+    nodo->linea = l;
+    nodo->cuerpo = parseBloque({"fin"});
+    esperarReservada("fin");
+    return nodo;
+}
+
 std::vector<ExprPtr> Parser::parseListaExpresiones() {
     std::vector<ExprPtr> v;
     v.push_back(parseExpresion());
@@ -968,24 +1416,17 @@ ExprPtr Parser::parseO() {
 }
 
 ExprPtr Parser::parseY() {
-    ExprPtr e = parseIgualdad();
-    while (esOperador("&&")) { avanzar(); e = mkBinaria("&&", std::move(e), parseIgualdad()); }
-    return e;
-}
-
-ExprPtr Parser::parseIgualdad() {
     ExprPtr e = parseRelacional();
-    while (esOperador("==") || esOperador("!=") || esOperador("~=")) {
-        std::string op = actual.lexeme;
-        avanzar();
-        e = mkBinaria(op, std::move(e), parseRelacional());
-    }
+    while (esOperador("&&")) { avanzar(); e = mkBinaria("&&", std::move(e), parseRelacional()); }
     return e;
 }
 
+// Relacionales e igualdad comparten un solo nivel de precedencia (asociativo
+// por la izquierda), tal como C/Python/Lua: <, >, <=, >=, ~=, == y !=.
 ExprPtr Parser::parseRelacional() {
     ExprPtr e = parseConcatenacion();
-    while (esOperador("<") || esOperador(">") || esOperador("<=") || esOperador(">=")) {
+    while (esOperador("<") || esOperador(">") || esOperador("<=") || esOperador(">=") ||
+           esOperador("==") || esOperador("!=") || esOperador("~=")) {
         std::string op = actual.lexeme;
         avanzar();
         e = mkBinaria(op, std::move(e), parseConcatenacion());
@@ -1005,9 +1446,13 @@ ExprPtr Parser::parseRelacional() {
     return e;
 }
 
+// Asociativa por la derecha: a..b..c == a..(b..c).
 ExprPtr Parser::parseConcatenacion() {
     ExprPtr e = parseAditivo();
-    while (esOperador("..")) { avanzar(); e = mkBinaria("..", std::move(e), parseAditivo()); }
+    if (esOperador("..")) {
+        avanzar();
+        e = mkBinaria("..", std::move(e), parseConcatenacion());
+    }
     return e;
 }
 
@@ -1032,6 +1477,41 @@ ExprPtr Parser::parseMultiplicativo() {
 }
 
 ExprPtr Parser::parseUnario() {
+    // Interpolación de macros: $expr (típicamente dentro de quote).
+    if (esOperador("$")) {
+        int l = actual.line;
+        avanzar();
+        auto i = std::make_unique<InterpolacionExpr>();
+        i->linea = l;
+        i->expresion = parseUnario();
+        return i;
+    }
+    // Símbolo al estilo de Julia: :nombre (equivalente a Symbol). También se
+    // aceptan operadores como símbolo (:+, :*, :==, ...) porque Expr(:binaria,
+    // :+, ...) los usa para construir código. No interfiere con anotaciones de
+    // tipo ni con el ':' de los diccionarios: esos se consumen en sus propios
+    // productores, antes de llegar a parseUnario().
+    auto simboloValido = [&]() {
+        const Token& s = lexer.verSiguiente();
+        // Las palabras reservadas también son símbolos válidos (:macro,
+        // :nulo, :fin, ...), necesarios para Expr(:macro, ...).
+        if (s.type == TokenType::Identificador || s.type == TokenType::PalabraReservada)
+            return true;
+        if (s.type != TokenType::Operador) return false;
+        static const std::set<std::string> operadoresSimbolo = {
+            "+", "-", "*", "/", "%", "^", "!", "==", "!=", "<", ">", "<=", ">=",
+            "&&", "||", ".."};
+        return operadoresSimbolo.count(s.lexeme) != 0;
+    };
+    if (esOperador(":") && simboloValido()) {
+        int l = actual.line;
+        avanzar();
+        auto s = std::make_unique<SimboloExpr>();
+        s->nombre = actual.lexeme;
+        s->linea = l;
+        avanzar();
+        return s;
+    }
     if (esOperador("-")) {
         avanzar();
         auto u = std::make_unique<Unaria>();
@@ -1163,7 +1643,73 @@ ExprPtr Parser::parsePrimario() {
             n->linea = tk.line;
             return n;
         }
+        if (tk.lexeme == "incluir") {
+            // mod = incluir("modulo"): ResolutorModulos::adaptarIncluirComoModulo
+            // lo convierte en un import de namespace.
+            avanzar();
+            esperarDelimitador("(");
+            if (actual.type != TokenType::Cadena)
+                error("se esperaba el nombre del módulo entre comillas dentro de 'incluir(...)'");
+            auto ruta = std::make_unique<LitCadena>();
+            ruta->valor = actual.lexeme;
+            ruta->linea = actual.line;
+            avanzar();
+            esperarDelimitador(")");
+            auto id = std::make_unique<Identificador>();
+            id->nombre = "incluir";
+            id->linea = tk.line;
+            auto llamada = std::make_unique<Llamada>();
+            llamada->linea = tk.line;
+            llamada->destino = std::move(id);
+            llamada->argumentos.push_back(std::move(ruta));
+            return llamada;
+        }
+        if (tk.lexeme == "fun" || tk.lexeme == "funcion")
+            return parseFuncionAnonima();
+        if (tk.lexeme == "quote")
+            return parseQuote();
+        // `enum` es un pseudo-espacio de nombres usado solo como objetivo de
+        // `enum.valores(Tipo)`; por si mismo no es un valor expresable.
+        if (tk.lexeme == "enum") {
+            avanzar();
+            auto n = std::make_unique<Identificador>();
+            n->nombre = "enum";
+            n->linea = tk.line;
+            return n;
+        }
         error("expresión inesperada: palabra reservada '" + tk.lexeme + "'");
+    }
+
+    // @macro arg0, arg1, ... — los argumentos se parsean como expresiones
+    // pero NO se evalúan: se entregan como AST al cuerpo de la macro.
+    if (esOperador("@")) {
+        avanzar();
+        if (actual.type != TokenType::Identificador && actual.type != TokenType::PalabraReservada)
+            error("se esperaba el nombre de la macro después de '@'");
+        auto m = std::make_unique<MacroInvocacion>();
+        m->linea = tk.line;
+        m->nombre = actual.lexeme;
+        avanzar();
+        if (esDelimitador("(")) {
+            // Forma opcional con paréntesis: @macro(a, b)
+            avanzar();
+            if (!esDelimitador(")")) {
+                m->argumentos = parseListaExpresiones();
+            }
+            esperarDelimitador(")");
+        } else if (!esFinDeLinea() && !esEOF() && !esTerminadorBloque() &&
+                   !esDelimitador(")") && !esDelimitador("]") && !esDelimitador("}") &&
+                   !esOperador("=") && !esDelimitador(",")) {
+            // Forma Julia: @macro expr (un argumento) o @macro a, b (varios).
+            // parseExpresion absorbe los operadores, así que "@mostrar 2 + 2"
+            // es una sola expresión, no tres argumentos.
+            m->argumentos.push_back(parseExpresion());
+            while (esDelimitador(",")) {
+                avanzar();
+                m->argumentos.push_back(parseExpresion());
+            }
+        }
+        return m;
     }
 
     if (tk.type == TokenType::Identificador) {
@@ -1260,10 +1806,37 @@ ExprPtr Parser::parseNuevo() {
     avanzar(); // consume 'nuevo'
     if (actual.type != TokenType::Identificador)
         error("se esperaba el nombre de la clase después de 'nuevo'");
+
     auto nodo = std::make_unique<NuevoExpr>();
     nodo->linea = l;
-    nodo->clase = parseNombreTipoCalificado();
-    nodo->tipoArgs = parseArgsTipoGenericos();
+
+    // Detectar "nuevo tipo[tamano]" (arreglo fijo) vs "nuevo Clase(...)".
+    TipoAnotado base = mapearNombreTipo(actual.lexeme);
+    std::string nombreTipo;
+    if (base == TipoAnotado::Objeto)
+        nombreTipo = parseNombreTipoCalificado();
+    else {
+        nombreTipo = actual.lexeme;
+        avanzar();
+    }
+    std::vector<std::string> tipoArgs = parseArgsTipoGenericos();
+
+    if (esDelimitador("[")) {
+        nodo->esArreglo = true;
+        nodo->clase = nombreTipo;
+        nodo->tipoArgs = tipoArgs;
+        nodo->tipoElemento = base;
+        nodo->tipoElementoClase = (base == TipoAnotado::Objeto) ? nombreTipo : "";
+        while (esDelimitador("[")) {
+            avanzar(); // consume '['
+            nodo->tamanosArreglo.push_back(parseExpresion());
+            esperarDelimitador("]");
+        }
+        return nodo;
+    }
+
+    nodo->clase = nombreTipo;
+    nodo->tipoArgs = tipoArgs;
     esperarDelimitador("(");
     saltarNuevasLineas();
     if (!esDelimitador(")")) {
@@ -1306,17 +1879,9 @@ CampoDef Parser::parseCampoDef() {
     c.linea = actual.line;
     avanzar();
     esperarOperador(":");
-    // Leer tipo: puede ser nombre de tipo primitivo o nombre de clase
     if (actual.type != TokenType::Identificador)
         error("se esperaba un tipo después de ':' en la declaración de campo");
-    std::string tipoLex = actual.lexeme;
-    c.tipoAnotado = mapearNombreTipo(tipoLex);
-    if (c.tipoAnotado == TipoAnotado::Objeto)
-        c.tipoClase = parseNombreTipoCalificado();
-    else
-        avanzar();
-    // PLAN_GENERICOS.md: azúcar "lista<T>"/"dic<K, V>" además de "Clase<T>".
-    c.tipoArgs = parseArgsTipoGenericos();
+    parseTipoAnotado(c.tipoAnotado, c.tipoClase, c.tipoArgs, c.tipoElemento, c.tipoElementoClase, c.tamanosArreglo);
     if (esOperador("=")) {
         avanzar();
         c.valorDefecto = parseExpresion();
@@ -1358,15 +1923,8 @@ MetodoDef Parser::parseMetodoDef(const std::string& nombreClase, bool fuerzaAbst
                 avanzar();
                 if (actual.type != TokenType::Identificador)
                     error("se esperaba un tipo de parámetro válido");
-                param.tipo = mapearNombreTipo(actual.lexeme);
-                if (param.tipo == TipoAnotado::Ninguno)
-                    error("tipo no reconocido '" + actual.lexeme + "'");
-                if (param.tipo == TipoAnotado::Objeto)
-                    param.tipoClase = parseNombreTipoCalificado();
-                else
-                    avanzar();
-                // PLAN_GENERICOS.md: azúcar "lista<T>"/"dic<K, V>" además de "Clase<T>".
-                param.tipoArgs = parseArgsTipoGenericos();
+                parseTipoAnotado(param.tipo, param.tipoClase, param.tipoArgs,
+                                 param.tipoElemento, param.tipoElementoClase, param.tamanosArreglo);
             }
             m.parametros.push_back(std::move(param));
             if (esDelimitador(",")) { avanzar(); continue; }
@@ -1380,12 +1938,8 @@ MetodoDef Parser::parseMetodoDef(const std::string& nombreClase, bool fuerzaAbst
         avanzar();
         if (actual.type != TokenType::Identificador)
             error("se esperaba un tipo de retorno válido");
-        m.tipoRetorno = mapearNombreTipo(actual.lexeme);
-        if (m.tipoRetorno == TipoAnotado::Objeto)
-            m.tipoRetornoClase = parseNombreTipoCalificado();
-        else
-            avanzar();
-        m.tipoRetornoArgs = parseArgsTipoGenericos();
+        parseTipoAnotado(m.tipoRetorno, m.tipoRetornoClase, m.tipoRetornoArgs,
+                         m.tipoRetornoElemento, m.tipoRetornoElementoClase, m.tamanosRetornoArreglo);
     }
     parseClausulaDonde(m.genericos);
 
@@ -1451,9 +2005,9 @@ SentPtr Parser::parseClase(bool esAbstracta) {
         bool esEstatico = false;
         bool esAbstractoMiembro = false;
 
-        if (esReservada("publico")) { acceso = ModificadorAcceso::Publico; avanzar(); }
-        else if (esReservada("privado")) { acceso = ModificadorAcceso::Privado; avanzar(); }
-        else if (esReservada("protegido")) { acceso = ModificadorAcceso::Protegido; avanzar(); }
+        if (esReservada("publico") || esReservada("pub")) { acceso = ModificadorAcceso::Publico; avanzar(); }
+        else if (esReservada("privado") || esReservada("priv")) { acceso = ModificadorAcceso::Privado; avanzar(); }
+        else if (esReservada("protegido") || esReservada("prot")) { acceso = ModificadorAcceso::Protegido; avanzar(); }
 
         if (esReservada("estatico")) { esEstatico = true; avanzar(); }
         if (esReservada("abstracto")) { esAbstractoMiembro = true; avanzar(); }
@@ -1503,8 +2057,8 @@ SentPtr Parser::parseEstructura() {
         // No admite 'protegido' ni 'abstracto' por diseño
         ModificadorAcceso acceso = ModificadorAcceso::Publico;
         bool esEstatico = false;
-        if (esReservada("publico")) { acceso = ModificadorAcceso::Publico; avanzar(); }
-        else if (esReservada("privado")) { acceso = ModificadorAcceso::Privado; avanzar(); }
+        if (esReservada("publico") || esReservada("pub")) { acceso = ModificadorAcceso::Publico; avanzar(); }
+        else if (esReservada("privado") || esReservada("priv")) { acceso = ModificadorAcceso::Privado; avanzar(); }
         if (esReservada("estatico")) { esEstatico = true; avanzar(); }
 
         if (esReservada("funcion") || esReservada("fun")) {
@@ -1558,5 +2112,67 @@ SentPtr Parser::parseInterfaz() {
     nodo->nombre = nombre;
     nodo->genericos = std::move(genericos);
     nodo->metodos = std::move(metodos);
+    return nodo;
+}
+
+SentPtr Parser::parseEnum() {
+    int l = actual.line;
+    avanzar();  // consume 'enum'
+    if (actual.type != TokenType::Identificador)
+        error("se esperaba el nombre del enumerador después de 'enum'");
+
+    auto nodo = std::make_unique<EnumDef>();
+    nodo->linea = l;
+    nodo->nombre = actual.lexeme;
+    avanzar();
+
+    // El ':' despues del nombre es opcional (la sintaxis lo muestra, pero no
+    // aporta informacion; se consume si esta presente).
+    if (esOperador(":"))
+        avanzar();
+
+    saltarNuevasLineas();
+
+    long long siguienteValor = 0;
+    while (!esReservada("fin") && !esEOF()) {
+        if (actual.type != TokenType::Identificador)
+            error("se esperaba el nombre de un miembro del enumerador");
+
+        EnumMiembro miembro;
+        miembro.nombre = actual.lexeme;
+        avanzar();
+
+        bool negativo = false;
+        if (esOperador("=")) {
+            avanzar();
+            if (esOperador("-")) {
+                negativo = true;
+                avanzar();
+            }
+            if (actual.type != TokenType::Entero)
+                error("se esperaba un valor entero para el miembro '" + miembro.nombre + "'");
+            miembro.valor = std::stoll(actual.lexeme);
+            if (negativo) miembro.valor = -miembro.valor;
+            miembro.tieneValor = true;
+            siguienteValor = miembro.valor + 1;
+            avanzar();
+        } else {
+            miembro.valor = siguienteValor;
+            miembro.tieneValor = false;
+            siguienteValor++;
+        }
+
+        nodo->miembros.push_back(std::move(miembro));
+
+        saltarNuevasLineas();
+        if (esDelimitador(",")) {
+            avanzar();
+            saltarNuevasLineas();
+            continue;
+        }
+        break;
+    }
+
+    esperarReservada("fin");
     return nodo;
 }

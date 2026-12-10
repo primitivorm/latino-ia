@@ -9,9 +9,17 @@
 #include <string>
 #include <vector>
 
+#include "perfil.h"
+
 struct OpcionesC {
     // Carpeta del runtime (latino.h / latino.c). Vacío = usar LATINO_RUNTIME_DIR.
     std::string runtimeDir;
+    // Ajustes del perfil de compilación (fases P1/P5 de
+    // input/PLAN_MANEJADOR_PAQUETES.md). La CLI legada mantiene el
+    // comportamiento histórico (`AjustesPerfil::aplicarPerfil == false`);
+    // el manejador de paquetes usa `ajustesDePerfil()` y obtiene -O*/-g o
+    // /O*/Zi/DEBUG/Fd (ver banderas_compilacion.h).
+    AjustesPerfil perfil;
     // PLAN_FFI.md (F5): bibliotecas nombradas por "externo enlazar \"lib\"".
     // En MSVC no se usan (el propio .c ya lleva "#pragma comment(lib,...)");
     // en GNU/Clang se agregan como "-l<lib>" a la línea de enlace.

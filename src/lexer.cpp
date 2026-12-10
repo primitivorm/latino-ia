@@ -60,6 +60,15 @@ void Lexer::skipEspaciosYComentarios() {
     }
 }
 
+Token Lexer::verSiguiente() {
+    int pos = currentPosition;
+    int linea = currentLine;
+    Token t = getNextToken();
+    currentPosition = pos;
+    currentLine = linea;
+    return t;
+}
+
 Token Lexer::getNextToken() {
     skipEspaciosYComentarios();
 
@@ -116,15 +125,25 @@ Token Lexer::getNextToken() {
     }
 
     // Cadena: admite comillas dobles (") y simples ('). El lexema NO incluye
-    // las comillas. Las secuencias de escape (\n, \", \\, ...) se conservan tal cual.
+    // las comillas. Las secuencias de escape (\n, \", \\, ...) se conservan tal
+    // cual (las decodifica lat_cadena() en runtime, ver runtime/latino.c).
+    // Un salto de línea real sin escapar dentro de la cadena NO la termina:
+    // permite cadenas multilínea (el literal se extiende hasta la comilla de
+    // cierre, que puede estar varias líneas más abajo); solo el fin de
+    // archivo deja la cadena sin terminar.
     if (c == '"' || c == '\'') {
         char quote = c;
         std::string lexeme;
         for (;;) {
             char ch = getNextChar();
-            if (ch == '\0' || ch == '\n') {
+            if (ch == '\0') {
                 reportError("Cadena de caracteres no terminada", startLine);
                 return Token{TokenType::FinDeArchivo, "", startLine};
+            }
+            if (ch == '\n') {
+                currentLine++;
+                lexeme += ch;
+                continue;
             }
             if (ch == '\\') {
                 char esc = getNextChar();
@@ -132,6 +151,7 @@ Token Lexer::getNextToken() {
                     reportError("Cadena de caracteres no terminada", startLine);
                     return Token{TokenType::FinDeArchivo, "", startLine};
                 }
+                if (esc == '\n') currentLine++;
                 lexeme += '\\';
                 lexeme += esc;
                 continue;
@@ -197,6 +217,10 @@ Token Lexer::getNextToken() {
             return Token{TokenType::Operador, ".", startLine};
         case '?':
             return Token{TokenType::Operador, "?", startLine};
+        case '@':
+            return Token{TokenType::Operador, "@", startLine};
+        case '$':
+            return Token{TokenType::Operador, "$", startLine};
         case ':':
             if (peekChar() == ':') { getNextChar(); return Token{TokenType::Operador, "::", startLine}; }
             return Token{TokenType::Operador, ":", startLine};
@@ -214,14 +238,14 @@ bool Lexer::esPalabraReservada(const std::string& palabra) const {
     static const std::set<std::string> palabrasReservadas = {
         // Existentes
         "caso", "cierto", "verdadero", "defecto", "otro", "desde", "elegir", "falso", "fin",
-        "funcion", "fun", "global", "hasta", "incluir", "mientras", "nulo", "para", "repetir",
-        "regresar", "retornar", "ret", "romper", "si", "sino", "osi",
-        "var", "const",
+        "funcion", "fun", "global", "hasta", "incluir", "mientras", "nulo", "para", "en", "repetir",
+        "regresar", "retornar", "ret", "retorno", "romper", "si", "sino", "osi",
+        "var", "variable", "const", "constante",
         // Nuevas palabras reservadas para POO (PLAN_POO.md)
         "clase", "estructura", "interfaz",
         "nuevo", "este", "base",
         "extiende", "implementa",
-        "publico", "privado", "protegido",
+        "publico", "privado", "protegido", "pub", "priv", "prot",
         "abstracto", "estatico", "sobreescribir",
         "es",
         // Nuevas palabras reservadas para módulos (PLAN_MODULOS.md)
@@ -229,7 +253,15 @@ bool Lexer::esPalabraReservada(const std::string& palabra) const {
         // Nueva palabra reservada para genéricos (PLAN_GENERICOS.md)
         "donde",
         // Nuevas palabras reservadas para FFI con C (PLAN_FFI.md)
-        "externo", "enlazar", "inseguro"
+        "externo", "enlazar", "inseguro",
+        // Nuevas palabras reservadas para macros (PLAN_MACROS.md)
+        "macro", "quote",
+        // Nuevas palabras reservadas para hilos (PLAN_HILOS.md)
+        "hilo", "esperar", "bloquear",
+        // Nueva palabra reservada para enumeradores: enum Nombre: ... fin
+        "enum",
+        // Excepciones (input/PLAN_EXCEPCIONES.md)
+        "lanzar", "intentar", "atrapar", "finalmente"
     };
 
     return palabrasReservadas.count(palabra) > 0;

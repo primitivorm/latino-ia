@@ -271,6 +271,23 @@ public:
     // una función de linkage interno sin cuerpo es IR inválido.
     llvm::Function* declararFuncion(FuncionDef& f, llvm::Module& modulo);
 
+    void recolectarAnonimas(Programa& programa);
+    void recolectarAnonimasLista(const ListaSent& cuerpo);
+    void recolectarAnonimasEnSentencia(Sentencia* s);
+    void recolectarAnonimasEnExpresion(Expresion* e);
+    void registrarAnonima(FuncionAnonima* f);
+    llvm::Function* declararFuncionAnonima(FuncionAnonima& f, llvm::Module& modulo);
+    void genFuncionAnonima(FuncionAnonima& f, llvm::Module& modulo);
+
+    // PLAN_HILOS.md: trampolín `ptr @..._hilo(ptr %args)` con la firma que
+    // espera lat_hilo_crear. Copia los LatValor de LatHiloArgs a las celdas
+    // de los parámetros de la anónima y ejecuta su cuerpo con un marco de
+    // raíces propio, igual que GeneradorC::genFuncionAnonima_hilo.
+    llvm::Function* declararTrampolinHilo(FuncionAnonima& f, llvm::Module& modulo);
+    void genTrampolinHilo(FuncionAnonima& f, llvm::Module& modulo);
+    void genHilo(HiloDef& h, llvm::IRBuilder<>& builder, llvm::Module& modulo,
+                 const std::unordered_map<std::string, llvm::Value*>& variables);
+
     // (Fase L8) Registra en las tablas internas clases_/estructuras_/
     // interfaces_ cada ClaseDef/EstructuraDef/InterfazDef de nivel superior
     // de 'programa' -- equivalente a GeneradorC::recolectarTipos. Debe
@@ -460,6 +477,47 @@ private:
     };
     std::unordered_map<std::string, InfoFuncionUsuario> funciones_;
 
+    // Wrappers con firma uniforme (ptr sret %ret, i32 %nargs, ptr %args)
+    // -- compatible con LatFnLLVM -- que envuelven cada función de usuario
+    // para que pueda pasarse como valor (almacenarse en diccionarios/listas/
+    // variables y llamarse vía lat_llamar_funcion_llvm_args /
+    // lat_obj_llamar_metodo_llvm_args) sin romper la ABI. Las funciones
+    // anónimas YA tienen esta firma nativa (ver declararFuncionAnonima);
+    // solo las funciones de usuario necesitan el wrapper.
+    std::unordered_map<std::string, llvm::Function*> wrappersFuncion_;
+
+    // Devuelve (creando si es necesario) un wrapper LLVM con firma
+    // (ptr sret %ret, i32 %nargs, ptr %args) para la función de usuario
+    // 'info', que carga los parámetros del array 'args' y llama a
+    // 'info.fn' con su firma real (ptr sret, ptr param0, ...). Idempotente.
+    llvm::Function* obtenerWrapperFuncion(const std::string& nombre, const InfoFuncionUsuario& info,
+                                          llvm::Module& modulo);
+
+    std::vector<FuncionAnonima*> anonimas_;
+    std::unordered_map<FuncionAnonima*, size_t> indicesAnonimas_;
+    std::unordered_map<FuncionAnonima*, llvm::Function*> funcionesAnonimas_;
+
+    // PLAN_HILOS.md: trampolines con firma nativa de hilo (ptr(ptr)) para cada
+    // cuerpo de `hilo nombre(...) ... fin`. Se declaran en la misma pasada que
+    // las anónimas, porque el main puede crear hilos antes de definirlas.
+    std::unordered_map<FuncionAnonima*, llvm::Function*> trampolinesHilo_;
+    std::set<FuncionAnonima*> cuerposHilo_;
+    // PLAN_HILOS: bloque de salida del trampolín en construcción, usado por
+    // `retornar` dentro de un cuerpo de hilo.
+    llvm::BasicBlock* finTrampolinHilo_ = nullptr;
+
+    // PLAN_HILOS: celdas de los cerrojos tomados por `bloquear`, para soltarlos
+    // también en las rutas de `retornar`.
+    std::vector<llvm::Value*> bloqueosActivos_;
+    // Número de cerrojos activos al entrar en cada bucle (ver GeneradorC).
+    std::vector<size_t> bloqueosPorBucle_;
+    void emitirLiberarBloqueos(llvm::IRBuilder<>& builder, llvm::Module& modulo,
+                              size_t desde = 0);
+    // Registra la entrada/salida de un bucle junto con su bloque de salida:
+    // un `romper` libera solo los cerrojos tomados dentro del bucle actual.
+    void entrarBucle(llvm::BasicBlock* salida);
+    void salirBucle();
+
     // Nombre de variable de nivel superior -> celda global real (ver
     // declararGlobales arriba). genFuncion/genMetodo/generar() insertan
     // estas entradas en su propio 'variables' local ANTES de sus propios
@@ -468,6 +526,26 @@ private:
     // AnalizadorSemantico -- un parámetro/local con el mismo nombre oculta
     // la global dentro de esa función/método, nunca la muta.
     std::unordered_map<std::string, llvm::Value*> globales_;
+
+    // PLAN_PERF: API de registro/raíces del runtime. Todas reciben el
+    // IRBuilder actual; el marco se empuja al entrar a una función y se saca
+    // en todos sus retornos (incluidos los implícitos).
+    llvm::Value* celdaRecogerNulo(llvm::Function* fn, llvm::Module& modulo);
+    void emitirMarcoRaices(llvm::IRBuilder<>& builder, llvm::Module& modulo,
+                           const std::vector<llvm::Value*>& celdas);
+    void emitirSacarRaices(llvm::IRBuilder<>& builder, llvm::Module& modulo);
+    void emitirRecoger(llvm::IRBuilder<>& builder, llvm::Module& modulo, llvm::Value* celda);
+    void emitirRecogerNulo(llvm::IRBuilder<>& builder, llvm::Module& modulo);
+    void emitirTemporal(llvm::IRBuilder<>& builder, llvm::Module& modulo, llvm::Value* celda);
+    void emitirSacarTemporal(llvm::IRBuilder<>& builder, llvm::Module& modulo);
+
+    // Nombres declarados "global" a nivel superior (Asignacion::esGlobal,
+    // ver recolectarGlobalesExplicitos) -- genFuncion/genMetodo los excluyen
+    // del hoisting de locales (recolectarVariables) para que una asignación
+    // a ese nombre dentro del cuerpo mute la GlobalVariable real en vez de
+    // sombrearla con un alloca local, a diferencia de cualquier otra
+    // variable de nivel superior (ver el comentario de globales_ arriba).
+    std::set<std::string> globalesExplicitos_;
 
     // (Fase L6) Celda de retorno (el parámetro sret) de la función que
     // genFuncion esté traduciendo en este momento; nullptr fuera de la
@@ -481,6 +559,7 @@ private:
     std::unordered_map<std::string, ClaseDef*> clases_;
     std::unordered_map<std::string, EstructuraDef*> estructuras_;
     std::unordered_map<std::string, InterfazDef*> interfaces_;
+    std::unordered_map<std::string, EnumDef*> enumeradores_;
 
     // (Fase L8) Nombre de la clase/estructura y de la clase padre (vacío si
     // no hay o es una estructura) que genMetodo/genClase/genEstructura están

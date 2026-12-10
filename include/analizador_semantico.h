@@ -50,6 +50,7 @@ public:
     void visitar(ListaLiteral&) override;
     void visitar(DiccionarioLiteral&) override;
     void visitar(VarArgs&) override;
+    void visitar(FuncionAnonima&) override;  // función anónima como expresión
     void visitar(NuevoExpr&) override;
     void visitar(EsExpr&) override;
     void visitar(AccesoEste&) override;
@@ -62,6 +63,7 @@ public:
     void visitar(Si&) override;
     void visitar(Elegir&) override;
     void visitar(Desde&) override;
+    void visitar(Para&) override;
     void visitar(Mientras&) override;
     void visitar(Repetir&) override;
     void visitar(Romper&) override;
@@ -70,8 +72,14 @@ public:
     void visitar(ClaseDef&) override;
     void visitar(EstructuraDef&) override;
     void visitar(InterfazDef&) override;
+    void visitar(EnumDef&) override;  // enumeradores
     void visitar(Retornar&) override;
     void visitar(InseguroBloque&) override;  // PLAN_FFI.md (F4)
+    void visitar(HiloDef&) override;         // PLAN_HILOS.md
+    void visitar(Esperar&) override;
+    void visitar(Bloquear&) override;
+    void visitar(Lanzar&) override;         // PLAN_EXCEPCIONES.md
+    void visitar(IntentarAtrapar&) override; // PLAN_EXCEPCIONES.md
 
 private:
     struct InfoFuncion {
@@ -109,12 +117,25 @@ private:
     // de acceso del Reto 6 solo cuando hay certeza razonable, nunca inventar
     // un tipo. Se empuja/saca junto con 'ambitos' en entrarAmbito/salirAmbito.
     std::vector<std::unordered_map<std::string, std::string>> clasesVariable;
+    // Arreglos fijos tipados: tipo/clase de elemento por variable (mejor esfuerzo).
+    std::vector<std::unordered_map<std::string, TipoAnotado>> tiposElementoVariable;
+    std::vector<std::unordered_map<std::string, std::string>> clasesElementoVariable;
     std::unordered_map<std::string, InfoFuncion> funciones;
     // PLAN_FFI.md (F4): tabla separada de funciones "externo" -- un nombre no
     // puede estar a la vez en `funciones` y en `funcionesExternas` (ver
     // recolectarFunciones, que detecta la colisión en cualquier orden de
     // declaración dentro del mismo Programa).
     std::unordered_map<std::string, InfoFuncionExterna> funcionesExternas;
+    // Enumeradores: nombre del tipo -> informacion del enumerador.
+    struct EnumMiembroInfo {
+        std::string nombre;
+        long long valor = 0;
+    };
+    struct EnumInfo {
+        std::vector<EnumMiembroInfo> miembros;
+        int linea = 0;
+    };
+    std::unordered_map<std::string, EnumInfo> enums;
     std::unordered_set<std::string> constantes;
     std::vector<ErrorSemantico> errores;
 
@@ -174,18 +195,26 @@ private:
 
     void entrarAmbito();
     void salirAmbito();
-    void declararVariable(const std::string& nombre, TipoAnotado tipo, int linea, bool esConst = false);
+    void declararVariable(const std::string& nombre, TipoAnotado tipo, int linea, bool esConst = false,
+                          TipoAnotado tipoElemento = TipoAnotado::Ninguno,
+                          const std::string& claseElemento = "");
     bool estaDeclarada(const std::string& nombre) const;
     void usarIdentificador(const std::string& nombre, int linea);
     bool esIncorporada(const std::string& nombre) const;
     bool esLibreria(const std::string& nombre) const;
     void recolectarFunciones(Programa& programa);
     void recolectarTipos(Programa& programa);
+    void recolectarEnums(Programa& programa);  // enumeradores
     void analizarBloque(ListaSent& cuerpo);
     void analizarMetodo(MetodoDef& metodo);
     void validarTipoObjeto(TipoAnotado tipo, const std::string& clase, int linea);
+    void validarTipoAnotadoCompleto(TipoAnotado tipo, const std::string& tipoClase,
+                                    TipoAnotado tipoElemento, const std::string& tipoElementoClase,
+                                    int linea);
     bool estaTipoDefinido(const std::string& nombre) const;
     const InfoTipo* obtenerTipo(const std::string& nombre) const;
+    bool estaEnumDefinida(const std::string& nombre) const;
+    const EnumInfo* obtenerEnum(const std::string& nombre) const;
     void agregarError(int linea, const std::string& mensaje);
 
     // --- Genéricos (PLAN_GENERICOS.md) -------------------------------------
@@ -195,6 +224,9 @@ private:
     void entrarGenericos(const std::vector<ParametroGenerico>& genericos);
     void salirGenericos();
     bool esGenericoActivo(const std::string& nombre) const;
+    TipoAnotado tipoElementoDeVariable(const std::string& nombre) const;
+    std::string claseElementoDeVariable(const std::string& nombre) const;
+    void registrarElementoVariable(const std::string& nombre, TipoAnotado tipoElemento, const std::string& claseElemento);
 
     // Verifica que el tipo concreto `concreto` (nombre de tipo primitivo o de
     // clase/estructura) satisfaga los bounds de `g`. No hace nada si `g` no

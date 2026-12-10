@@ -1,11 +1,10 @@
 # elegir (switch case) (SINTAXIS.md sección VI)
-calificacion = 'B'
+# Soporta casos múltiples como una sola opción: caso 'B', 'C':
+calificacion = 'C'
 elegir(calificacion)
     caso 'A':
         escribir("Excelente!.")
-    caso 'B':
-        escribir("Bien echo!.")
-    caso 'C':
+    caso 'B', 'C':
         escribir("Bien echo!.")
     caso 'D':
         escribir("Todavia pasas.")

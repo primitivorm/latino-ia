@@ -1,0 +1,39 @@
+clase Error
+    fun Error(mensaje: cadena)
+        este.mensaje = mensaje
+    fin
+fin
+
+clase OtroError
+fin
+
+funcion provocarError()
+    lanzar nuevo Error("Algo salio mal")
+fin
+
+intentar
+    provocarError()
+atrapar (e: OtroError)
+    escribir("Captura de tipo incorrecto")
+atrapar (e: Error)
+    escribir("Capturado: " .. e.mensaje)
+atrapar (e)
+    escribir("Captura generica incorrecta")
+finalmente
+    escribir("Finalmente")
+fin
+
+intentar
+    escribir("Intento normal")
+finalmente
+    escribir("Finalmente normal")
+fin
+
+escribir("Continuando")
+
+#salida:
+# Capturado: Algo salio mal
+# Finalmente
+# Intento normal
+# Finalmente normal
+# Continuando

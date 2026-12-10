@@ -10,7 +10,7 @@ La especificación completa del lenguaje vive en [SINTAXIS.md](SINTAXIS.md).
 ## Pipeline de compilación
 
 ```
-archivo.lat → Lexer → Parser (AST) → Análisis semántico → Generación C → compilador C → ejecutable
+archivo.lat → Lexer → Parser (AST) → resolución de módulos/inclusiones → expansión de macros → Análisis semántico → Generación C/LLVM → ejecutable
 ```
 
 El código C generado enlaza con `runtime/latino.c` y las librerías de `runtime/libs/`.
@@ -19,13 +19,13 @@ El código C generado enlaza con `runtime/latino.c` y las librerías de `runtime
 
 | Carpeta / archivo | Contenido |
 |---|---|
-| `src/` | Compilador: `lexer.cpp`, `parser.cpp`, `ast.cpp`, `analizador_semantico.cpp`, `compiler.cpp`, `main.cpp` |
-| `include/` | Cabeceras del compilador |
+| `src/` | Compilador: `lexer.cpp`, `parser.cpp`, `ast.cpp`, `expandidor_macros.cpp`, `impresor_fuente.cpp`, `analizador_semantico.cpp`, `compiler.cpp`, `compiler_llvm.cpp`, `driver_compilacion.cpp`, `ejecutor_proceso.cpp`, `banderas_compilacion.cpp`, `yaml_latino.cpp`, `manifiesto.cpp`, `manejador_paquetes.cpp`, `manejador_paquetes_produccion.cpp`, `main.cpp` |
+| `include/` | Cabeceras del compilador (incluye `perfil.h`, `driver_compilacion.h`, `ejecutor_proceso.h`, `banderas_compilacion.h`, `yaml_latino.h`, `manifiesto.h` y `manejador_paquetes.h`) |
 | `runtime/latino.c/.h` | Runtime base: tipos dinámicos, aritmética, IO, memoria ref-contada |
 | `runtime/libs/` | Librerías estándar en C: `cadena`, `lista`, `dic`, `mate`, `sis`, `archivo`, `paquete` |
-| `ejemplos/` | Programas `.lat` con anotación `#salida:` para pruebas E2E |
+| `ejemplos/` | Programas `.lat` con anotación `#salida:` para pruebas E2E, más `ejemplos/proyecto_hola/` (proyecto de muestra del manejador de paquetes) |
 | `tests/` | Suites de prueba unitarias y E2E (CTest) |
-| `input/` | Planes de trabajo (`PLAN_BASE.md`, `PLAN_LIBS.md`, `PLAN_POO.md`, `PLAN_LLVM.md`) |
+| `input/` | Planes de trabajo (`PLAN_BASE.md`, `PLAN_LIBS.md`, `PLAN_POO.md`, `PLAN_LLVM.md`, `PLAN_MACROS.md`, `PLAN_HILOS.md`, `PLAN_EXCEPCIONES.md`, `PLAN_MANEJADOR_PAQUETES.md`) |
 
 ## Cómo construir
 
@@ -69,21 +69,46 @@ escriben el objeto/`.c` temporal de cada compilación en una ruta fija
 el mismo archivo temporal entre sí y producen fallos aleatorios (hallazgo
 real de la Fase L11 de `PLAN_LLVM.md`).
 
+### Gate de memoria (Valgrind)
+
+`tools/valgrind.sh` compila ejemplos con los backends disponibles del build
+indicado y ejecuta cada binario bajo Valgrind con
+`--errors-for-leak-kinds=definite,indirect --error-exitcode=99`:
+
+```bash
+cmake -S . -B build-valgrind -DCMAKE_BUILD_TYPE=Debug -DLATINO_LLVM_BACKEND=OFF
+cmake --build build-valgrind -j 4
+tools/valgrind.sh                                   # ejemplos curados, backend C
+BUILD=build-llvm tools/valgrind.sh                  # C + LLVM (si está habilitado)
+BACKEND=llvm BUILD=build-llvm tools/valgrind.sh     # solo LLVM
+tools/valgrind.sh ejemplos/hola.lat --estres 10000  # caso concreto + estrés
+tools/valgrind.sh --build                           # configura/compila antes
+```
+
+El script no usa `--trace-children` (no instrumenta a `gcc`/`clang`) y carga
+las supresiones de `tests/valgrind.supp`, que cubren solo *still reachable* de
+LLVM/glibc, nunca fugas del runtime. Ver `input/PLAN_PERF.md`.
+
 Suites de prueba disponibles:
 
 | Suite | Qué cubre |
 |---|---|
+| `test_runtime_rango` | Valor runtime lazy `rango`, conversión `lista.a_lista` y errores de entrada/materialización |
+| `test_runtime_memoria` | Contrato de memoria del runtime (PLAN_PERF): registro de bloques, raíces, temporales, ciclos y `lat_liberar_todo` |
 | `test_lexer` | Tokenización |
 | `test_parser` | Árbol AST |
 | `test_ast` | Nodos del AST |
 | `test_semantico` | Análisis semántico |
 | `test_codegen` | Generación de código C |
+| `test_funciones_anonimas_e2e` | Funciones anónimas en los backends C y LLVM, incluidas llamadas desde variables/listas/diccionarios, funciones almacenadas en diccionarios (callables/triggers) y acceso `.longitud()` a listas y diccionarios |
+| `test_codegen` / `test_codegen_llvm` | Codegen de `retornar v1, v2` (empaque en `lat_lista_de_args`), asignación múltiple `a, b = f()` (desempaque con `lat_desempaquetar_elem`) y retorno sin valor (`lat_nulo`) |
 | `test_tipado` | Tipado gradual opcional (Fase 27) |
 | `test_poo` | Parser/semántico/codegen de POO: clases, herencia, interfaces (Fase 28) |
 | `test_poo_e2e` | Programas POO completos (Fase 28) |
 | `test_genericos` | Parser/semántico/codegen de genéricos: `<T>`, bounds, `donde`, turbofish (Fase 31) |
 | `test_genericos_e2e` | Programas completos con genéricos, incluida interacción con módulos (Fase 31) |
 | `test_e2e` | Programas completos en `ejemplos/` |
+| `test_principal_e2e` | Invocación de `principal(argc, argv)` y el alias `inicio` en C y LLVM |
 | `test_funciones_base` | Funciones built-in (`tipo`, `acadena`, etc.) |
 | `test_incluir` | Sistema de inclusión textual (`incluir "archivo.lat"`) |
 | `test_modulos` | Resolución unitaria de `exportar`/`importar` (Fase 30) |
@@ -100,6 +125,14 @@ Suites de prueba disponibles:
 | `test_runtime_ffi` | Runtime de FFI con C: `LAT_PUNTERO`/`lat_ffi_verificar_tipo` (Fase F3 de `PLAN_FFI.md`) |
 | `test_ffi` | Parser/semántico/codegen (backend C) de `externo`/`inseguro` (`PLAN_FFI.md`) |
 | `test_ffi_e2e` | Programas completos con `externo`/`inseguro` llamando símbolos ya enlazados por defecto (Fase F7 de `PLAN_FFI.md`) |
+| `test_macros` | Parser, impresor de fuente, expandedor/intérprete compile-time y generación C tras expansión (`PLAN_MACROS.md`) |
+| `test_macros_e2e` | Programas completos con macros (incluidas `@mostrar`/`@afirmar`/`@tiempo`/`@expandir_macro`), en C y LLVM |
+| `test_hilos_e2e` | Programas completos con `hilo`/`esperar`/`bloquear` y la API `hilos.*`, en C y LLVM |
+| `test_yaml_latino` | Parser del subconjunto YAML de `latino.yaml` (mapas, secuencias, comillas, comentarios, BOM/CRLF, errores con línea/columna) |
+| `test_manifiesto` | Esquema, valores predeterminados, validación y descubrimiento de `latino.yaml` |
+| `test_manejador_paquetes` | `latino nuevo`/`construir`/`ejecutar` con dependencias inyectadas (sin compilar): plantillas, perfiles, rutas y errores |
+| `test_banderas_compilacion` | Tabla perfil → flags GNU/MSVC/LLVM y preservación del modo legado |
+| `test_paquetes_e2e` | Manejador de punta a punta con el binario real (variantes `test_paquetes_e2e` y `test_paquetes_e2e_llvm`) |
 
 ## Convenciones del código
 
@@ -141,8 +174,36 @@ El runner de pruebas compila, ejecuta y compara la salida con ese valor.
 ## Uso del CLI
 
 ```powershell
+# Punto de entrada: una función de nivel superior llamada `principal` se ejecuta
+# tras las sentencias de nivel superior al compilar y ejecutar el programa.
+# `inicio` es su alias; si se declaran ambos, `principal` tiene prioridad.
+# Puede declararse sin parámetros o con (argc, argv); en este último caso,
+# argc es la cantidad de argumentos del usuario y argv es una lista de cadenas
+# (sin incluir el nombre del ejecutable).
+
 # Compilar a ejecutable
 latino ejemplos/hola.lat -o hola.exe --runtime runtime
+
+# Compilar a un ejecutable con nombre concreto y, luego, invocarlo con argumentos
+latino principal.lat -o principal.exe --runtime runtime
+principal.exe "parametros" "aqui"
+#salida:
+#["parametros", "aqui"]
+
+# Ejecutar argumentos pasados a principal(argc, argv) o su alias inicio
+# (compila y ejecuta en un solo paso)
+latino principal.lat "parametros" "aqui"
+#salida:
+#["parametros", "aqui"]
+
+# `--` termina las opciones; permite pasar valores que comienzan con '-'
+latino principal.lat -- -opcion valor
+
+# Ejecutar directamente en memoria con el backend LLVM, pasando argumentos
+# directamente (sin generar .obj/.exe intermedio en disco)
+latino --jit principal.lat "parametros" "aqui"
+#salida:
+#["parametros", "aqui"]
 
 # Emitir solo el código C generado
 latino ejemplos/hola.lat --solo-c
@@ -150,6 +211,32 @@ latino ejemplos/hola.lat --solo-c
 # Volcar el AST para depuración
 latino ejemplos/hola.lat --ast
 ```
+
+### Manejador de paquetes
+
+```powershell
+# Crear un paquete (--bin predeterminado; --lib para biblioteca)
+latino nuevo hola_mundo
+cd hola_mundo
+
+# Compilar con el perfil depuracion (destino/depuracion/)
+latino construir
+# Compilar con el perfil produccion (destino/produccion/)
+latino construir --release
+# Compilar y ejecutar; los argumentos del programa van tras `--`
+latino ejecutar -- uno dos
+# Apuntar a otro proyecto (todas las rutas relativas al manifiesto)
+latino construir --manifiesto ejemplos/proyecto_hola
+# Ayuda completa (también --ayuda y -h)
+latino ayuda
+```
+
+El manifiesto es `latino.yaml` (subconjunto estricto de YAML, claves en
+español); `construir`/`ejecutar` lo buscan en el directorio actual y sus
+padres. Los diagnósticos van a `stderr` y `stdout` queda para el programa.
+Códigos: `0` éxito, `1` compilación/E/S/ejecución, `2` uso o manifiesto
+inválido. La CLI legada no cambia; los perfiles son una capa del manejador
+(depuración por defecto, `--release` = producción).
 
 ## Referencia rápida del lenguaje
 
@@ -165,6 +252,7 @@ d = {"clave": "valor"}
 # Control de flujo
 si / osi / sino / fin
 desde i = 1 hasta 5 / fin
+para i en rango(5) / fin
 mientras cond / fin
 repetir / hasta cond
 elegir x / caso N: / defecto: / fin
@@ -174,9 +262,29 @@ funcion nombre(a, b)
     retornar a + b
 fin
 
+# Múltiples valores de retorno (estilo Go): retornar varios y desempaquetar
+funcion dividir(a, b)
+    retornar a / b, a % b
+fin
+
+cociente, residuo = dividir(10, 3)   # cociente=3.33..., residuo=1
+resultado = solo_valor(21)           # un destino: valor directo o lista si varios
+u, v = uno()                         # un solo retorno: u=valor, v=nulo
+
 # Librerías
 incluir "cadena"
 cadena.mayusculas("hola")   # "HOLA"
+lista.a_lista(rango(5))     # [0, 1, 2, 3, 4]
+
+l = [1, 2, 3]
+l.longitud()                # 3  (acceso miembro a la longitud)
+d = {"a": 1, "b": 2}
+d.longitud()                # 2  (acceso miembro a la longitud)
+
+# Funciones como valores en diccionarios (callables / triggers)
+acciones = {}
+acciones["sumar"] = fun(a, b) ret a + b fin
+acciones["sumar"](10, 4)    # 14
 
 # Operadores especiales
 ".."   # concatenación de cadenas
@@ -247,7 +355,8 @@ orden de descarga de la DLL) — mitigado con `fflush(nullptr)` +
 `std::_Exit()` inmediatamente después de `ejecutarJit`. Verificado con los
 27 ejemplos con `#salida:`: salida y código de salida idénticos a
 `--backend c`, sin archivos intermedios, sin crashes; 44 suites de CTest
-siguen pasando. L11 completa: la suite de CTest pasó de 44 a 80 pruebas —
+siguen pasando. L11 completa: la suite de CTest pasó de 44 a 80 pruebas en el build sin LLVM
+(140 con LLVM habilitado, que agrega las variantes `_llvm`) —
 `tests/test_e2e.cpp`/`tests/test_harness.h` aceptan un backend opcional
 (`c`/`llvm`) y `tests/CMakeLists.txt` registra una variante `_llvm` de cada
 prueba E2E y de cada suite de librería/POO/funciones base/módulos,
@@ -493,6 +602,239 @@ tiene una instalación real de LLVM 18.1.x vía vcpkg. Reconstruyendo ahí,
 y `test_ffi_e2e` con `--backend llvm` pasa sus 4 casos de punta a punta —
 el código de `GeneradorLLVM` de F6/F7 queda verificado con LLVM real, sin
 cambios de código.
+
+## Macros al estilo de Julia (en desarrollo)
+
+Plan completo en [input/PLAN_MACROS.md](input/PLAN_MACROS.md). Agrega
+`macro nombre(params) ... fin`, invocación con `@`, cuasi-cita `quote`/`$`,
+símbolos `:nombre`, higiene con `esc()`, construcción programática del AST con
+`Expr(...)` y las macros integradas `@mostrar`/`@afirmar`/`@tiempo`/`@expandir_macro`
+(ver sección XIII de [SINTAXIS.md](SINTAXIS.md)).
+
+**Estado:** fases M1-M7 completas y verificadas: 85/85 pruebas en el build C y
+149/149 con LLVM habilitado (macros: 3/3 en C y 5/5 en LLVM, incluidas las
+variantes `_llvm`). Las macros **no existen en runtime**: se ejecutan en tiempo de
+compilación mediante un intérprete C++ (`ExpandidorMacros`) sobre valores
+`ValorMacro`, y el AST resultante sustituye a `MacroDef`/`MacroInvocacion`
+antes del análisis semántico y de ambos backends — por eso ni
+`AnalizadorSemantico` ni `GeneradorC`/`GeneradorLLVM` conocen nodos de macro.
+La expansión ocurre en `src/main.cpp` después de resolver módulos e
+`incluir`, e imprime en stdout el texto que produce `@expandir_macro`.
+
+Hallazgos de la implementación que conviene recordar:
+
+- `construirExpr()` recibe los argumentos **sin** el símbolo de tipo;
+  `Expr()` separa el primer argumento (`:llamada`, `:binaria`, ...) antes de
+  delegar. Las macros incluidas construyen nodos directamente con el mismo
+  convenio.
+- `lat_negar()` del runtime es negación **numérica**: la negación lógica que
+  genera `@afirmar` se baja a `cond == falso`, no a `Expr(:unaria, :!, ...)`.
+- La expansión recorre todo el AST, así que `copiarSent()` debe conocer **todos**
+  los tipos de `Sentencia` (incluidos `ClaseDef`/`EstructuraDef`/`InterfazDef`,
+  `Elegir` y las declaraciones de módulos). Olvidar uno provoca errores de
+  "sentencia no soportada dentro de una macro" en programas que no usan macros.
+  (Este fallo apareció en la primera corrida completa y ya está corregido.)
+- `@tiempo` necesita `tiempo_ns()` en el runtime core (`lat_tiempo_ns()`, reloj
+  monotónico) y su referencia en `tools/abi_probe.c` para la ABI del backend
+  LLVM. Solo se usa como sentencia en v1.
+- `@expandir_macro` imprime durante la compilación, no en el ejecutable generado.
+- Los nombres canónicos de las macros integradas y de `generar_simbolo` están en
+  español; se conservan `show`/`assert`/`time`/`macroexpand`/`gensym` (y los
+  alias `asegurar`/`gensimb`) por compatibilidad.
+
+Fuera de alcance de v1: macros exportadas/importadas entre módulos, macros
+variádicas, bloques multi-sentencia como valor de expresión y sustitución de
+tipos en genéricos.
+
+## Hilos estilo C# (en desarrollo)
+
+Plan completo en [input/PLAN_HILOS.md](input/PLAN_HILOS.md). Palabras
+reservadas nuevas: `hilo`, `esperar`, `bloquear`. Sintaxis:
+`hilo t(x: expr, ...) ... fin`, `esperar t`, `bloquear(cerrojo) ... fin`,
+más la API explícita `hilos.crear/esperar/dormir/rendir/cerrojo/entrar/salir/
+cerrojo_liberar`.
+
+Hallazgos importantes de la implementación:
+
+- Los argumentos de un `hilo` se capturan por valor; `Parser::parseHilo`
+  guarda la expresión en `ParamFuncion::valorInicial` (un `shared_ptr` para
+  que el struct siga siendo copiable). El `:` de la captura es un
+  **operador**, no un delimitador — usar `esperarOperador(":")`.
+- Solo los cuerpos de `hilo` generan un trampolín con firma nativa
+  (`void*(void*)` en C, `ptr(ptr)` en LLVM); las anónimas normales siguen
+  siendo `LatFnModulo`. Un `retornar` dentro del hilo se baja a `goto` (C) o
+  a un branch al bloque de salida (LLVM).
+- El trampolín debe excluir los nombres `global` al recolectar locales, o
+  una variable global compartida queda sombreada por una local y cada hilo
+  incrementa su propia copia.
+- `lat_hilo_iniciar` incrementa `g_marcosActivos` **antes** de crear el hilo
+  nativo y `lat_hilo_esperar` lo decrementa tras el join. Sin eso, el creador
+  puede barrer los argumentos capturados en la ventana entre
+  `pthread_create` y la publicación del marco de raíces del hilo (una cadena
+  capturada llegaba corrupta).
+- `g_raices`/`g_temporales` son TLS; `g_registro` y `g_marcosActivos` son
+  globales protegidos por `g_gcMutex`. `lat_recoger` solo barre si
+  `g_marcosActivos == 1`.
+- CMake usa `find_package(Threads)` y los invocadores GNU/Clang agregan
+  `-pthread`; Windows usa `CRITICAL_SECTION`/`CreateThread` directamente.
+- `tools/abi_probe.c` debe referenciar `lat_hilo_*`/`lat_hilos_*` para que
+  `RuntimeAbiLLVM` pueda declararlos en el backend LLVM.
+- `bloquear` se baja a un bloque simple en C (no a `do { } while (0)`, o un
+  `romper` rompería el bloque en vez del bucle contenedor). `romper` libera
+  solo los cerrojos tomados dentro del bucle que abandona; `retornar` libera
+  todos los de la función.
+
+- El arreglo TLS de temporales se realloca por hilo: cada trampolín debe
+  llamar `lat_hilo_liberar_recursos()` al terminar (incluido el de
+  `hilos.crear`), o el bloque escapa al morir el hilo.
+- `tools/valgrind.sh` incluye `ejemplos/hilos.lat` en su gate curado. Verificado
+  con Valgrind en 10 programas × 2 backends: 20/20 sin fugas (`definite` e
+  `indirect` = 0); los cerrojos no liberados explícitamente son *still
+  reachable*, no fuga.
+
+Verificado con LLVM 18 real: `ctest` completo en serie, 153/153 en verde, con
+`test_hilos_e2e` y sus variantes C/LLVM, `e2e_hilos` y modo `--jit`.
+
+## Excepciones estilo TypeScript (input/PLAN_EXCEPCIONES.md)
+
+Latino tiene excepciones **unchecked** (no verificadas): el compilador no
+exige envolver llamadas en `intentar/atrapar`. El error solo ocurre en
+runtime si se ejecuta `lanzar`. La anotación `@lanzar` es solo documentación
+para IDEs/linters y no afecta a la compilación.
+
+Sintaxis:
+
+```latino
+lanzar expresion                    // lanza una excepción
+intentar { ... }                    // bloque de intento
+atrapar (ident : TipoClase?) { ... }  // captura opcionalmente tipada
+atrapar (ident) { ... }              // captura cualquier tipo
+finalmente { ... }                  // bloque opcional, siempre se ejecuta
+fin
+```
+
+Ejemplo:
+
+```latino
+clase Error
+    fun Error(mensaje: cadena)
+        este.mensaje = mensaje
+    fin
+fin
+
+intentar
+    lanzar nuevo Error("Algo salió mal")
+atrapar (e: Error)
+    escribir("Capturado: " .. e.mensaje)
+fin
+
+escribir("Continuando")
+# salida: Capturado: Algo salió mal
+#         Continuando
+```
+
+Hallazgos importantes de la implementación:
+
+- `setjmp` se emite **directamente** en el código C generado (no vía función
+  auxiliar), para que `longjmp` desde `lat_lanzar()` restaure el marco correcto.
+- `fflush(stdout)` se llama antes de `longjmp` para no perder output
+  bufferizado.
+- `#pragma optimize("", off)` en `lat_lanzar()` para evitar problemas de
+  `setjmp`/`longjmp` con optimizaciones en MSVC.
+- `g_excepcion_valor` se resetea a `lat_nulo()` en `lat_intentar_pop()` para
+  evitar referencias colgantes.
+- `lat_intentar_push()` retorna el índice del contexto de salto; el código
+  generado llama a `setjmp(g_excepcion_buf[idx])` directamente.
+- Las variables de captura (`atrapar (e: Error)`) se declaran como `LatValor`
+  antes del `if/else` de `setjmp` para estar en scope en ambas ramas.
+- `parseMacro()` y la invocación `@macro` aceptan palabras reservadas como
+  nombres de macro (p. ej. `macro lanzar(x)` y `@lanzar 7`).
+- La aridad de `setjmp` la dicta el CRT, no el generador: en el UCRT de MSVC
+  19.44 Clang emite `_setjmp(jmp_buf, frame_info)` (con
+  `llvm.frameaddress.p0(0)`) y en glibc `__sigsetjmp(jmp_buf, savemask)`.
+  `RuntimeAbiLLVM::emitirSetjmp` reproduce los argumentos desde el sitio de
+  llamada del probe en `generated/runtime_abi.ll`; asumir un solo argumento
+  produce un módulo inválido (corregido el 2026-12-08, ver
+  `input/PLAN_EXCEPCIONES.md`).
+
+Verificado en backend C, LLVM AOT y LLVM JIT: `test_excepciones` (26
+comprobaciones, 0 fallos) y `ejemplos/excepciones.lat` (E2E con `#salida:`),
+incluyendo propagación desde una función, captura tipada y `finalmente`. LLVM importa
+desde `generated/runtime_abi.ll` el símbolo nativo `setjmp` y el buffer de
+saltos según el ABI del target. Antes de `longjmp`, el runtime desenrolla los
+marcos de raíces de las funciones abandonadas para que el recolector no
+conserve punteros a celdas de pila ya inválidas.
+
+## Manejador de paquetes (input/PLAN_MANEJADOR_PAQUETES.md)
+
+Plan completo en [input/PLAN_MANEJADOR_PAQUETES.md](input/PLAN_MANEJADOR_PAQUETES.md).
+Agrega tres subcomandos inspirados en Cargo (`nuevo`, `construir`,
+`ejecutar`), despachados sobre `argv[1]`: si el primer argumento es
+exactamente uno de esos nombres (o `ayuda`), se ejecuta el manejador; en
+cualquier otro caso se usa la CLI legada (`latino archivo.lat`), que no cambia
+de comportamiento. El manifiesto es `latino.yaml`, un subconjunto estricto de
+YAML con claves y valores en español (no se usa TOML ni ninguna biblioteca
+YAML de terceros).
+
+**Estado:** P1-P8 completas (v1 cerrada). Estructura de un proyecto:
+
+```
+hola_mundo/
+├── latino.yaml
+├── fuente/
+│   └── principal.lat        # fuente/biblioteca.lat con --lib
+├── destino/                 # artefactos por perfil, ignorado en Git
+│   ├── depuracion/
+│   └── produccion/
+└── .gitignore               # `destino/`
+```
+
+Archivos nuevos (P1-P7):
+
+| Archivo | Responsabilidad |
+|---|---|
+| `include/perfil.h` | `enum class Perfil` y `AjustesPerfil`; `ajustesLegado()` y `ajustesDePerfil()`. |
+| `include/driver_compilacion.h` / `src/driver_compilacion.cpp` | Pipeline de compilación extraído de `main.cpp` (`compilarArchivo(OpcionesCompilacion)`). |
+| `include/ejecutor_proceso.h` / `src/ejecutor_proceso.cpp` | `ejecutarPrograma()` (antes en `main.cpp`); en Windows usa `CreateProcessA` con la línea de comandos armada según `CommandLineToArgvW` (rutas con espacios), en Unix `fork` + `execv`. |
+| `include/banderas_compilacion.h` / `src/banderas_compilacion.cpp` | Funciones puras perfil → flags GNU/MSVC/LLVM y `rutaPdb`. |
+| `include/yaml_latino.h` / `src/yaml_latino.cpp` | Parser sintáctico del subconjunto YAML, con línea/columna. |
+| `include/manifiesto.h` / `src/manifiesto.cpp` | Esquema, defaults, validación, `cargarManifiesto`, `buscarManifiesto`, `nombrePaqueteValido`. |
+| `include/manejador_paquetes.h` / `src/manejador_paquetes.cpp` | `crearPaqueteNuevo`, `construirPaquete`, `ejecutarPaquete` e `imprimirAyuda`, con `DependenciasPaquete` inyectable. |
+| `src/manejador_paquetes_produccion.cpp` | `dependenciasReales()` (solo la compila el target `latino`, para que la suite unitaria enlace el manejador sin LLVM). |
+
+Decisiones que conviene recordar:
+
+- **Compilación en proceso**, no autoinvocación: `construir`/`ejecutar` llaman
+  al mismo driver que la CLI legada, con salida explícita. Como siempre se
+  indica salida, el driver nunca auto-ejecuta; `ejecutar` lanza el artefacto
+  explícitamente.
+- **Perfiles**: `depuracion` (por defecto, `{0, símbolos}`) y `produccion`
+  (`--release`, `{2, sin símbolos}`), sobrescribibles por
+  `perfiles.<perfil>` del manifiesto. `aplicarPerfil` distingue ambos modos del
+  perfil legado `{2, false, false}`, que conserva exactamente los flags
+  históricos (CLI legada: `-O2` en GNU/Clang, sin flags en MSVC, `Default` sin
+  pases IR en LLVM). Los pases de IR solo se activan en `produccion` del
+  manejador; `simbolos` no aplica al backend LLVM en v1.
+- **Bibliotecas** (`--lib`): recorren todo el pipeline con `soloC`/`soloIr` y
+  dejan `destino/<perfil>/<salida>.c` o `.ll`, sin enlazar. `ejecutar` las
+  rechaza con `rc=2` antes de compilar.
+- **Rutas**: el artefacto y `entrada` se resuelven contra el directorio del
+  manifiesto, no contra el `cwd`. `destino/<perfil>/` se crea antes de
+  compilar; si la compilación falla se elimina el artefacto y su `.pdb`
+  best-effort.
+- **Diagnóstico**: todo va a `stderr` (stdout reservado al programa). Códigos
+  `0`/`1`/`2`; `ejecutar` propaga el código del programa tal cual.
+- **Sin red ni scripts**: el manifiesto es declarativo; `dependencias` falla
+  con un error explícito en v1.
+
+`ejemplos/proyecto_hola/` es el proyecto de muestra versionado (no lo toca el
+glob `ejemplos/*.lat` de CTest porque está en un subdirectorio). Se compila y
+ejecuta con `latino construir --manifiesto ejemplos/proyecto_hola` y
+`latino ejecutar --manifiesto ejemplos/proyecto_hola`.
+
+Verificación de P8: `ctest` completo en serie (sin `ctest -j`) en los builds
+`build` (backend C) y `build-llvm` (LLVM 18.1, con las variantes `_llvm`),
+más la compilación y ejecución del proyecto de muestra en ambos backends.
 
 ## Ramas y PRs
 

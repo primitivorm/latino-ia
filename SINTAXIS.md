@@ -25,11 +25,36 @@ numeros = [1, 2, 3, 4, 5]  //esto es una lista ó arreglo.
 sueldos = { "Jesus" : 10000, "Maria" : 20000, "Jose" : 30000 } //esto es un diccionario
 ```
 
+También se puede declarar una variable con anotación de tipo estática, aunque
+Latino mantiene tipado gradual y el valor real sigue siendo dinámico en runtime:
+```python
+nombre: cadena = "Juan Perez"
+edad: numero = 30
+activo: logico = cierto
+p: Pila<numero> = nuevo Pila<numero>()
+```
+
 Es posible asignar más de una variable en una sola línea de código
 ```python
 a, b, c = 1, 2, 3   #a = 1  b = 2  c = 3
 a, b, c = 1, 2      #a = 1  b = 2  c = nulo
 a, b    = 1, 2, 3   #a = 1  b = 2  se descarta el valor 3
+```
+
+### Asignación de tipos y constantes
+```python
+PI = 3.14159        # constante por convención, pero no es una palabra reservada
+G = 9.8
+
+const LOGIN = "admin"      # ojo: 'const' es una forma válida de declarar constantes
+var contador = 0            # forma equivalente a una variable normal
+```
+
+La sintaxis actual de Latino también soporta declarar constantes en mayúsculas
+y `global` a nivel superior del archivo para compartir estado entre funciones:
+```python
+global _VERSION_ = "1.0"
+global contador = 0
 ```
 <a name="puede"></a>
 ### __Un identificador puede:__
@@ -45,6 +70,33 @@ Mensaje = "¡Hasta la vista baby!"
 1. Empezar por un número.
 2. Empezar por un símbolo, ni tampoco que sea una palabra reservada.
 
+<a name="global"></a>
+### Variables globales: `global`
+
+Una variable declarada con `global` a nivel superior del archivo es visible
+desde cualquier función o método, tanto para leerla como para modificarla
+-- una asignación a ese nombre dentro de una función muta la variable real,
+en vez de crear una copia local como ocurriría con una variable de nivel
+superior sin `global` (o con `var`/`const`).
+
+```python
+global _VERSION_ = "1.0"
+poner(_VERSION_)   # 1.0
+
+global contador = 0
+
+funcion incrementar()
+    contador = contador + 1
+fin
+
+incrementar()
+incrementar()
+poner(contador)    # 2
+```
+
+`global` solo es válida a nivel superior del módulo: usarla dentro de una
+función o método es un error de compilación.
+
 <a name="const"></a>
 ## III. Constantes:
 Cuando se declara una constante, también se debe asignar el valor forzosamente.
@@ -57,13 +109,28 @@ G = 9.8
 
 <a name="datos"></a>
 ## IV. Tipos de datos
-| latino           | tipo de dato en C |
-| ---------------- | :---------------: |
-| lógico           |     **bool**      |
-| numérico         |    **double**     |
-| cadena o literal |    **`char*`**    |
-| lista (arreglo)  |    **struct**     |
-| diccionario      |    **struct**     |
+Latino tiene tipos dinámicos en runtime, pero acepta anotaciones de tipo
+estáticas y nombres de tipos de clase/estructura/interfaz en varias
+posiciones. Los tipos básicos y los usados por FFI/genéricos se manejan así:
+
+| latino | significado |
+| --- | --- |
+| `logico` | valor booleano (`cierto`/`falso`) |
+| `numero` | numérico de punto flotante (`double`) |
+| `cadena` | texto |
+| `lista` | colección ordenada dinámica |
+| `arreglo` / `tipo[]` | arreglo de tamaño fijo y tipo tipado |
+| `dic` / `diccionario` | colección asociativa |
+| `nulo` | valor nulo |
+| `entero8`…`entero64` | enteros con signo en FFI |
+| `natural8`…`natural64` | enteros sin signo en FFI |
+| `puntero` | puntero opaco en FFI |
+| `NombreClase` / `ns.NombreClase` | tipo de objeto definido por el usuario |
+| `lista<T>` / `dic<T>` | formularios genéricos documentados/estáticos |
+
+En C, el runtime usa `LatValor` con tipo dinámico; los tipos de usuario, los
+genéricos y los arreglos fijos tipados se compilan sobre ese mismo sistema. Los
+arreglos fijos usan el tipo runtime `LAT_ARREGLO` (distinto de `LAT_LISTA`).
 
 <a name="opds"></a>
 ## V. Operadores:
@@ -71,12 +138,14 @@ A continuación se listan los operadores:
 | Categoría              | Operadores                             |
 | ---------------------- | -------------------------------------- |
 | Aritmético             | `+, -, *, /, % (modulo), ^ (potencia)` |
-| Lógico                 | && (y), &#124;&#124; (o)               |
+| Lógico                 | `&&` (y), `||` (o)                     |
 | Concatenación          | `..`                                   |
-| Incremento, decremento | `++, --` (valido solo en post)         |
+| Incremento, decremento | `++, --` (válido solo en post)        |
 | Relacional             | `==, !=, <, >, <=, >=, ~= (regex)`     |
 | Asignación             | `=`                                    |
 | Acceso a miembro       | `.`                                    |
+| Acceso por índice      | `[]`                                   |
+| Comparación de tipo    | `es`                                   |
 | Operador ternario      | `(condicion) ? opcion1 : opcion2`      |
 
 La precedencia de operadores es la misma que otros lenguajes de programación como C / Python / Lua.
@@ -87,6 +156,14 @@ numero = -5
 mensaje = (numero < 0) ? " es negativo" : " es positivo"
 escribir("El número " .. numero .. mensaje)
 #salida: El número -5 es negativo
+```
+
+La comparación `es` se usa para comprobar si un objeto es instancia de una
+clase o interfaz, con soporte a nombres calificados por namespace (`geo.Circulo`):
+```python
+si perro es Animal
+    escribir("es un animal")
+fin
 ```
 <a name="estrCtrl"></a>
 ## VI. Estructuras de control:
@@ -171,9 +248,7 @@ calificacion = 'B'
 elegir(calificacion)
     caso 'A':
         escribir("Excelente!.")
-    caso 'B':
-        escribir("Bien echo!.")
-    caso 'C':
+    caso 'B', 'C':
         escribir("Bien echo!.")
     caso 'D':
         escribir("Todavia pasas.")
@@ -184,7 +259,19 @@ elegir(calificacion)
 fin
 #salida: Bien echo!
 ```
-Notese que se tiene que repetir el caso para `B` y `C` por el momento no se permiten casos múltiples como una sola opción.
+
+Un `caso` puede listar varios valores separados por coma, y todos comparten el mismo cuerpo:
+
+```latino
+caso 'B', 'C':
+    escribir("Bien echo!.")
+```
+
+Esto equivale a escribir un `caso` separado por cada valor, pero evita repetir el cuerpo. Los valores de los casos solo pueden ser numéricos o cadenas.
+
+La forma `elegir` puede usarse con cualquier expresión y el `defecto`/`otro`
+actúa como caso por omisión; no hay `break` explícito porque cada caso finaliza
+el bloque de elección.
 
 ---
 
@@ -215,6 +302,45 @@ desde(i=0; i < 50; i=i+10)
 fin
 #salida: 0 10 20 30 40
 ```
+
+### para ... en ... (recorrido de rangos)
+
+`para` recorre valores `rango`, listas y arreglos fijos tipados. `rango(fin)` comienza en 0, `rango(inicio, fin)` usa paso 1 y
+`rango(inicio, fin, paso)` permite indicar un paso entero. El límite final
+siempre es exclusivo y un paso negativo recorre hacia atrás. El valor
+`rango` es lazy; para crear una lista explícita se usa
+`lista.a_lista(rango(...))`. El paso no puede ser cero y los argumentos deben
+ser números enteros finitos.
+
+```latino
+para i en rango(5)
+    escribir(i)
+fin
+#salida: 0 1 2 3 4
+
+para i en rango(2, 7)
+    escribir(i)
+fin
+#salida: 2 3 4 5 6
+
+para i en rango(1, 10, 2)
+    escribir(i)
+fin
+#salida: 1 3 5 7 9
+
+para i en rango(5, 0, -1)
+    escribir(i)
+fin
+#salida: 5 4 3 2 1
+
+escribir(lista.a_lista(rango(0, 10, 2)))
+#salida: [0, 2, 4, 6, 8]
+escribir(tipo(rango(3)))
+#salida: rango
+```
+
+La cabecera no lleva dos puntos al final. `romper` sale del bucle `para`
+igual que de los demás bucles.
 
 ---
 
@@ -272,8 +398,7 @@ Una función consiste generalmente de una lista de sentencias a ejecutar, una li
 
 Las funciones se definen con la palabra reservada `funcion` o la forma corta `fun`.
 
-Se puede regresar el valor con la palabra clave `regresar`, `retornar` o la forma corta `ret`.
-La estructura de una función es la siguiente:
+Se puede regresar el valor con la palabra clave `regresar`, `retornar`, `retorno` o la forma corta `ret`. También se pueden regresar **varios valores a la vez** separándolos por coma (al estilo de Go): `retornar v1, v2, ...`. Los valores se empaquetan en una lista y el llamador puede desempaquetarlos en una asignación múltiple `a, b = f()`.
 ```python
 funcion nombreFuncion (argumento1, argumento2)
     #codigo
@@ -284,6 +409,13 @@ fin
 fun sumar(a, b)
   ret a + b
 fin
+
+# Múltiples valores de retorno (estilo Go)
+funcion dividir(a, b)
+    retornar a / b, a % b
+fin
+
+cociente, residuo = dividir(10, 3)   # cociente=3.33..., residuo=1
 ```
 
 Para invocar (ejecutar) una función se hace con el nombre de la función y la lista de parámetros entre paréntesis.
@@ -321,9 +453,86 @@ parametro 2: 2
 parametro 3: 3
 3
 ```
+
+### VII.A. Funciones anónimas
+También se puede crear una función sin nombre (función anónima) con `fun` (o `funcion`) seguida de sus parámetros y cuerpo, y usarla como un valor cualquiera: asignarla a una variable, guardarla en una lista o un diccionario, o llamarla directamente.
+```python
+#asignamos una funcion anonima a una variable
+x = fun (a,b)
+    si b == 0
+        b=1
+    fin
+    retorno a / b
+fin
+
+#igual las podemos agregar a una lista
+hola = [ fun (a, b) ret a+b fin, fun (a, b) ret a*b fin ]
+
+#ejecutamos cada funcion
+poner(hola[0](1,2))  #suma
+poner(hola[1](1,2))  #multiplica
+poner(x(1,2))        #divide
+
+#salida:
+# 3
+# 2
+# 0.5
+```
+Una función anónima acepta los mismos elementos que una función nombrada: parámetros (opcionalmente con anotación de tipo), el parámetro variádico `...`, sentencias de control de flujo y `retornar`. Al no tener nombre, su valor es un `funcion` que se invoca con `(argumentos)` sobre la variable o expresión que la contenga.
+
+### VII.B. Punto de entrada del programa
+
+Una función de nivel superior llamada `principal` se ejecuta después de las
+sentencias de nivel superior al compilar y ejecutar el programa. `inicio` es
+un alias. Puede declararse sin parámetros o con `(argc, argv)`; en este
+último caso, `argc` es el número de argumentos del usuario y `argv` es una
+lista de cadenas. El nombre del ejecutable o archivo no se incluye en ninguno
+de los dos.
+
+Latino también soporta funciones anidadas dentro de otra función: se declaran
+al mismo nivel que el resto del cuerpo y solo son visibles dentro de la
+función que las contiene.
+
+```latino
+funcion principal(argc, argv)
+    poner("recibiendo " .. argc .. " parametros:")
+    poner(argv)
+fin
+#salida:
+#recibiendo 2 parametros:
+#["parametros", "aqui"]
+```
+
+La función `principal` tiene prioridad si se declaran ambos nombres. Al
+pasar argumentos al CLI, por ejemplo
+`latino principal.lat "parametros" "aqui"`, Latino compila y ejecuta el
+programa; `--` permite pasar valores que comienzan con `-`. Sin argumentos
+adicionales, el CLI mantiene el comportamiento de solo compilar cuando el
+programa no define `principal` ni `inicio`.
+
+También se puede compilar primero a un ejecutable nombrado e invocarlo por
+separado:
+
+```powershell
+latino principal.lat -o principal.exe --runtime runtime
+principal.exe "parametros" "aqui"
+#salida:
+#["parametros", "aqui"]
+```
+
+Con el backend LLVM también se puede ejecutar directamente en memoria,
+pasando los argumentos al momento (sin generar `.obj`/`.exe` intermedio en
+disco):
+
+```powershell
+latino --jit principal.lat "parametros" "aqui"
+#salida:
+#["parametros", "aqui"]
+```
+
 <a name="lista"></a>
 ## VIII. Listas
-Una lista es un tipo de colección. Es equivalente a lo que en otros lenguajes se conoce por arreglos o vectores.
+Una lista es un tipo de colección dinámica. Es equivalente a lo que en otros lenguajes se conoce por arreglos dinámicos o vectores.
 
 Las listas pueden contener cualquier tipo de dato: lógico, númerico, literal, cadena, listas, diccionarios.
 
@@ -354,6 +563,68 @@ Podemos utilizar también números negativos. Si se utiliza un número negativo 
 escribir(numeros[-1])
 #salida: 5
 ```
+
+La librería `lista` expone una API útil para manipular colecciones completas:
+`lista.agregar`, `lista.longitud`, `lista.contiene`, `lista.invertir`,
+`lista.concatenar`, `lista.encontrar`, `lista.insertar`, `lista.eliminar`,
+`lista.eliminar_indice`, `lista.extender`, `lista.separador` y `lista.crear`.
+
+Como acceso miembro, cualquier lista también responde a `.longitud()`:
+
+```latino
+l = [1, 2, 3]
+escribir(l.longitud())   # 3
+```
+
+### Arreglos fijos tipados
+
+Además de las listas dinámicas, Latino soporta **arreglos de tamaño fijo y tipo tipado**. Son distintos de `lista`: tienen longitud fija, no se redimensionan y verifican el tipo de sus elementos.
+
+La sintaxis de declaración usa anotación de tipo con `[]`:
+
+```latino
+# Declaración con nuevo y tamaño fijo
+a: numero[] = nuevo numero[3]
+a[0] = 10
+a[1] = 20
+a[2] = 30
+escribir(a[0])          # 10
+escribir(a.longitud())  # 3
+
+# Inicializador
+b: numero[] = {1, 2, 3}
+escribir(b[1])          # 2
+```
+
+También se pueden declarar arreglos multidimensionales con varias dimensiones:
+
+```latino
+m: numero[][] = nuevo numero[2][3]
+m[0][1] = 7
+escribir(m[0][1])       # 7
+escribir(m.longitud())  # 2
+```
+
+Notas:
+
+- El tamaño del arreglo es **fijo**; acceder fuera de rango produce un error de ejecución.
+- La asignación a un elemento verifica el tipo en runtime (`LAT_ARREGLO` guarda el tipo de elemento).
+- El compilador también realiza chequeos estáticos best-effort cuando el tipo del valor es conocido (por ejemplo, asignar una cadena a un `numero[]` se detecta en compilación).
+- Los arreglos soportan `.longitud()` e iteración con `para x en arreglo`.
+- `lista` y `arreglo` son tipos distintos: `lista` es dinámica (`LAT_LISTA`), `arreglo` es fijo tipado (`LAT_ARREGLO`).
+
+### Indexación de cadenas
+Una cadena es, internamente, un arreglo de caracteres, así que admite el mismo operador `[]` que las listas, tanto para leer como para modificar un carácter en una posición dada. El índice también puede ser negativo, con el mismo significado que en las listas.
+```python
+str = "hola mundo"
+escribir(str[0])
+#salida: h
+
+str[4] = "-"
+escribir(str)
+#salida: hola-mundo
+```
+El valor asignado debe ser una cadena de un solo carácter. Como las cadenas se comparten por referencia igual que las listas, modificar una cadena por índice también afecta a cualquier otra variable que apunte al mismo valor.
 <a name="dic"></a>
 ## IX. Diccionarios
 Los diccionarios, también llamados matrices asociativas, deben su nombre a que son colecciones que relacionan una clave y un valor, entre llaves y separado el valor de la clave con dos puntos.
@@ -383,6 +654,184 @@ actores["Chilindrina"] = "Maria Antonieta"
 escribir(actores["Chilindrina"])
 #salida: Maria Antonieta
 ```
+
+La librería `dic` expone los accesos típicos: `dic.llaves`, `dic.valores`,
+`dic.contiene`, `dic.eliminar`, `dic.longitud` y `dic.elementos`.
+
+### Funciones como valores: callables y triggers en diccionarios
+
+Un diccionario puede almacenar cualquier valor, incluida una función. Una
+función guardada en un diccionario se puede invocar como un *callable*
+(por ejemplo, para implementar "triggers" o manejadores de eventos):
+
+```latino
+acciones = {}
+acciones["sumar"] = fun(a, b) ret a + b fin
+acciones["restar"] = fun(a, b) ret a - b fin
+
+escribir(acciones["sumar"](10, 4))   # 14
+escribir(acciones["restar"](10, 4))  # 6
+```
+
+También se puede recorrer un arreglo de diccionarios que contengan funciones
+y disparar la que coincida:
+
+```latino
+triggers = [
+    { "comando" : "/test", "accion": test_accion },
+    { "comando" : "/id",   "accion": id_accion   }
+]
+
+funcion ejecutar(texto)
+    desde (i = 0; i < lista.longitud(triggers); i++)
+        si texto == triggers[i].comando
+            fn = triggers[i].accion
+            fn("disparado desde triggers")
+        fin
+    fin
+fin
+```
+
+Como las listas, los diccionarios también exponen su cantidad de entradas
+mediante el acceso miembro `.longitud()`:
+
+```latino
+d = { "a": 1, "b": 2 }
+escribir(d.longitud())   # 2
+```
+
+Además, un campo de un objeto que almacene una función se puede invocar
+como si fuera un método de esa instancia.
+
+### Múltiples valores de retorno y asignación múltiple
+
+Cuando una función retorna varios valores, una asignación con varios destinos los
+desempaqueta uno a uno en orden:
+
+```latino
+funcion dividir(a, b)
+    retornar a / b, a % b
+fin
+
+cociente, residuo = dividir(10, 3)   # cociente es 3.33..., residuo es 1
+```
+
+Semántica del desempaquetado y del retorno múltiple:
+
+* `retornar v1, v2` empaqueta los valores en una lista `[v1, v2]`.
+* `a, b = f()` asigna `a = f()[0]` y `b = f()[1]` (si faltan destinos, se ignoran; si sobran, valen `nulo`).
+* `r = f()` con un solo destino recibe el valor directo si `f()` retorna uno, o la lista completa si retorna varios.
+* `u, v = g()` con `g()` de un solo retorno da `u = valor` y `v = nulo`.
+* `retornar` sin valor devuelve `nulo`.
+
+### Librerías estándar e `incluir`
+Además del código en un mismo archivo, Latino puede cargar librerías estándar
+con `incluir "nombre"`, donde `nombre` suele ser un módulo del runtime:
+
+```latino
+incluir "cadena"
+incluir "lista"
+incluir "dic"
+incluir "mate"
+incluir "sis"
+incluir "archivo"
+incluir "paquete"
+```
+
+Esto hace visibles las funciones del módulo en el ámbito actual, sin aislar
+el archivo en un módulo propio. Es el mecanismo recomendado para librerías y
+scripts de utilidad, mientras que `exportar`/`importar` definen un módulo con
+ámbito propio.
+
+### POO: clases, estructuras, interfaces y herencia
+Latino soporta programación orientada a objetos con clases y estructuras,
+modificadores de acceso, herencia, interfaces y `nuevo`.
+
+```latino
+clase Persona
+    publico nombre: cadena
+    privado _edad: numero
+
+    funcion Persona(nombre: cadena, edad: numero)
+        este.nombre = nombre
+        este._edad = edad
+    fin
+
+    publico funcion saludar(): cadena
+        retornar "Hola, soy " .. este.nombre
+    fin
+
+    estatico funcion crear(nombre: cadena): Persona
+        retornar nuevo Persona(nombre, 0)
+    fin
+fin
+
+p = nuevo Persona("Ana", 30)
+escribir(p.saludar())
+```
+
+Las estructuras se usan como tipos con campos y métodos, pero sin herencia:
+
+```latino
+estructura Punto
+    x: numero
+    y: numero
+
+    funcion Punto(x: numero, y: numero)
+        este.x = x
+        este.y = y
+    fin
+
+    funcion suma(): numero
+        retornar este.x + este.y
+    fin
+fin
+```
+
+Las interfaces describen un contrato de métodos que una clase debe implementar:
+
+```latino
+interfaz IImprimible
+    funcion aCadena(): cadena
+fin
+
+clase Producto implementa IImprimible
+    publico nombre: cadena
+
+    publico funcion aCadena(): cadena
+        retornar este.nombre
+    fin
+fin
+```
+
+La herencia usa `extiende` y el constructor de la clase base se llama con
+`base(...)`:
+
+```latino
+clase Animal
+    publico nombre: cadena
+
+    funcion Animal(nombre: cadena)
+        este.nombre = nombre
+    fin
+fin
+
+clase Perro extiende Animal
+    funcion Perro(nombre: cadena)
+        base(nombre)
+    fin
+
+    publico funcion hablar(): cadena sobreescribir
+        retornar este.nombre .. " dice: Guau"
+    fin
+fin
+```
+
+Los modificadores de acceso son `publico`, `privado` y `protegido`; la
+sobrescritura usa `sobreescribir` y el operador `es` permite comprobar
+instancias. Un campo de objeto que almacene una función se puede invocar
+como si fuera un método de esa instancia.
+
 ## X. Módulos: `exportar` / `importar`
 
 Cada archivo `.lat` puede comportarse como un módulo con ámbito propio, al
@@ -648,10 +1097,169 @@ deja `unsafe` en Rust).
 Plan completo, decisiones de diseño y alcance en
 [input/PLAN_FFI.md](input/PLAN_FFI.md).
 
+## XIII. Macros estilo Julia
+
+Las macros son funciones que se ejecutan **en tiempo de compilación** y
+reciben **expresiones sin evaluar**. Su resultado es código Latino que se
+inserta en el lugar de la invocación, antes del análisis semántico y de la
+generación de código. No existen en runtime: el ejecutable final no contiene
+ni la definición ni la llamada a la macro.
+
+```python
+# Definición (los parámetros son AST, no valores)
+macro doble(x)
+    retornar quote $x * 2 fin
+fin
+
+# Invocación: con o sin paréntesis
+escribir(@doble 21)       # 42
+escribir(@doble(3 + 4))   # 14
+```
+
+### Cuasi-cita, interpolación y símbolos
+
+`quote ... fin` construye código en vez de ejecutarlo. `$expr` se evalúa en el
+intérprete de macros y su valor se inserta en el AST. `:nombre` es un símbolo
+(equivalente al `Symbol` de Julia); se usa como primer argumento de
+`Expr(...)` y para construir nombres de forma dinámica.
+
+```python
+macro suma(a, b)
+    retornar quote ($a) + ($b) fin
+fin
+escribir(@suma 2, 3)   # 5
+```
+
+### Higiene
+
+Las variables introducidas por un `quote` se renombran automáticamente para
+no colisionar con las del programa que invoca la macro. El código que viene de
+los argumentos (interpolado con `$`) conserva sus nombres. `esc(expr)` marca
+explícitamente un fragmento para que no se renombre y se evalúa en tiempo de
+compilación:
+
+```python
+macro con_temporal(x)
+    retornar quote
+        temporal = $x      # 'temporal' se renombra; $x no
+        temporal + 1
+    fin
+fin
+
+macro usar(x)
+    retornar quote esc(x) + 1 fin   # sin esc, 'x' no existiría en el código generado
+fin
+```
+
+### Construcción programática del AST
+
+`Expr(tipo, ...)` construye nodos del AST. Los tipos disponibles son
+`:numero`, `:cadena`, `:logico`, `:nulo`, `:identificador`, `:simbolo`,
+`:llamada`, `:binaria`, `:unaria`, `:asignacion`, `:indice`, `:miembro`,
+`:lista`, `:bloque`, `:macro`, `:retornar`, `:si` y `:mientras`. También están
+disponibles `string`, `simbolo`, `generar_simbolo` (alias `gensimb`; también
+se acepta `gensym`), `longitud`, `tipo`, `escribir`, `rango` y `error` dentro
+del cuerpo de una macro, además de funciones
+definidas con `funcion` dentro del propio cuerpo.
+
+En un valor `Expr` se puede inspeccionar `.tipo` (símbolo con el tipo del
+nodo) y `.args` (lista de subexpresiones), lo que permite escribir macros que
+analizan y transforman el código que reciben.
+
+### Macros integradas
+
+| Macro | Alias | Efecto |
+|---|---|---|
+| `@mostrar expr, ...` | `@show` | imprime `texto_de_la_expresion = valor` y devuelve el valor |
+| `@afirmar cond` | `@asegurar`, `@assert` | termina el programa con `error("afirmación falló: ...")` si `cond` es falsa |
+| `@tiempo expr` | `@time` | imprime el tiempo transcurrido en milisegundos (reloj monotónico `tiempo_ns()`) |
+| `@expandir_macro expr` | `@macroexpand` | imprime por stdout el código Latino resultante de expander `expr` |
+
+```python
+x = 7
+@mostrar x + 1      # x + 1 = 8 (en tiempo de ejecución)
+@afirmar x > 0
+@tiempo x * 2       # como sentencia; imprime el tiempo en ms
+@expandir_macro @doble 5    # se imprime al compilar: (5 * 2)
+```
+
+`@expandir_macro` escribe en stdout durante la **compilación**, no en la
+ejecución del programa generado. Los nombres en inglés se conservan como alias
+por compatibilidad, pero la forma canónica es la española.
+
+### Limitaciones de la versión 1
+
+- Una macro usada en posición de **expresión** debe devolver una sola
+  expresión (un `quote` con una sola sentencia, o un `Expr` de expresión).
+  Los bloques con varias sentencias se pueden usar como sentencia.
+- `@tiempo` se comporta como sentencia: ejecuta la expresión, imprime el tiempo
+  y no puede usarse directamente como valor de otra expresión.
+- Las definiciones `exportar macro ...` se reconocen en el AST, pero la
+  exportación/importación de macros entre módulos no está incluida en v1.
+- No hay macros variádicas: el número de argumentos debe coincidir con el de
+  parámetros declarados.
+- El intérprete de macros tiene un límite de 100000 iteraciones por bucle y
+  64 niveles de expansión anidada.
+
+Plan completo, decisiones y fases en [input/PLAN_MACROS.md](input/PLAN_MACROS.md).
+
+<a name="hilos"></a>
+## XIV. Hilos estilo C#
+
+Latino soporta hilos con tres palabras reservadas en español, más una
+librería `hilos` con la API equivalente:
+
+```latino
+hilo t(x: 41, s: "hola")
+    imprimir(x + 1)
+    imprimir(s)
+fin
+
+esperar t                  # Thread.Join(): espera y libera el manejar
+
+global cerrojo = hilos.cerrojo()
+global total = 0
+bloquear(cerrojo)          # lock(cerrojo) de C#, reentrante
+    total = total + 1
+fin
+```
+
+- `hilo nombre(p: expr, ...) ... fin` crea un hilo y guarda su manejar en
+  `nombre`. Cada argumento se evalúa en el creador y se captura **por valor**,
+  igual que el estado que se pasa a un `Thread` de C#. Un `retornar` dentro
+  del cuerpo termina el hilo (no produce un valor observable).
+- `esperar expr` espera a que termine el manejar indicado. Un mismo manejar
+  solo puede esperarse una vez.
+- `bloquear(expr) ... fin` toma el cerrojo al entrar y lo suelta al salir,
+  incluso si el cuerpo usa `retornar` o `romper`. La expresión debe evaluar
+  a un cerrojo creado con `hilos.cerrojo()`.
+- Para compartir una variable entre hilos, declárala con `global`; las
+  variables locales son propias de cada hilo.
+
+API explícita (equivalente a la sintaxis):
+
+| Función | Descripción |
+|---|---|
+| `hilos.crear(fn, args)` | crea e inicia un hilo que llama a `fn` con los argumentos de la lista `args` |
+| `hilos.esperar(t)` | espera al hilo `t` |
+| `hilos.dormir(segundos)` | suspende el hilo actual |
+| `hilos.rendir()` | cede el resto del turno de ejecución al planificador |
+| `hilos.cerrojo()` | crea un cerrojo reentrante |
+| `hilos.entrar(c, fn, args)` | ejecuta `fn(args)` dentro de `bloquear(c)` |
+| `hilos.salir(c)` | libera un cerrojo tomado manualmente |
+| `hilos.cerrojo_liberar(c)` | destruye el cerrojo (úselo solo cuando ningún hilo lo use) |
+
+Detalles, decisiones de diseño y estado en [input/PLAN_HILOS.md](input/PLAN_HILOS.md).
+
+**Fuera de alcance en v1:** `async`/`await`, canales, semáforos,
+`Monitor.Wait/Pulse`, cancelación, prioridades ni `ThreadLocal<T>`. No hay
+detección automática de accesos concurrentes sin cerrojo.
+
 <a name="plbrsRvds"></a>
-## XIII. Palabras reservadas hasta el momento
+## XV. Palabras reservadas hasta el momento
 ```
 caso
+atrapar
 cierto  | verdadero
 como
 defecto | otro
@@ -661,20 +1269,134 @@ elegir
 enlazar
 exportar
 externo
+finalmente
 falso
 fin
 funcion | fun
 global
 hasta
+lanzar
+hilo
+esperar
+bloquear
 importar
+intentar
 inseguro
+macro
 mientras
 nulo
 para
 repetir
-regresar | retornar | ret
+regresar | retornar | retorno | ret
+quote
 romper
 si
 sino
 osi
 ```
+
+## XVI. Apéndice: gestión automática de memoria
+
+El programador Latino **no libera memoria manualmente**. Cadenas, listas,
+diccionarios y objetos se asignan en el heap del runtime y se liberan de forma
+automática cuando dejan de ser alcanzables desde las variables vivas, los
+parámetros, los temporales de la sentencia en curso y el valor devuelto por un
+`retornar`. Los dos backends (C y LLVM) publican esas raíces al runtime y
+llaman a `lat_recoger` al final de cada sentencia y antes de cada retorno;
+`lat_liberar_todo` (registrado con `atexit`) actúa como red de seguridad al
+terminar el proceso, incluida la ruta `--jit`.
+
+Con hilos, la pila de raíces y los temporales son propios de cada hilo
+(`thread-local storage`); el registro global de bloques está protegido por un
+mutex. El barrido solo ocurre cuando no hay otro hilo Latino activo, para no
+liberar valores que otro hilo todavía está usando. Los argumentos capturados
+por `hilo` se copian y se publican como raíces del nuevo hilo.
+
+La recolección es **shallow** (por bloque, sin cascada recursiva), por lo que
+tolera aliases y ciclos:
+
+```latino
+a = [nulo]
+b = [a]
+a[0] = b       # ciclo a -> b -> a: no produce recursión infinita
+```
+
+**Fuera de alcance en v1:** los ciclos no se recuperan mientras sus raíces
+sigan vivas (no hay un colector de ciclos); y `LAT_PUNTERO`, descrito en la
+sección XII, sigue siendo responsabilidad del programador porque es memoria
+nativa sin propiedad conocida por el runtime. Los valores `LAT_RANGO` son lazy
+y no poseen heap propio.
+
+Detalles, medición y gate reproducible en
+[input/PLAN_PERF.md](input/PLAN_PERF.md) y `tools/valgrind.sh`.
+
+<a name="exc"></a>
+## XVII. Excepciones (estilo TypeScript)
+
+Latino tiene excepciones **unchecked** (no verificadas): el compilador **no
+exige** envolver llamadas en `intentar/atrapar`. El error solo ocurre en
+runtime si se ejecuta `lanzar`. La anotación `@lanzar` es solo documentación
+para IDEs/linters y no afecta a la compilación.
+
+### `lanzar` — lanzar una excepción
+
+`lanzar expresion` lanza una excepción en runtime. La expresión debe evaluarse
+a un objeto (típicamente una instancia de `Error` o subclase), pero el
+compilador no valida esto estáticamente.
+
+```latino
+lanzar nuevo Error("Algo salió mal")
+```
+
+### `intentar` / `atrapar` / `finalmente`
+
+```latino
+intentar
+    # código que puede lanzar
+atrapar (ident : TipoClase?) { ... }   # captura opcionalmente tipada
+atrapar (ident) { ... }                  # captura cualquier tipo
+finalmente { ... }                       # bloque opcional, siempre se ejecuta
+fin
+```
+
+- `atrapar (e: Error)` captura solo si la excepción es instancia de `Error`
+  (o subclase), verificado con el operador `es`.
+- `atrapar (e)` captura cualquier tipo de excepción.
+- Se pueden escribir múltiples bloques `atrapar`; se evalúan en orden.
+- `finalmente` se ejecuta siempre, haya o no excepción.
+
+Ejemplo completo:
+
+```latino
+clase Error
+    fun Error(mensaje: cadena)
+        este.mensaje = mensaje
+    fin
+fin
+
+intentar
+    lanzar nuevo Error("Algo salió mal")
+atrapar (e: Error)
+    escribir("Capturado: " .. e.mensaje)
+fin
+
+escribir("Continuando")
+# salida: Capturado: Algo salió mal
+#         Continuando
+```
+
+### `@lanzar` (anotación de documentación)
+
+`@lanzar` se puede escribir como comentario de documento en una función para
+indicar que puede lanzar excepciones. Es solo metadato para IDEs/linters; el
+compilador lo ignora y no exige `intentar/atrapar` en los llamadores.
+
+```latino
+# @lanzar Error("algo salió mal")
+fun problema()
+    lanzar nuevo Error("algo salió mal")
+fin
+```
+
+Detalles de implementación y decisiones de diseño en
+[input/PLAN_EXCEPCIONES.md](input/PLAN_EXCEPCIONES.md).

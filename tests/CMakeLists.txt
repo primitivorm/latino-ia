@@ -60,6 +60,21 @@ target_include_directories(test_codegen PRIVATE ${CMAKE_SOURCE_DIR}/include)
 
 add_test(NAME test_codegen COMMAND test_codegen)
 
+# Pruebas de excepciones (input/PLAN_EXCEPCIONES.md).
+add_executable(test_excepciones
+  test_excepciones.cpp
+  ${CMAKE_SOURCE_DIR}/src/lexer.cpp
+  ${CMAKE_SOURCE_DIR}/src/parser.cpp
+  ${CMAKE_SOURCE_DIR}/src/ast.cpp
+  ${CMAKE_SOURCE_DIR}/src/ast_impresor.cpp
+  ${CMAKE_SOURCE_DIR}/src/compiler.cpp
+  ${CMAKE_SOURCE_DIR}/src/fn_binaria.cpp
+  ${CMAKE_SOURCE_DIR}/src/recolector_variables.cpp
+)
+target_include_directories(test_excepciones PRIVATE ${CMAKE_SOURCE_DIR}/include)
+
+add_test(NAME test_excepciones COMMAND test_excepciones)
+
 # Pruebas de tipado gradual opcional (Fase 27).
 add_executable(test_tipado
   test_tipado.cpp
@@ -123,6 +138,24 @@ target_include_directories(test_modulos PRIVATE ${CMAKE_SOURCE_DIR}/include)
 
 add_test(NAME test_modulos COMMAND test_modulos)
 
+# Macros al estilo de Julia (PLAN_MACROS.md): parser, impresor de fuente,
+# expandedor/intérprete compile-time y generación de código C tras la expansión.
+add_executable(test_macros
+  test_macros.cpp
+  ${CMAKE_SOURCE_DIR}/src/lexer.cpp
+  ${CMAKE_SOURCE_DIR}/src/parser.cpp
+  ${CMAKE_SOURCE_DIR}/src/ast.cpp
+  ${CMAKE_SOURCE_DIR}/src/ast_impresor.cpp
+  ${CMAKE_SOURCE_DIR}/src/impresor_fuente.cpp
+  ${CMAKE_SOURCE_DIR}/src/expandidor_macros.cpp
+  ${CMAKE_SOURCE_DIR}/src/compiler.cpp
+  ${CMAKE_SOURCE_DIR}/src/fn_binaria.cpp
+  ${CMAKE_SOURCE_DIR}/src/recolector_variables.cpp
+)
+target_include_directories(test_macros PRIVATE ${CMAKE_SOURCE_DIR}/include)
+
+add_test(NAME test_macros COMMAND test_macros)
+
 # Pruebas de generacion de codigo C para "externo"/"inseguro" (PLAN_FFI.md,
 # F5/F7): marshalling de argumentos/retorno y preambulo (extern/#pragma
 # comment/#include <stdint.h>). Mismo patron que test_codegen (Fase 5).
@@ -139,6 +172,50 @@ target_include_directories(test_ffi PRIVATE ${CMAKE_SOURCE_DIR}/include)
 
 add_test(NAME test_ffi COMMAND test_ffi)
 
+# Parser del subconjunto YAML de `latino.yaml` (PLAN_MANEJADOR_PAQUETES.md, P2).
+add_executable(test_yaml_latino
+  test_yaml_latino.cpp
+  ${CMAKE_SOURCE_DIR}/src/yaml_latino.cpp
+)
+target_include_directories(test_yaml_latino PRIVATE ${CMAKE_SOURCE_DIR}/include)
+
+add_test(NAME test_yaml_latino COMMAND test_yaml_latino)
+
+# Esquema, valores predeterminados, validación y descubrimiento de
+# `latino.yaml` (PLAN_MANEJADOR_PAQUETES.md, P3).
+add_executable(test_manifiesto
+  test_manifiesto.cpp
+  ${CMAKE_SOURCE_DIR}/src/manifiesto.cpp
+  ${CMAKE_SOURCE_DIR}/src/yaml_latino.cpp
+)
+target_include_directories(test_manifiesto PRIVATE ${CMAKE_SOURCE_DIR}/include)
+
+add_test(NAME test_manifiesto COMMAND test_manifiesto)
+
+# Subcomando `latino nuevo` del manejador de paquetes
+# (PLAN_MANEJADOR_PAQUETES.md, P4): plantillas, nombres invalidos y
+# compatibilidad del manifiesto generado con el esquema de P3.
+add_executable(test_manejador_paquetes
+  test_manejador_paquetes.cpp
+  ${CMAKE_SOURCE_DIR}/src/manejador_paquetes.cpp
+  ${CMAKE_SOURCE_DIR}/src/manifiesto.cpp
+  ${CMAKE_SOURCE_DIR}/src/yaml_latino.cpp
+)
+target_include_directories(test_manejador_paquetes PRIVATE ${CMAKE_SOURCE_DIR}/include)
+
+add_test(NAME test_manejador_paquetes COMMAND test_manejador_paquetes)
+
+# Tabla perfil -> banderas de compilación (PLAN_MANEJADOR_PAQUETES.md, P5):
+# GNU/Clang (-O*/-g), MSVC (/O*/Zi/DEBUG/Fd), LLVM (CodeGenOpt y pases de IR)
+# y preservación del modo legado.
+add_executable(test_banderas_compilacion
+  test_banderas_compilacion.cpp
+  ${CMAKE_SOURCE_DIR}/src/banderas_compilacion.cpp
+)
+target_include_directories(test_banderas_compilacion PRIVATE ${CMAKE_SOURCE_DIR}/include)
+
+add_test(NAME test_banderas_compilacion COMMAND test_banderas_compilacion)
+
 # Pruebas del runtime de FFI con C (PLAN_FFI.md, F3): LAT_PUNTERO y
 # lat_ffi_verificar_tipo. A diferencia de los tests anteriores (que
 # compilan el compilador de Latino), este compila directamente contra el
@@ -153,13 +230,86 @@ add_test(NAME test_ffi COMMAND test_ffi)
 add_executable(test_runtime_ffi
   test_runtime_ffi.cpp
   ${CMAKE_SOURCE_DIR}/runtime/latino.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/cadena.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/dic.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/lista.c
   ${CMAKE_SOURCE_DIR}/runtime/libs/paquete.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/mate.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/sis.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/archivo.c
 )
 target_include_directories(test_runtime_ffi PRIVATE
   ${CMAKE_SOURCE_DIR}/runtime
   ${CMAKE_SOURCE_DIR}/runtime/libs)
 
 add_test(NAME test_runtime_ffi COMMAND test_runtime_ffi)
+
+# PLAN_PERF: contrato de memoria del runtime (registro, raices, temporales,
+# ciclos y lat_liberar_todo). Misma lista de fuentes que test_runtime_ffi: el
+# runtime completo, no solo runtime/latino.c.
+add_executable(test_runtime_memoria
+  test_runtime_memoria.cpp
+  ${CMAKE_SOURCE_DIR}/runtime/latino.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/cadena.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/dic.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/lista.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/paquete.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/mate.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/sis.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/archivo.c
+)
+target_include_directories(test_runtime_memoria PRIVATE
+  ${CMAKE_SOURCE_DIR}/runtime
+  ${CMAKE_SOURCE_DIR}/runtime/libs)
+add_test(NAME test_runtime_memoria COMMAND test_runtime_memoria)
+
+# Pruebas del runtime de rango y de su materialización en lista.
+add_executable(test_runtime_rango
+  test_runtime_rango.cpp
+  ${CMAKE_SOURCE_DIR}/runtime/latino.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/cadena.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/dic.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/lista.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/paquete.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/mate.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/sis.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/archivo.c
+)
+target_include_directories(test_runtime_rango PRIVATE
+  ${CMAKE_SOURCE_DIR}/runtime
+  ${CMAKE_SOURCE_DIR}/runtime/libs)
+add_test(NAME test_runtime_rango COMMAND test_runtime_rango)
+foreach(CASO aridad_cero aridad_cuatro no_numero fraccionario no_finito paso_cero
+             lista_tipo materializacion_overflow)
+  add_test(NAME test_runtime_rango_error_${CASO}
+           COMMAND test_runtime_rango ${CASO})
+  set_tests_properties(test_runtime_rango_error_${CASO} PROPERTIES WILL_FAIL TRUE)
+endforeach()
+
+# Ejecución E2E de entradas inválidas: exige mensaje explícito y código de
+# salida distinto de cero en cada backend, no solo una prueba directa del runtime.
+add_executable(test_rango_errores_e2e test_rango_errores_e2e.cpp)
+target_include_directories(test_rango_errores_e2e PRIVATE ${CMAKE_SOURCE_DIR}/tests)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/rango_errores_c")
+add_test(
+  NAME test_rango_errores_e2e
+  COMMAND test_rango_errores_e2e
+          $<TARGET_FILE:latino>
+          "${CMAKE_SOURCE_DIR}/runtime"
+          "${CMAKE_CURRENT_BINARY_DIR}/rango_errores_c"
+          c
+)
+if(LATINO_LLVM_BACKEND)
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/rango_errores_llvm")
+  add_test(
+    NAME test_rango_errores_e2e_llvm
+    COMMAND test_rango_errores_e2e
+            $<TARGET_FILE:latino>
+            "${CMAKE_SOURCE_DIR}/runtime"
+            "${CMAKE_CURRENT_BINARY_DIR}/rango_errores_llvm"
+            llvm
+  )
+endif()
 
 # Pruebas del mecanismo de ABI del backend LLVM (Fase L2 de
 # input/PLAN_LLVM.md). Solo se registran si el build tiene LLVM habilitado;
@@ -198,6 +348,51 @@ target_include_directories(lexer_dump PRIVATE ${CMAKE_SOURCE_DIR}/include)
 # Pruebas extremo a extremo (E2E) (Fase 8)
 add_executable(test_e2e test_e2e.cpp)
 target_include_directories(test_e2e PRIVATE ${CMAKE_SOURCE_DIR}/include)
+
+add_executable(test_principal_e2e test_principal_e2e.cpp)
+add_test(
+  NAME test_principal_e2e
+  COMMAND test_principal_e2e
+          $<TARGET_FILE:latino>
+          "${CMAKE_SOURCE_DIR}/runtime"
+          "${CMAKE_CURRENT_BINARY_DIR}"
+          c
+)
+if(LATINO_LLVM_BACKEND)
+  add_test(
+    NAME test_principal_e2e_llvm
+    COMMAND test_principal_e2e
+            $<TARGET_FILE:latino>
+            "${CMAKE_SOURCE_DIR}/runtime"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            llvm
+  )
+endif()
+
+# Manejador de paquetes: `latino nuevo` + compilacion del proyecto generado
+# (PLAN_MANEJADOR_PAQUETES.md, P4). P6/P7 amplian la suite con
+# `construir`/`ejecutar`. Directorio propio por backend.
+add_executable(test_paquetes_e2e test_paquetes_e2e.cpp)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/paquetes_c")
+add_test(
+  NAME test_paquetes_e2e
+  COMMAND test_paquetes_e2e
+          $<TARGET_FILE:latino>
+          "${CMAKE_SOURCE_DIR}/runtime"
+          "${CMAKE_CURRENT_BINARY_DIR}/paquetes_c"
+          c
+)
+if(LATINO_LLVM_BACKEND)
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/paquetes_llvm")
+  add_test(
+    NAME test_paquetes_e2e_llvm
+    COMMAND test_paquetes_e2e
+            $<TARGET_FILE:latino>
+            "${CMAKE_SOURCE_DIR}/runtime"
+            "${CMAKE_CURRENT_BINARY_DIR}/paquetes_llvm"
+            llvm
+  )
+endif()
 
 # Obtener todos los ejemplos .lat
 file(GLOB EJEMPLOS_LAT "${CMAKE_SOURCE_DIR}/ejemplos/*.lat")
@@ -244,6 +439,18 @@ foreach(EJEMPLO ${EJEMPLOS_LAT})
               "${CMAKE_SOURCE_DIR}/runtime"
               llvm
     )
+
+    if(EJEMPLO_NOMBRE STREQUAL "excepciones")
+      add_test(
+        NAME "e2e_excepciones_llvm_jit"
+        COMMAND test_e2e
+                $<TARGET_FILE:latino>
+                "${EJEMPLO}"
+                "${CMAKE_CURRENT_BINARY_DIR}/e2e_excepciones_llvm_jit"
+                "${CMAKE_SOURCE_DIR}/runtime"
+                llvm-jit
+      )
+    endif()
   endif()
 endforeach()
 
@@ -285,6 +492,9 @@ macro(add_suite20 TARGET)
 endmacro()
 
 add_suite20(test_funciones_base)
+add_suite20(test_funciones_anonimas_e2e)
+add_suite20(test_macros_e2e)
+add_suite20(test_hilos_e2e)
 add_suite20(test_lib_cadena)
 add_suite20(test_lib_lista)
 add_suite20(test_lib_dic)
@@ -304,6 +514,8 @@ add_library(test_paquete_fixture SHARED
   fixtures/paquete_fixture.c
   ${CMAKE_SOURCE_DIR}/runtime/latino.c
   ${CMAKE_SOURCE_DIR}/runtime/libs/paquete.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/dic.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/lista.c
 )
 target_include_directories(test_paquete_fixture PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
 set_target_properties(test_paquete_fixture PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
@@ -336,4 +548,3 @@ add_suite20(test_modulos_multi)
 add_suite20(test_poo_e2e)
 add_suite20(test_genericos_e2e)
 add_suite20(test_ffi_e2e)
-

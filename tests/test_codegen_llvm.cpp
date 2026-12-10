@@ -62,6 +62,7 @@
 #include <iostream>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
 #include <llvm/IR/DataLayout.h>
 #include <llvm/IR/DerivedTypes.h>
@@ -102,7 +103,43 @@ static std::string irComoTexto(llvm::Module& modulo) {
 }
 
 static bool contiene(const std::string& t, const std::string& sub) {
-    return t.find(sub) != std::string::npos;
+    if (t.find(sub) != std::string::npos) return true;
+
+    // En SysV, RuntimeAbiLLVM llama a los símbolos reales mediante wrappers
+    // internos que adaptan LatValor al ABI indirecto del generador.
+    if (sub.find("@lat_") != std::string::npos && sub.find("@lat_fn_") == std::string::npos) {
+        std::string wrapper = sub;
+        wrapper.replace(wrapper.find("@lat_"), 5, "@__latino_abi_lat_");
+        if (t.find(wrapper) != std::string::npos) return true;
+    }
+
+    const std::pair<const char*, const char*> variantes[] = {
+        {"@lat_lista_de(", "@lat_lista_de_args("},
+        {"@lat_dic_de(", "@lat_dic_de_args("},
+        {"@lat_imprimirf(", "@lat_imprimirf_args("},
+        {"@lat_cadena_formato(", "@lat_cadena_formato_args("},
+        {"@lat_obj_llamar_metodo(", "@lat_obj_llamar_metodo_args("},
+        {"@lat_obj_llamar_metodo(", "@lat_obj_llamar_metodo_llvm_args("},
+        {"@lat_funcion_nueva(", "@lat_funcion_nueva_llvm("},
+    };
+    for (const auto& variante : variantes) {
+        if (sub.find(variante.first) != std::string::npos &&
+            t.find(variante.second) != std::string::npos)
+            return true;
+    }
+    return false;
+}
+
+static size_t posicionLlamada(const std::string& ir, const std::string& llamada) {
+    size_t posicion = ir.find(llamada);
+    if (posicion != std::string::npos) return posicion;
+    std::string wrapper = llamada;
+    size_t inicio = wrapper.find("@lat_");
+    if (inicio != std::string::npos) {
+        wrapper.replace(inicio, 5, "@__latino_abi_lat_");
+        return ir.find(wrapper);
+    }
+    return std::string::npos;
 }
 
 static void verificarModulo(const std::string& nombre, llvm::Module& modulo) {
@@ -157,7 +194,8 @@ static void prueba_l2_declarar_y_llamar_runtime() {
     llvm::Function* fnSumar = abi.declarar(modulo, "lat_sumar");
     CHECK(fnNumero != nullptr, "lat_numero debe existir en runtime_abi.ll");
     CHECK(fnSumar != nullptr, "lat_sumar debe existir en runtime_abi.ll");
-    CHECK(modulo.getFunction("lat_numero") == fnNumero,
+    CHECK(modulo.getFunction("lat_numero") == fnNumero ||
+              modulo.getFunction("__latino_abi_lat_numero") == fnNumero,
           "declarar() debe insertar la funcion en el modulo destino");
     if (!fnNumero || !fnSumar) return;
 
@@ -422,8 +460,8 @@ static void prueba_l4_acceso_miembro(GeneradorLLVM& gen) {
     std::string ir = irComoTexto(modulo);
     CHECK(contiene(ir, "c\"campo\\00\""), "debe incrustar el nombre del miembro\n" << ir);
     CHECK(contiene(ir, "call void @lat_cadena("), "debe construir la clave como cadena\n" << ir);
-    CHECK(contiene(ir, "call void @lat_obtener_indice("),
-          "objeto.miembro debe llamar a lat_obtener_indice\n" << ir);
+    CHECK(contiene(ir, "call void @lat_obtener_miembro("),
+          "objeto.miembro debe llamar a lat_obtener_miembro\n" << ir);
     verificarModulo("l4_acceso_miembro", modulo);
 }
 
@@ -684,7 +722,7 @@ static void prueba_l5_elegir(GeneradorLLVM& gen) {
     Elegir el;
     el.opcion = litNumero(1);
     CasoElegir caso;
-    caso.valor = litNumero(1);
+    caso.valores.push_back(litNumero(1));
     caso.cuerpo = bloqueDeUno(asignacionSimple("x", litNumero(10)));
     el.casos.push_back(std::move(caso));
     el.tieneDefecto = true;
@@ -798,6 +836,41 @@ static void prueba_l5_desde_romper(GeneradorLLVM& gen) {
     verificarModulo("l5_desde_romper", modulo);
 }
 
+static void prueba_l5_para_rango_y_romper(GeneradorLLVM& gen) {
+    llvm::Module modulo("l5_para_rango", gen.contexto());
+    llvm::IRBuilder<> builder(gen.contexto());
+    prepararFuncionDePrueba(gen.contexto(), modulo, builder, "f");
+
+    llvm::Value* celdaI = builder.CreateAlloca(gen.abi().tipoLatValor(), nullptr, "v_i");
+    std::unordered_map<std::string, llvm::Value*> variables{{"i", celdaI}};
+
+    auto rango = std::make_unique<Llamada>();
+    rango->destino = identificador("rango");
+    rango->argumentos.push_back(litNumero(1));
+    rango->argumentos.push_back(litNumero(10));
+    rango->argumentos.push_back(litNumero(2));
+    Para para;
+    para.variable = "i";
+    para.iterable = std::move(rango);
+    para.cuerpo.push_back(std::make_unique<Romper>());
+
+    gen.genSentencia(para, builder, modulo, variables);
+    builder.CreateRetVoid();
+
+    std::string ir = irComoTexto(modulo);
+    CHECK(contiene(ir, "call void @lat_rango("),
+          "rango debe llamarse usando el ABI runtime importado\n" << ir);
+    CHECK(contiene(ir, "para_header:") && contiene(ir, "para_cuerpo:") &&
+              contiene(ir, "para_siguiente:") && contiene(ir, "para_fin:"),
+          "Para debe generar header/cuerpo/latch/salida\n" << ir);
+    CHECK(contiene(ir, "call i32 @lat_rango_contiene(") &&
+              contiene(ir, "call void @lat_rango_siguiente("),
+          "Para debe usar los helpers de iteración lazy del runtime\n" << ir);
+    CHECK(contiene(ir, "br label %para_fin"),
+          "romper en Para debe saltar directamente a la salida\n" << ir);
+    verificarModulo("l5_para_rango", modulo);
+}
+
 static void prueba_l5_repetir(GeneradorLLVM& gen) {
     llvm::Module modulo("l5_repetir", gen.contexto());
     llvm::IRBuilder<> builder(gen.contexto());
@@ -884,7 +957,7 @@ static void prueba_l5_si_anidado_en_mientras(GeneradorLLVM& gen) {
 
 static SentPtr retornar(ExprPtr valor) {
     auto r = std::make_unique<Retornar>();
-    r->valor = std::move(valor);
+    r->valores.push_back(std::move(valor));
     return r;
 }
 
@@ -1371,8 +1444,8 @@ static void prueba_l8_nuevo_clase_herencia_cadena_ancestros(GeneradorLLVM& gen) 
           "debe crear el objeto con el ancestro mas antiguo (Animal)\n" << ir);
     CHECK(contiene(ir, "c\"Perro\\00\""),
           "debe registrar tambien la clase hoja (Perro) via lat_obj_set_clase\n" << ir);
-    size_t posNuevo = ir.find("call void @lat_obj_nuevo(");
-    size_t posSetClase = ir.find("call void @lat_obj_set_clase(");
+    size_t posNuevo = posicionLlamada(ir, "call void @lat_obj_nuevo(");
+    size_t posSetClase = posicionLlamada(ir, "call void @lat_obj_set_clase(");
     CHECK(posNuevo != std::string::npos && posSetClase != std::string::npos && posNuevo < posSetClase,
           "lat_obj_nuevo(raiz) debe emitirse antes de lat_obj_set_clase(hoja)\n" << ir);
     verificarModulo("l8_nuevo_herencia", modulo);
@@ -1907,6 +1980,63 @@ static void prueba_local_con_mismo_nombre_que_global_no_colisiona(GeneradorLLVM&
     verificarModulo("local_shadow_global", modulo);
 }
 
+// "global": a diferencia de la prueba anterior (variable de nivel superior
+// SIN la palabra clave, que se sombrea), una asignación dentro del cuerpo a
+// un nombre declarado "global" (Asignacion::esGlobal) NO debe declarar
+// ningún alloca local -- debe mutar la GlobalVariable real (ver el
+// comentario de globalesExplicitos_ en compiler_llvm.h y
+// declararGlobales()/genFuncion en compiler_llvm.cpp).
+static void prueba_global_mutable_no_crea_alloca_local(GeneradorLLVM& gen) {
+    llvm::Module modulo("global_mutable_no_crea_alloca", gen.contexto());
+
+    Programa programa;
+    auto declaracion = asignacionSimple("contador", litNumero(0.0));
+    static_cast<Asignacion*>(declaracion.get())->esGlobal = true;
+    programa.sentencias.push_back(std::move(declaracion));
+    gen.declararGlobales(programa, modulo);
+
+    FuncionDef f;
+    f.nombre = "incrementar";
+    f.cuerpo.push_back(asignacionSimple(
+        "contador", binaria("+", identificador("contador"), litNumero(1.0))));
+    gen.genFuncion(f, modulo);
+
+    std::string ir = irComoTexto(modulo);
+    CHECK(!contiene(ir, "%v_contador = alloca"),
+          "una variable 'global' no debe declarar ningun alloca local dentro "
+          "de la funcion que la muta\n" << ir);
+    CHECK(contiene(ir, "store %struct.LatValor %") && contiene(ir, "@v_contador"),
+          "la asignacion dentro de la funcion debe escribir la celda global "
+          "real (@v_contador)\n" << ir);
+    verificarModulo("global_mutable_no_crea_alloca", modulo);
+}
+
+static void prueba_funcion_anonima_se_genera_y_se_invoca() {
+    GeneradorLLVM gen;
+    Programa programa;
+
+    auto anonima = std::make_unique<FuncionAnonima>();
+    anonima->parametros.push_back(ParamFuncion{"x"});
+    anonima->cuerpo.push_back(retornar(binaria("+", identificador("x"), litNumero(1))));
+    programa.sentencias.push_back(asignacionSimple("f", std::move(anonima)));
+    std::vector<ExprPtr> argumentos;
+    argumentos.push_back(litNumero(41));
+    programa.sentencias.push_back(exprSentencia(llamada("f", std::move(argumentos))));
+
+    std::unique_ptr<llvm::Module> modulo = gen.generar(programa);
+    CHECK(modulo != nullptr, "el programa con una función anónima debe generar un módulo válido");
+    if (!modulo) return;
+
+    std::string ir = irComoTexto(*modulo);
+    CHECK(contiene(ir, "define internal void @lat_fn_anon_0("),
+          "la función anónima debe generarse con linkage interno\n" << ir);
+    CHECK(contiene(ir, "call void @lat_funcion_nueva_llvm("),
+          "la función anónima debe empaquetarse como un valor función LLVM\n" << ir);
+    CHECK(contiene(ir, "call void @lat_llamar_funcion_llvm_args("),
+          "el valor función debe invocarse mediante la entrada de runtime con ABI LLVM\n" << ir);
+    verificarModulo("funcion_anonima_se_genera_y_se_invoca", *modulo);
+}
+
 int main() {
     CHECK(std::string(LATINO_RUNTIME_ABI_LL) != "",
           "config.h debe traer una ruta a runtime_abi.ll cuando LATINO_LLVM_BACKEND esta ON");
@@ -1943,6 +2073,7 @@ int main() {
     prueba_l5_mientras_romper(gen);
     prueba_l5_desde(gen);
     prueba_l5_desde_romper(gen);
+    prueba_l5_para_rango_y_romper(gen);
     prueba_l5_repetir(gen);
     prueba_l5_romper_sin_bucle_no_crashea(gen);
     prueba_l5_si_anidado_en_mientras(gen);
@@ -1990,6 +2121,8 @@ int main() {
 
     prueba_global_visible_en_funcion(gen);
     prueba_local_con_mismo_nombre_que_global_no_colisiona(gen);
+    prueba_global_mutable_no_crea_alloca_local(gen);
+    prueba_funcion_anonima_se_genera_y_se_invoca();
 
     std::cout << "\nComprobaciones: " << g_checks << "   Fallos: " << g_fallos << std::endl;
     if (g_fallos == 0)

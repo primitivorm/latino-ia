@@ -74,13 +74,13 @@ static const harness::CasoTest CASOS[] = {
     // lista.insertar
     { "lst_insertar_longitud",
       INC "l = [1, 2, 3]\n"
-          "lista.insertar(l, 1, 99)\n"
+          "lista.insertar(l, 99, 1)\n"
           "escribir(lista.longitud(l))",
       "4" },
 
     { "lst_insertar_valor",
       INC "l = [1, 2, 3]\n"
-          "lista.insertar(l, 1, 99)\n"
+          "lista.insertar(l, 99, 1)\n"
           "escribir(l[1])",
       "99" },
 
@@ -137,6 +137,11 @@ static const harness::CasoTest CASOS[] = {
       INC "l = lista.crear(5, 0)\n"
           "escribir(lista.longitud(l))",
       "5" },
+
+    // lista.a_lista
+    { "lst_a_lista_rango",
+      INC "escribir(lista.a_lista(rango(1, 8, 2)))",
+      "[1, 3, 5, 7]" },
 
     { "lst_crear_valor",
       INC "l = lista.crear(3, 7)\n"

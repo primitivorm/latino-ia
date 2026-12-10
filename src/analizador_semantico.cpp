@@ -31,6 +31,7 @@ bool AnalizadorSemantico::analizar(Programa& programa) {
     funciones.clear();
     funcionesExternas.clear();
     tipos.clear();
+    enums.clear();
     constantes.clear();
     errores.clear();
     profundidadBucle = profundidadFuncion = profundidadVariadica = profundidadInseguro = 0;
@@ -55,6 +56,8 @@ bool AnalizadorSemantico::analizar(Programa& programa) {
 void AnalizadorSemantico::entrarAmbito() {
     ambitos.emplace_back();
     clasesVariable.emplace_back();  // PLAN_POO.md (Reto 6): misma pila que ambitos
+    tiposElementoVariable.emplace_back();
+    clasesElementoVariable.emplace_back();
 }
 
 void AnalizadorSemantico::salirAmbito() {
@@ -62,10 +65,16 @@ void AnalizadorSemantico::salirAmbito() {
         ambitos.pop_back();
     if (!clasesVariable.empty())
         clasesVariable.pop_back();
+    if (!tiposElementoVariable.empty())
+        tiposElementoVariable.pop_back();
+    if (!clasesElementoVariable.empty())
+        clasesElementoVariable.pop_back();
 }
 
 void AnalizadorSemantico::declararVariable(const std::string& nombre,
-                                           TipoAnotado tipo, int linea, bool esConst) {
+                                           TipoAnotado tipo, int linea, bool esConst,
+                                           TipoAnotado tipoElemento,
+                                           const std::string& claseElemento) {
     if (constantes.count(nombre)) {
         agregarError(linea, "no se puede reasignar la constante '" + nombre + "'");
         return;
@@ -75,6 +84,7 @@ void AnalizadorSemantico::declararVariable(const std::string& nombre,
     }
     if (!ambitos.empty())
         ambitos.back()[nombre] = tipo;
+    registrarElementoVariable(nombre, tipoElemento, claseElemento);
 }
 
 bool AnalizadorSemantico::estaDeclarada(const std::string& nombre) const {
@@ -108,15 +118,44 @@ TipoAnotado AnalizadorSemantico::tipoDeVariable(const std::string& nombre) const
     return TipoAnotado::Ninguno;
 }
 
+TipoAnotado AnalizadorSemantico::tipoElementoDeVariable(const std::string& nombre) const {
+    for (auto it = tiposElementoVariable.rbegin(); it != tiposElementoVariable.rend(); ++it) {
+        auto enc = it->find(nombre);
+        if (enc != it->end()) return enc->second;
+    }
+    return TipoAnotado::Ninguno;
+}
+
+std::string AnalizadorSemantico::claseElementoDeVariable(const std::string& nombre) const {
+    for (auto it = clasesElementoVariable.rbegin(); it != clasesElementoVariable.rend(); ++it) {
+        auto enc = it->find(nombre);
+        if (enc != it->end()) return enc->second;
+    }
+    return "";
+}
+
+void AnalizadorSemantico::registrarElementoVariable(const std::string& nombre, TipoAnotado tipoElemento,
+                                                    const std::string& claseElemento) {
+    if (tiposElementoVariable.empty() || clasesElementoVariable.empty()) return;
+    if (tipoElemento == TipoAnotado::Ninguno) {
+        tiposElementoVariable.back().erase(nombre);
+        clasesElementoVariable.back().erase(nombre);
+    } else {
+        tiposElementoVariable.back()[nombre] = tipoElemento;
+        clasesElementoVariable.back()[nombre] = claseElemento;
+    }
+}
+
 namespace {
 static std::string nombreTipoAnotado(TipoAnotado t) {
     switch (t) {
-        case TipoAnotado::Numero: return "numero";
-        case TipoAnotado::Cadena: return "cadena";
-        case TipoAnotado::Logico: return "logico";
-        case TipoAnotado::Lista:  return "lista";
-        case TipoAnotado::Dic:    return "dic";
-        case TipoAnotado::Nulo:   return "nulo";
+        case TipoAnotado::Numero:  return "numero";
+        case TipoAnotado::Cadena:  return "cadena";
+        case TipoAnotado::Logico:  return "logico";
+        case TipoAnotado::Lista:   return "lista";
+        case TipoAnotado::Dic:     return "dic";
+        case TipoAnotado::Nulo:    return "nulo";
+        case TipoAnotado::Arreglo: return "arreglo";
         default: return "desconocido";
     }
 }
@@ -130,6 +169,8 @@ static TipoAnotado tipoDelLiteral(Expresion* e) {
     if (dynamic_cast<LitNulo*>(e))            return TipoAnotado::Nulo;
     if (dynamic_cast<ListaLiteral*>(e))       return TipoAnotado::Lista;
     if (dynamic_cast<DiccionarioLiteral*>(e)) return TipoAnotado::Dic;
+    if (auto* n = dynamic_cast<NuevoExpr*>(e))
+        if (n->esArreglo) return TipoAnotado::Arreglo;
     return TipoAnotado::Ninguno;
 }
 
@@ -213,6 +254,7 @@ std::string AnalizadorSemantico::nombreClaseEstaticaAcceso(Expresion* e) const {
 void AnalizadorSemantico::usarIdentificador(const std::string& nombre, int linea) {
     if (estaDeclarada(nombre)) return;
     if (funciones.count(nombre)) return;  // nombre de función usado como valor
+    if (estaEnumDefinida(nombre)) return; // nombre de un enumerador usado como tipo/valor
     if (esIncorporada(nombre)) return;
     // Nota: los namespaces de librería (cadena, lista, etc.) se filtran en
     // visitar(AccesoMiembro&), NO aquí, para que `lista[0]` sin declarar siga
@@ -224,13 +266,16 @@ bool AnalizadorSemantico::esIncorporada(const std::string& nombre) const {
     return nombre == "escribir" || nombre == "imprimir" || nombre == "escribe" || nombre == "poner" ||
            nombre == "acadena" || nombre == "alogico" || nombre == "anumero" ||
            nombre == "leer" || nombre == "tipo" || nombre == "imprimirf" ||
-           nombre == "limpiar" || nombre == "error";
+           nombre == "limpiar" || nombre == "error" || nombre == "rango" ||
+           nombre == "tiempo_ns";  // PLAN_MACROS.md: reloj usado por @tiempo
+    // PLAN_HILOS.md: `esperar` es palabra reservada (no una incorporada);
+    // las operaciones explícitas viven en la librería `hilos`.
 }
 
 bool AnalizadorSemantico::esLibreria(const std::string& nombre) const {
     return nombre == "cadena" || nombre == "lista" || nombre == "dic" ||
-           nombre == "mate"   || nombre == "sis"   || nombre == "archivo" ||
-           nombre == "paquete";
+           nombre == "diccionario" || nombre == "mate"   || nombre == "sis"   || nombre == "archivo" ||
+           nombre == "paquete" || nombre == "hilos";
 }
 
 void AnalizadorSemantico::recolectarFunciones(Programa& programa) {
@@ -300,8 +345,8 @@ void AnalizadorSemantico::analizarMetodo(MetodoDef& metodo) {
         if (!vistos.insert(p.nombre).second)
             agregarError(metodo.linea,
                          "parámetro duplicado '" + p.nombre + "' en el método '" + metodo.nombre + "'");
-        validarTipoObjeto(p.tipo, p.tipoClase, metodo.linea);
-        declararVariable(p.nombre, p.tipo, metodo.linea);
+        validarTipoAnotadoCompleto(p.tipo, p.tipoClase, p.tipoElemento, p.tipoElementoClase, metodo.linea);
+        declararVariable(p.nombre, p.tipo, metodo.linea, false, p.tipoElemento, p.tipoElementoClase);
         // PLAN_POO.md (Reto 6): un parámetro "p: Perro" tiene tipo estático
         // conocido durante todo el cuerpo del método -- habilita el control
         // de acceso para "p.campo" sin necesitar ningún "nuevo" inline.
@@ -333,10 +378,19 @@ const AnalizadorSemantico::InfoTipo* AnalizadorSemantico::obtenerTipo(
 void AnalizadorSemantico::validarTipoObjeto(TipoAnotado tipo,
                                             const std::string& clase,
                                             int linea) {
+    if (tipo == TipoAnotado::Arreglo) return; // elemento validado aparte
     if (tipo != TipoAnotado::Objeto) return;
     if (esGenericoActivo(clase)) return;  // PLAN_GENERICOS.md: "T" en su propio ámbito
     if (!estaTipoDefinido(clase))
         agregarError(linea, "tipo de objeto desconocido '" + clase + "'");
+}
+
+void AnalizadorSemantico::validarTipoAnotadoCompleto(TipoAnotado tipo, const std::string& tipoClase,
+                                                     TipoAnotado tipoElemento, const std::string& tipoElementoClase,
+                                                     int linea) {
+    validarTipoObjeto(tipo, tipoClase, linea);
+    if (tipo == TipoAnotado::Arreglo)
+        validarTipoObjeto(tipoElemento, tipoElementoClase, linea);
 }
 
 // ---------------------------------------------------------------------------
@@ -623,6 +677,37 @@ void AnalizadorSemantico::recolectarTipos(Programa& programa) {
     }
 }
 
+void AnalizadorSemantico::recolectarEnums(Programa& programa) {
+    for (auto& s : programa.sentencias) {
+        if (auto* e = dynamic_cast<EnumDef*>(s.get())) {
+            if (enums.count(e->nombre)) {
+                agregarError(e->linea, "el enumerador '" + e->nombre + "' ya esta definido");
+                continue;
+            }
+            EnumInfo info;
+            info.linea = e->linea;
+            std::unordered_set<std::string> nombresMiembros;
+            for (const EnumMiembro& m : e->miembros) {
+                if (!nombresMiembros.insert(m.nombre).second)
+                    agregarError(e->linea,
+                                 "miembro duplicado '" + m.nombre + "' en el enumerador '" + e->nombre + "'");
+                info.miembros.push_back({m.nombre, m.valor});
+            }
+            enums[e->nombre] = std::move(info);
+        }
+    }
+}
+
+bool AnalizadorSemantico::estaEnumDefinida(const std::string& nombre) const {
+    return enums.count(nombre) > 0;
+}
+
+const AnalizadorSemantico::EnumInfo* AnalizadorSemantico::obtenerEnum(
+    const std::string& nombre) const {
+    auto it = enums.find(nombre);
+    return it != enums.end() ? &it->second : nullptr;
+}
+
 // ---------------------------------------------------------------------------
 // Expresiones
 // ---------------------------------------------------------------------------
@@ -657,14 +742,43 @@ void AnalizadorSemantico::visitar(Ternaria& n) {
 void AnalizadorSemantico::visitar(AccesoIndice& n) {
     if (n.objeto) n.objeto->aceptar(*this);
     if (n.indice) n.indice->aceptar(*this);
+
+    // Chequeo estático de elemento de arreglo: a[i] = x / lectura en contexto tipado.
+    if (auto* id = dynamic_cast<Identificador*>(n.objeto.get())) {
+        TipoAnotado t = tipoDeVariable(id->nombre);
+        if (t == TipoAnotado::Arreglo) {
+            // índice numérico literal fuera de rango no se puede comprobar sin tamaño conocido;
+            // el tamaño solo se conoce para nuevo tipo[N] literal en algunos casos - omitido por ahora.
+            (void)id;
+        }
+    }
+}
+
+static bool esLiteralEntero(Expresion* e, long& out) {
+    if (auto* n = dynamic_cast<LitNumero*>(e)) {
+        if (n->esEntero) { out = (long)n->valor; return true; }
+    }
+    return false;
 }
 
 void AnalizadorSemantico::visitar(AccesoMiembro& n) {
     if (!n.objeto) return;
-    // Si el objeto es el nombre de una librería o de un tipo POO (acceso a un
-    // miembro estático), no es una variable; omitir el chequeo.
-    if (auto* id = dynamic_cast<Identificador*>(n.objeto.get()))
+    // Si el objeto es el nombre de una librería, de un tipo POO o de un
+    // enumerador (acceso a un miembro estático / constante del enumerador),
+    // no es una variable; omitir el chequeo de variable no declarada.
+    if (auto* id = dynamic_cast<Identificador*>(n.objeto.get())) {
         if (esLibreria(id->nombre) || estaTipoDefinido(id->nombre)) return;
+        if (estaEnumDefinida(id->nombre)) {
+            const EnumInfo* info = obtenerEnum(id->nombre);
+            bool existe = false;
+            for (const EnumMiembroInfo& m : info->miembros)
+                if (m.nombre == n.miembro) { existe = true; break; }
+            if (!existe)
+                agregarError(n.linea,
+                             "miembro '" + n.miembro + "' no existe en el enumerador '" + id->nombre + "'");
+            return;
+        }
+    }
     n.objeto->aceptar(*this);
 
     // PLAN_POO.md (Reto 6 / 4.10): control de acceso "mejor esfuerzo". 'este.X'
@@ -828,11 +942,43 @@ void AnalizadorSemantico::visitar(Llamada& n) {
             agregarError(id->linea, "función no definida '" + nombre + "'");
         }
     } else if (n.destino) {
+        // enum.valores(Tipo): "enum" es un pseudo-espacio de nombres, no una
+        // variable; solo se valida la aridad y que el argumento nombre un
+        // enumerador definido.
+        if (auto* am = dynamic_cast<AccesoMiembro*>(n.destino.get()))
+            if (auto* obj = dynamic_cast<Identificador*>(am->objeto.get()))
+                if (obj->nombre == "enum" && am->miembro == "valores") {
+                    if (n.argumentos.size() != 1)
+                        agregarError(n.linea,
+                                     "enum.valores espera exactamente 1 argumento (el nombre del enumerador)");
+                    else if (auto* id = dynamic_cast<Identificador*>(n.argumentos[0].get()))
+                        if (!estaEnumDefinida(id->nombre))
+                            agregarError(n.linea,
+                                         "enumerador desconocido '" + id->nombre + "' en enum.valores");
+                    return;
+                }
         n.destino->aceptar(*this);
     }
 }
 
 void AnalizadorSemantico::visitar(NuevoExpr& n) {
+    if (n.esArreglo) {
+        for (auto& t : n.tamanosArreglo) if (t) t->aceptar(*this);
+        if (n.tamanoArreglo && n.tamanosArreglo.empty()) n.tamanoArreglo->aceptar(*this);
+        if (n.tipoElemento == TipoAnotado::Objeto && !n.tipoElementoClase.empty()) {
+            if (!esGenericoActivo(n.tipoElementoClase) && !estaTipoDefinido(n.tipoElementoClase))
+                agregarError(n.linea, "tipo de objeto desconocido '" + n.tipoElementoClase + "' en arreglo");
+        }
+        auto validarTam = [&](Expresion* e) {
+            long tam = -1;
+            if (e && esLiteralEntero(e, tam) && tam < 0)
+                agregarError(n.linea, "el tamaño del arreglo debe ser >= 0");
+        };
+        for (auto& t : n.tamanosArreglo) validarTam(t.get());
+        if (n.tamanoArreglo && n.tamanosArreglo.empty()) validarTam(n.tamanoArreglo.get());
+        return;
+    }
+
     for (auto& a : n.argumentos)
         if (a) a->aceptar(*this);
 
@@ -1021,7 +1167,7 @@ void AnalizadorSemantico::visitar(ClaseDef& n) {
     entrarGenericos(n.genericos);  // PLAN_GENERICOS.md: <T> visible en campos y métodos
 
     for (const CampoDef& campo : n.campos) {
-        validarTipoObjeto(campo.tipoAnotado, campo.tipoClase, campo.linea);
+        validarTipoAnotadoCompleto(campo.tipoAnotado, campo.tipoClase, campo.tipoElemento, campo.tipoElementoClase, campo.linea);
         if (campo.valorDefecto) campo.valorDefecto->aceptar(*this);
     }
 
@@ -1053,7 +1199,7 @@ void AnalizadorSemantico::visitar(EstructuraDef& n) {
     entrarGenericos(n.genericos);  // PLAN_GENERICOS.md: <T> visible en campos y métodos
 
     for (const CampoDef& campo : n.campos) {
-        validarTipoObjeto(campo.tipoAnotado, campo.tipoClase, campo.linea);
+        validarTipoAnotadoCompleto(campo.tipoAnotado, campo.tipoClase, campo.tipoElemento, campo.tipoElementoClase, campo.linea);
         if (campo.valorDefecto) campo.valorDefecto->aceptar(*this);
     }
 
@@ -1093,23 +1239,38 @@ void AnalizadorSemantico::visitar(InterfazDef& n) {
         if (!metodo.cuerpo.empty())
             agregarError(metodo.linea,
                          "los métodos de una interfaz no pueden tener implementación");
-        validarTipoObjeto(metodo.tipoRetorno, metodo.tipoRetornoClase, metodo.linea);
+        validarTipoAnotadoCompleto(metodo.tipoRetorno, metodo.tipoRetornoClase, metodo.tipoRetornoElemento, metodo.tipoRetornoElementoClase, metodo.linea);
         for (const ParamFuncion& parametro : metodo.parametros)
-            validarTipoObjeto(parametro.tipo, parametro.tipoClase, metodo.linea);
+            validarTipoAnotadoCompleto(parametro.tipo, parametro.tipoClase, parametro.tipoElemento, parametro.tipoElementoClase, metodo.linea);
     }
     salirGenericos();
+}
+
+void AnalizadorSemantico::visitar(EnumDef&) {
+    // El enumerador ya fue validado en recolectarEnums (nombre duplicado y
+    // miembros duplicados). Los valores son siempre enteros (el parser lo
+    // garantiza) y los valores por defecto los calcula el parser.
 }
 
 void AnalizadorSemantico::visitar(Programa& n) {
     entrarAmbito();
     recolectarFunciones(n);
     recolectarTipos(n);
+    recolectarEnums(n);
     for (auto& s : n.sentencias)
         if (s) s->aceptar(*this);
     salirAmbito();
 }
 
 void AnalizadorSemantico::visitar(Asignacion& n) {
+    // "global" solo es válida a nivel superior del módulo -- dentro de una
+    // función/método se sombrearía igual que "var"/"const", contradiciendo
+    // el propósito de la palabra clave (ver el flag Asignacion::esGlobal).
+    if (n.esGlobal && profundidadFuncion > 0)
+        agregarError(n.linea,
+                     "'global' solo puede usarse a nivel superior del módulo, "
+                     "no dentro de una función o método");
+
     // Primero los valores (lecturas), luego se declaran los destinos.
     for (auto& v : n.valores)
         if (v) v->aceptar(*this);
@@ -1124,14 +1285,58 @@ void AnalizadorSemantico::visitar(Asignacion& n) {
             // detectar la incompatibilidad en compilación.
             if (tipo != TipoAnotado::Ninguno && i < n.valores.size() && n.valores[i]) {
                 TipoAnotado real = tipoDelLiteral(n.valores[i].get());
-                if (real != TipoAnotado::Ninguno && real != tipo)
+                bool compatible = (real == TipoAnotado::Ninguno || real == tipo);
+                if (!compatible && tipo == TipoAnotado::Arreglo && real == TipoAnotado::Lista)
+                    compatible = true;
+                if (!compatible)
                     agregarError(id->linea,
                                  "tipo incompatible: se declaró '" +
                                      nombreTipoAnotado(tipo) +
                                      "' pero el valor es '" +
                                      nombreTipoAnotado(real) + "'");
+                // Validar elementos de inicializador de arreglo tipado: numero[] a = {1,2,3}
+                if (tipo == TipoAnotado::Arreglo && real == TipoAnotado::Lista) {
+                    if (auto* lit = dynamic_cast<ListaLiteral*>(n.valores[i].get())) {
+                        TipoAnotado tipoEl = (i < n.tiposElementoDestino.size()) ? n.tiposElementoDestino[i] : TipoAnotado::Ninguno;
+                        std::string claseEl = (i < n.tiposElementoClaseDestino.size()) ? n.tiposElementoClaseDestino[i] : "";
+                        for (size_t k = 0; k < lit->elementos.size(); k++) {
+                            TipoAnotado tk = tipoDelLiteral(lit->elementos[k].get());
+                            if (tipoEl != TipoAnotado::Ninguno && tk != TipoAnotado::Ninguno && tk != tipoEl) {
+                                agregarError(id->linea,
+                                             "tipo incompatible: el elemento " + std::to_string(k) +
+                                             " del arreglo se esperaba de tipo '" +
+                                             nombreTipoAnotado(tipoEl) +
+                                             "' pero recibió '" + nombreTipoAnotado(tk) + "'");
+                            }
+                            if (tipoEl == TipoAnotado::Objeto && !claseEl.empty()) {
+                                if (auto* ne = dynamic_cast<NuevoExpr*>(lit->elementos[k].get())) {
+                                    if (!ne->esArreglo && ne->clase != claseEl)
+                                        agregarError(id->linea,
+                                                     "tipo incompatible: el elemento " + std::to_string(k) +
+                                                     " del arreglo se esperaba de tipo '" + claseEl +
+                                                     "' pero recibió '" + ne->clase + "'");
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            declararVariable(id->nombre, tipo, id->linea, n.esConst);
+            TipoAnotado tipoElem = (i < n.tiposElementoDestino.size()) ? n.tiposElementoDestino[i] : TipoAnotado::Ninguno;
+            std::string claseElem = (i < n.tiposElementoClaseDestino.size()) ? n.tiposElementoClaseDestino[i] : "";
+            std::vector<long long> dimsDest = (i < n.tamanosDestinoArreglo.size()) ? n.tamanosDestinoArreglo[i] : std::vector<long long>{};
+            if (tipo == TipoAnotado::Arreglo && dimsDest.size() > 1) {
+                // multidim: elemento inmediato es arreglo; hoja es tipoElem/claseElem
+                // mantenemos tipoElem hoja para chequeos de asignación profunda no implementados, pero registro elem inmediato como Arreglo
+            }
+            if (tipo == TipoAnotado::Arreglo && tipoElem == TipoAnotado::Ninguno && i < n.valores.size() && n.valores[i]) {
+                if (auto* nv = dynamic_cast<NuevoExpr*>(n.valores[i].get())) {
+                    if (nv->esArreglo) { tipoElem = nv->tipoElemento; claseElem = nv->tipoElementoClase; if (dimsDest.empty()) dimsDest = {}; }
+                } else if (auto* idv = dynamic_cast<Identificador*>(n.valores[i].get())) {
+                    tipoElem = tipoElementoDeVariable(idv->nombre);
+                    claseElem = claseElementoDeVariable(idv->nombre);
+                }
+            }
+            declararVariable(id->nombre, tipo, id->linea, n.esConst, tipoElem, claseElem);
             // PLAN_POO.md (Reto 6): rastreo "mejor esfuerzo" del tipo estático
             // de una variable a partir de su última asignación vista --
             // "p = nuevo Perro(...)" habilita el control de acceso para
@@ -1139,12 +1344,50 @@ void AnalizadorSemantico::visitar(Asignacion& n) {
             // asignación (incluida una anotación de tipo sin valor "nuevo")
             // borra el dato en vez de arriesgar un hint incorrecto.
             std::string claseValor;
-            if (i < n.valores.size())
-                if (auto* nuevo = dynamic_cast<NuevoExpr*>(n.valores[i].get()))
-                    claseValor = nuevo->clase;
+            if (i < n.valores.size()) {
+                if (auto* nuevo = dynamic_cast<NuevoExpr*>(n.valores[i].get())) {
+                    if (!nuevo->esArreglo) claseValor = nuevo->clase;
+                } else if (auto* idv = dynamic_cast<Identificador*>(n.valores[i].get())) {
+                    claseValor = tipoClaseDeVariable(idv->nombre);
+                }
+            }
             registrarClaseVariable(id->nombre, claseValor);
         } else if (n.destinos[i]) {
-            // destino tipo numeros[0] u obj.campo: se valida el objeto base.
+            // Chequeo estático de asignación a elemento de arreglo tipado: arr[i] = x
+            if (auto* acc = dynamic_cast<AccesoIndice*>(n.destinos[i].get())) {
+                if (auto* idObj = dynamic_cast<Identificador*>(acc->objeto.get())) {
+                    TipoAnotado tArr = tipoDeVariable(idObj->nombre);
+                    if (tArr == TipoAnotado::Arreglo) {
+                        TipoAnotado tEl = tipoElementoDeVariable(idObj->nombre);
+                        std::string cEl = claseElementoDeVariable(idObj->nombre);
+                        if (i < n.valores.size() && n.valores[i] && tEl != TipoAnotado::Ninguno) {
+                            TipoAnotado tVal = tipoDelLiteral(n.valores[i].get());
+                            if (tVal != TipoAnotado::Ninguno && tVal != tEl) {
+                                agregarError(n.linea,
+                                             "tipo incompatible: el arreglo '" + idObj->nombre +
+                                             "' espera elementos de tipo '" + nombreTipoAnotado(tEl) +
+                                             "' pero recibió '" + nombreTipoAnotado(tVal) + "'");
+                            }
+                            if (tEl == TipoAnotado::Objeto && !cEl.empty()) {
+                                if (auto* nv = dynamic_cast<NuevoExpr*>(n.valores[i].get())) {
+                                    if (!nv->esArreglo && nv->clase != cEl)
+                                        agregarError(n.linea,
+                                                     "tipo incompatible: el arreglo '" + idObj->nombre +
+                                                     "' espera elementos de tipo '" + cEl +
+                                                     "' pero recibió '" + nv->clase + "'");
+                                } else if (auto* idv = dynamic_cast<Identificador*>(n.valores[i].get())) {
+                                    std::string cv = tipoClaseDeVariable(idv->nombre);
+                                    if (!cv.empty() && cv != cEl)
+                                        agregarError(n.linea,
+                                                     "tipo incompatible: el arreglo '" + idObj->nombre +
+                                                     "' espera elementos de tipo '" + cEl +
+                                                     "' pero recibió '" + cv + "'");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             n.destinos[i]->aceptar(*this);
         }
     }
@@ -1168,7 +1411,8 @@ void AnalizadorSemantico::visitar(Si& n) {
 void AnalizadorSemantico::visitar(Elegir& n) {
     if (n.opcion) n.opcion->aceptar(*this);
     for (auto& caso : n.casos) {
-        if (caso.valor) caso.valor->aceptar(*this);
+        for (auto& v : caso.valores)
+            if (v) v->aceptar(*this);
         analizarBloque(caso.cuerpo);
     }
     if (n.tieneDefecto)
@@ -1179,6 +1423,17 @@ void AnalizadorSemantico::visitar(Desde& n) {
     if (n.inicio) n.inicio->aceptar(*this);
     if (n.condicion) n.condicion->aceptar(*this);
     if (n.incremento) n.incremento->aceptar(*this);
+    ++profundidadBucle;
+    analizarBloque(n.cuerpo);
+    --profundidadBucle;
+}
+
+void AnalizadorSemantico::visitar(Para& n) {
+    if (n.iterable) n.iterable->aceptar(*this);
+    if (constantes.count(n.variable))
+        agregarError(n.linea, "no se puede reasignar la constante '" + n.variable + "'");
+    else if (!estaDeclarada(n.variable))
+        declararVariable(n.variable, TipoAnotado::Ninguno, n.linea);
     ++profundidadBucle;
     analizarBloque(n.cuerpo);
     --profundidadBucle;
@@ -1204,8 +1459,13 @@ void AnalizadorSemantico::visitar(Romper& n) {
 }
 
 void AnalizadorSemantico::visitar(FuncionDef& n) {
+    if (n.esGlobal && profundidadFuncion > 0)
+        agregarError(n.linea,
+                     "'global' solo puede usarse a nivel superior del módulo, "
+                     "no dentro de una función o método");
+
     entrarGenericos(n.genericos);  // PLAN_GENERICOS.md
-    validarTipoObjeto(n.tipoRetorno, n.tipoRetornoClase, n.linea);
+    validarTipoAnotadoCompleto(n.tipoRetorno, n.tipoRetornoClase, n.tipoRetornoElemento, n.tipoRetornoElementoClase, n.linea);
     entrarAmbito();
 
     std::unordered_set<std::string> vistos;
@@ -1213,8 +1473,8 @@ void AnalizadorSemantico::visitar(FuncionDef& n) {
         if (!vistos.insert(p.nombre).second)
             agregarError(n.linea, "parámetro duplicado '" + p.nombre + "' en la función '" +
                                       n.nombre + "'");
-        validarTipoObjeto(p.tipo, p.tipoClase, n.linea);
-        declararVariable(p.nombre, p.tipo, n.linea);
+        validarTipoAnotadoCompleto(p.tipo, p.tipoClase, p.tipoElemento, p.tipoElementoClase, n.linea);
+        declararVariable(p.nombre, p.tipo, n.linea, false, p.tipoElemento, p.tipoElementoClase);
         if (p.tipo == TipoAnotado::Objeto) registrarClaseVariable(p.nombre, p.tipoClase);  // PLAN_POO.md (Reto 6)
     }
 
@@ -1230,6 +1490,27 @@ void AnalizadorSemantico::visitar(FuncionDef& n) {
     salirGenericos();
 }
 
+void AnalizadorSemantico::visitar(FuncionAnonima& n) {
+    entrarAmbito();
+
+    std::unordered_set<std::string> vistos;
+    for (const ParamFuncion& p : n.parametros) {
+        if (!vistos.insert(p.nombre).second)
+            agregarError(n.linea, "parámetro duplicado '" + p.nombre + "' en una función anónima");
+        validarTipoAnotadoCompleto(p.tipo, p.tipoClase, p.tipoElemento, p.tipoElementoClase, n.linea);
+        declararVariable(p.nombre, p.tipo, n.linea, false, p.tipoElemento, p.tipoElementoClase);
+        if (p.tipo == TipoAnotado::Objeto) registrarClaseVariable(p.nombre, p.tipoClase);
+    }
+
+    ++profundidadFuncion;          // 'retorno' es válido dentro del cuerpo
+    if (n.variadico) ++profundidadVariadica;
+    analizarBloque(n.cuerpo);
+    if (n.variadico) --profundidadVariadica;
+    --profundidadFuncion;
+
+    salirAmbito();
+}
+
 // PLAN_FFI.md (F4): "inseguro ... fin" -- análogo a "unsafe { }" en Rust,
 // habilita llamar funciones "externo" dentro de su cuerpo (y de cualquier
 // bloque normal anidado adentro, igual que profundidadFuncion/
@@ -1240,8 +1521,56 @@ void AnalizadorSemantico::visitar(InseguroBloque& n) {
     --profundidadInseguro;
 }
 
+// PLAN_HILOS.md: el cuerpo de un hilo se analiza como una función anónima
+// (parámetros y locales propios), pero el manejar se declara en el ámbito
+// creador. `esperar` valida que su argumento sea un identificador declarado.
+void AnalizadorSemantico::visitar(HiloDef& n) {
+    if (!n.cuerpo) return;
+    if (estaDeclarada(n.nombre))
+        agregarError(n.linea, "la variable '" + n.nombre + "' ya está declarada");
+    declararVariable(n.nombre, TipoAnotado::Ninguno, n.linea, false);
+    // Las capturas se evalúan en el ámbito creador, antes de que los nombres
+    // de los parámetros del hilo entren en alcance.
+    for (const auto& p : n.cuerpo->parametros)
+        if (p.valorInicial) p.valorInicial->aceptar(*this);
+    entrarAmbito();
+    for (const auto& p : n.cuerpo->parametros)
+        declararVariable(p.nombre, p.tipo, n.linea, false, p.tipoElemento, p.tipoElementoClase);
+    ++profundidadFuncion;
+    analizarBloque(n.cuerpo->cuerpo);
+    --profundidadFuncion;
+    salirAmbito();
+}
+
+void AnalizadorSemantico::visitar(Esperar& n) {
+    if (n.hilo) n.hilo->aceptar(*this);
+}
+
+void AnalizadorSemantico::visitar(Bloquear& n) {
+    if (n.cerrojo) n.cerrojo->aceptar(*this);
+    analizarBloque(n.cuerpo);
+}
+
 void AnalizadorSemantico::visitar(Retornar& n) {
     if (profundidadFuncion == 0)
         agregarError(n.linea, "'retornar' fuera de una función");
-    if (n.valor) n.valor->aceptar(*this);
+    for (auto& v : n.valores)
+        if (v) v->aceptar(*this);
+}
+
+void AnalizadorSemantico::visitar(Lanzar& n) {
+    if (n.excepcion) n.excepcion->aceptar(*this);
+    // Chequeo suave: todo es unchecked en Latino. No se exige intentar/atrapar
+    // ni se valiza que el operando sea una subclase de Error.
+}
+
+void AnalizadorSemantico::visitar(IntentarAtrapar& n) {
+    analizarBloque(n.intento);
+    for (auto& cap : n.capturas) {
+        entrarAmbito();
+        declararVariable(cap.variable, TipoAnotado::Objeto, n.linea);
+        analizarBloque(cap.cuerpo);
+        salirAmbito();
+    }
+    analizarBloque(n.finalmente);
 }

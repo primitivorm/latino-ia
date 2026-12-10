@@ -149,7 +149,7 @@ static void prueba_funcion() {
     f->nombre = "sumar";
     f->parametros = {ParamFuncion{"a"}, ParamFuncion{"b"}};
     auto r = std::make_unique<Retornar>();
-    r->valor = bin("+", id("a"), id("b"));
+    r->valores.push_back(bin("+", id("a"), id("b")));
     f->cuerpo.push_back(std::move(r));
 
     std::string t = volcar(*f);
@@ -260,7 +260,7 @@ static void prueba_todos_los_nodos() {
         auto el = std::make_unique<Elegir>();
         el->opcion = id("c");
         CasoElegir caso;
-        caso.valor = cad("A");
+        caso.valores.push_back(cad("A"));
         el->casos.push_back(std::move(caso));
         el->tieneDefecto = true;
         prog.sentencias.push_back(std::move(el));

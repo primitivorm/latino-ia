@@ -32,6 +32,7 @@ public:
     void visitar(ListaLiteral&) override;
     void visitar(DiccionarioLiteral&) override;
     void visitar(VarArgs&) override;
+    void visitar(FuncionAnonima&) override;  // función anónima como expresión
 
     // Sentencias
     void visitar(Programa&) override;
@@ -43,6 +44,7 @@ public:
     void visitar(Si&) override;
     void visitar(Elegir&) override;
     void visitar(Desde&) override;
+    void visitar(Para&) override;
     void visitar(Mientras&) override;
     void visitar(Repetir&) override;
     void visitar(Romper&) override;
@@ -58,9 +60,17 @@ public:
     void visitar(AccesoEste&) override;
     void visitar(LlamadaBase&) override;
 
+    // Enumeradores
+    void visitar(EnumDef&) override;
+
     // FFI con C (PLAN_FFI.md)
     void visitar(ExternoBloque&) override;
     void visitar(InseguroBloque&) override;
+
+    // Hilos (PLAN_HILOS.md)
+    void visitar(HiloDef&) override;
+    void visitar(Esperar&) override;
+    void visitar(Bloquear&) override;
 
 private:
     std::ostream& salida;
