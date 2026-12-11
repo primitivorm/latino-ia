@@ -160,8 +160,9 @@ static char* dup_cadena(const char* s) {
 }
 
 static void abortar(const char* mensaje) {
-    fprintf(stderr, "Error de ejecución: %s\n", mensaje);
-    exit(1);
+    /* PLAN_REPL.md: con una barrera activa recupera y la sesión continúa;
+     * sin ella, imprime el mismo mensaje y termina con exit(1). */
+    lat_fatal(mensaje);
 }
 
 /* Advertencia: imprime un mensaje en stderr sin terminar el programa */
@@ -499,7 +500,8 @@ static size_t g_excepcion_temporales[LAT_MAX_INTENTOS];
 int lat_intentar_push(void) {
     if (g_excepcion_tope + 1 >= LAT_MAX_INTENTOS) {
         fprintf(stderr, "Error de ejecución: demasiados bloques intentar anidados\n");
-        exit(1);
+        lat_repl_recuperar();
+        return -1;
     }
     g_excepcion_tope++;
     g_excepcion_raices[g_excepcion_tope] = g_raices;
@@ -520,12 +522,39 @@ LatValor lat_obtener_excepcion(void) {
     return g_excepcion_valor;
 }
 
+static void lat_desenrollar_hasta(MarcoRaices* objetivo, size_t temporales);
+
 static void lat_excepcion_desenrollar_raices(int indice) {
-    MarcoRaices* marcoObjetivo = g_excepcion_raices[indice];
-    while (g_raices != marcoObjetivo) {
+    lat_desenrollar_hasta(g_excepcion_raices[indice],
+                          g_excepcion_temporales[indice]);
+}
+
+/* ================================================================
+ * PLAN_REPL.md (D5): barrera de recuperación de errores fatales.
+ *
+ * El REPL instala una barrera antes de ejecutar cada celda. Los caminos que
+ * hoy terminan el proceso con exit(1) llaman a lat_repl_recuperar(), que hace
+ * longjmp al marco del host (donde se hizo setjmp sobre lat_repl_buffer()).
+ * El estado es TLS: solo el hilo que ejecuta la celda se recupera; un error
+ * dentro de un `hilo` de usuario sigue terminando el proceso (limitación de
+ * v1, ver el plan).
+ * ================================================================ */
+static LAT_THREAD_LOCAL int g_replActiva = 0;
+static LAT_THREAD_LOCAL jmp_buf g_replBuffer;
+static LAT_THREAD_LOCAL MarcoRaices* g_replRaices = NULL;
+static LAT_THREAD_LOCAL size_t g_replTemporales = 0;
+static LAT_THREAD_LOCAL int g_replExcepcionTope = -1;
+static LAT_THREAD_LOCAL LatValor g_replExcepcionValor;
+static LAT_THREAD_LOCAL int g_replProfundidad = 0;
+
+/* Desenrolla marcos de raíces hasta 'objetivo' y deja g_numTemporales en
+ * 'temporales' -- mismo desenrollado que usaba el camino de excepciones,
+ * ahora compartido con lat_repl_restaurar(). */
+static void lat_desenrollar_hasta(MarcoRaices* objetivo, size_t temporales) {
+    while (g_raices != objetivo) {
         MarcoRaices* marco = g_raices;
         if (!marco) {
-            fprintf(stderr, "Error interno: pila de raices inconsistente al lanzar excepcion\n");
+            fprintf(stderr, "Error interno: pila de raices inconsistente al recuperar\n");
             exit(1);
         }
         g_raices = marco->sig;
@@ -535,7 +564,56 @@ static void lat_excepcion_desenrollar_raices(int indice) {
         gc_desbloquear();
         free(marco);
     }
-    g_numTemporales = g_excepcion_temporales[indice];
+    g_numTemporales = temporales;
+}
+
+void lat_repl_entrar(void) {
+    g_replRaices = g_raices;
+    g_replTemporales = g_numTemporales;
+    g_replExcepcionTope = g_excepcion_tope;
+    g_replExcepcionValor = g_excepcion_valor;
+    g_replActiva = 1;
+    g_replProfundidad++;
+}
+
+jmp_buf *lat_repl_buffer(void) {
+    return &g_replBuffer;
+}
+
+void lat_repl_salir(void) {
+    g_replActiva = 0;
+    if (g_replProfundidad > 0) g_replProfundidad--;
+}
+
+void lat_repl_restaurar(void) {
+    /* La barrera se desactiva SIEMPRE antes de desenrollar: si el propio
+     * desenrollado encontrara otra inconsistencia, debe terminar el proceso
+     * (no volver a saltar al mismo marco ya abandonado). */
+    g_replActiva = 0;
+    if (g_replProfundidad > 0) g_replProfundidad--;
+    fflush(stdout);
+    lat_desenrollar_hasta(g_replRaices, g_replTemporales);
+    g_excepcion_tope = g_replExcepcionTope;
+    g_excepcion_valor = g_replExcepcionValor;
+}
+
+int lat_repl_activo(void) {
+    return g_replActiva;
+}
+
+void lat_repl_recuperar(void) {
+    if (g_replActiva) {
+        /* Igual que lat_lanzar: vaciar stdout antes del longjmp para no
+         * perder lo escrito por el programa del usuario. */
+        fflush(stdout);
+        longjmp(g_replBuffer, 1);
+    }
+    exit(1);
+}
+
+void lat_fatal(const char *mensaje) {
+    fprintf(stderr, "Error de ejecución: %s\n", mensaje);
+    lat_repl_recuperar();
 }
 
 /* Lanza una excepción: guarda el valor y salta al contexto de intento más
@@ -547,7 +625,8 @@ void lat_lanzar(LatValor valor) {
         char* s = lat_a_cadena(valor);
         fprintf(stderr, "Excepción no capturada: %s\n", s);
         free(s);
-        exit(1);
+        lat_repl_recuperar();
+        return;
     }
     /* Vaciar stdout antes del longjmp para que los mensajes escritos
      * con escribir/imprimir antes del lanzar no se pierdan. */
@@ -836,7 +915,6 @@ void lat_liberar_todo(void) {
     gc_bloquear();
     if (g_limpiando) { gc_desbloquear(); return; }
     g_limpiando = 1;
-
     /* Descolgar todo el registro antes de liberar: ninguna cascada puede
      * reinsertar entradas y los ciclos no producen recursión infinita. */
     EntradaRegistro* snapshot = g_registro;
@@ -858,6 +936,17 @@ void lat_liberar_todo(void) {
     free(g_temporales);
     g_temporales = NULL;
     g_numTemporales = g_capTemporales = 0;
+    /* PLAN_REPL.md: los marcos se liberaron arriba; el contador global debe
+     * volver a cero para que una sesión nueva (:reiniciar) vuelva a barrer. */
+    g_marcosActivos = 0;
+    /* PLAN_REPL.md: ninguna barrera debe quedar apuntando a marcos ya
+     * liberados tras un reinicio/cierre de sesión. */
+    g_replActiva = 0;
+    g_replRaices = NULL;
+    g_replTemporales = 0;
+    g_replExcepcionTope = -1;
+    g_replExcepcionValor = lat_nulo();
+    g_replProfundidad = 0;
     lat_enum_liberar_registro();
     g_limpiando = 0;
     gc_desbloquear();
@@ -925,7 +1014,8 @@ typedef struct {
 
 static LatValor lat_hilo_error(const char* mensaje) {
     fprintf(stderr, "Error de hilo: %s\n", mensaje);
-    exit(1);
+    lat_repl_recuperar();
+    return lat_nulo();
 }
 
 LatValor lat_hilo_crear(LatFnHilo fn, LatHiloArgs args) {
@@ -2075,7 +2165,7 @@ LatValor lat_error(LatValor v) {
     char* s = lat_a_cadena(v);
     fprintf(stderr, "%s\n", s);
     free(s);
-    exit(1);
+    lat_repl_recuperar();
     return lat_nulo();
 }
 
@@ -2265,7 +2355,7 @@ static void verificar_elemento_arreglo(LatValor elem, int tipo_esperado,
                 "Error de tipo: el elemento %zu del arreglo se esperaba de tipo '%s' "
                 "pero recibió '%s'\n",
                 indice, _nombre_latipo((LatTipo)tipo_esperado), _nombre_latipo(elem.tipo));
-        exit(1);
+        lat_repl_recuperar();
     }
     if (tipo_esperado == LAT_OBJETO && clase_esperada && clase_esperada[0]) {
         if (elem.tipo != LAT_OBJETO || !lat_obj_es_instancia(elem, clase_esperada)) {
@@ -2276,7 +2366,7 @@ static void verificar_elemento_arreglo(LatValor elem, int tipo_esperado,
                     "Error de tipo: el elemento %zu del arreglo se esperaba de tipo '%s' "
                     "pero recibió '%s'\n",
                     indice, clase_esperada, got);
-            exit(1);
+            lat_repl_recuperar();
         }
     }
 }
@@ -2351,7 +2441,7 @@ LatValor lat_verificar_tipo(LatValor v, int tipo_esperado,
                 linea, nombre_var,
                 _nombre_latipo((LatTipo)tipo_esperado),
                 _nombre_latipo(v.tipo));
-        exit(1);
+        lat_repl_recuperar();
     }
     return v;
 }
@@ -2365,7 +2455,7 @@ LatValor lat_ffi_verificar_tipo(LatValor v, int tipo_esperado,
                 "recibió '%s'\n",
                 _nombre_latipo((LatTipo)tipo_esperado), indice_arg, nombre_fn,
                 _nombre_latipo(v.tipo));
-        exit(1);
+        lat_repl_recuperar();
     }
     return v;
 }
@@ -2385,6 +2475,6 @@ void lat_abi_verificar(size_t tam_esperado, size_t alineacion_esperada,
                 "  real (este runtime): tam=%zu alineacion=%zu offset_tipo=%zu\n",
                 tam_esperado, alineacion_esperada, offset_tipo_esperado,
                 sizeof(LatValor), _Alignof(LatValor), offsetof(LatValor, tipo));
-        exit(1);
+        lat_repl_recuperar();
     }
 }

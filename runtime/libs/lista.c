@@ -24,7 +24,7 @@ static int valores_iguales(LatValor a, LatValor b) {
 
 static void error_materializar_rango(const char *mensaje) {
     fprintf(stderr, "Error de ejecución: %s\n", mensaje);
-    exit(1);
+    lat_repl_recuperar();
 }
 
 LatValor lat_lista_a_lista(LatValor valor) {

@@ -184,8 +184,38 @@ void lat_intentar_pop(void);
 /* Obtiene el valor de excepción lanzado por lat_lanzar(). */
 LatValor lat_obtener_excepcion(void);
 /* Lanza una excepción: guarda el valor y salta al contexto de intento más
- * reciente. Si no hay intento activo, termina el programa. */
+ * reciente. Si no hay intento activo, termina el programa (o recupera el
+ * control si hay una barrera REPL activa, ver PLAN_REPL.md). */
 void lat_lanzar(LatValor valor);
+
+/* --- Barrera de recuperación del REPL (input/PLAN_REPL.md, D5) --- */
+/* Un error fatal del runtime (lat_error, división entre cero, lanzar sin
+ * atrapar, chequeo de tipo, índice inválido, ...) termina hoy el proceso con
+ * exit(1). El REPL instala una barrera antes de ejecutar cada celda para que
+ * ese error se convierta en un longjmp a su propio marco y la sesión siga
+ * viva. Sin barrera, todas estas funciones conservan el comportamiento
+ * histórico (mensajes idénticos y exit(1)).
+ *
+ * Uso por el host (nunca por el código generado):
+ *   lat_repl_entrar();
+ *   if (setjmp(*lat_repl_buffer()) == 0) {
+ *       fnCelda();
+ *       lat_repl_salir();
+ *   } else {
+ *       lat_repl_restaurar();
+ *   }
+ */
+void lat_repl_entrar(void);      /* snapshot de raíces/temporales/excepciones */
+jmp_buf *lat_repl_buffer(void);  /* buffer TLS donde el host hace setjmp */
+void lat_repl_salir(void);       /* éxito: desactiva la barrera */
+void lat_repl_restaurar(void);   /* tras longjmp: desenrolla raíces/temporales */
+int  lat_repl_activo(void);      /* 0 en el hilo principal sin barrera y en hilos */
+
+/* Imprime "Error de ejecución: <mensaje>" y recupera/termina. */
+void lat_fatal(const char *mensaje);
+/* Para los sitios que ya imprimieron su propio mensaje: longjmp si hay una
+ * barrera activa, exit(1) si no. No imprime nada. */
+void lat_repl_recuperar(void);
 
 /* --- Aritmética --- */
 LatValor lat_sumar(LatValor a, LatValor b);
