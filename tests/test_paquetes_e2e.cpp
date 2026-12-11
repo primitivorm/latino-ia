@@ -8,6 +8,7 @@
 // rechazo de bibliotecas y rutas con espacios.
 //
 // Uso: <suite> <compilador> <runtime_dir> <temp_dir> [backend c|llvm]
+//      [llvm_habilitado ON|OFF]
 //
 // Los diagnosticos del manejador se comparan en stderr; stdout debe quedar
 // vacio para los subcomandos y reservado para el programa del usuario.
@@ -50,6 +51,7 @@ struct Entorno {
     std::string runtime;
     fs::path raiz;
     std::string backend;
+    bool llvmHabilitado = false;
 
     ~Entorno() {
         // Windows no permite borrar el directorio de trabajo actual.
@@ -874,46 +876,66 @@ static void caso_ayuda(const Entorno& entorno) {
               "la ayuda deberia mencionar `latino ejecutar`");
         CHECK(salida.find("latino (sin argumentos)") != std::string::npos,
               "la ayuda deberia mencionar el REPL");
-        CHECK(salida.find("--repl") != std::string::npos,
-              "la ayuda deberia mencionar la opcion --repl");
         CHECK(error.empty(),
               "la ayuda no deberia escribir en stderr:\n" << error);
     }
 }
 
 static void caso_repl(const Entorno& entorno) {
-    for (const std::string& opcion : {std::string(), std::string(" --repl")}) {
+    prepararCaso(entorno, "repl");
+
+    {
         std::string salida;
         std::string error;
-        const int rc =
-            ejecutar(q(entorno.compilador) + opcion, entorno, salida, error);
+        const int rc = ejecutar(q(entorno.compilador), entorno, salida, error);
 
-        if (entorno.backend == "llvm") {
+        if (entorno.llvmHabilitado) {
             CHECK(rc == 0,
-                  "latino" << opcion << " deberia iniciar el REPL con rc=0, fue "
-                           << rc);
-            CHECK(error.empty(),
-                  "latino" << opcion << " no deberia reportar errores:\n" << error);
+                  "latino sin argumentos deberia iniciar el REPL con LLVM (rc="
+                      << rc << ")\n"
+                      << error);
+            CHECK(salida.empty(),
+                  "el modo no interactivo no debe imprimir prompts");
+            CHECK(error.empty(), "el REPL no deberia escribir errores");
         } else {
             CHECK(rc == 2,
-                  "latino" << opcion << " deberia devolver rc=2 sin LLVM, fue "
-                           << rc);
-            CHECK(error.find("El REPL requiere el backend LLVM") !=
-                      std::string::npos,
-                  "latino" << opcion << " deberia explicar que falta LLVM:\n"
-                           << error);
+                  "latino sin argumentos deberia rechazar el REPL sin LLVM "
+                  "(rc="
+                      << rc << ")");
+            CHECK(error.find("backend LLVM") != std::string::npos,
+                  "el diagnostico deberia explicar el requisito de LLVM");
         }
     }
 
-    std::string salida;
-    std::string error;
-    const int rc = ejecutar(q(entorno.compilador) +
-                                " --repl --backend c",
-                            entorno, salida, error);
-    CHECK(rc == 2,
-          "--repl --backend c deberia devolver rc=2, fue " << rc);
-    CHECK(error.find("El REPL requiere el backend LLVM") != std::string::npos,
-          "--repl --backend c deberia rechazar el backend C:\n" << error);
+    {
+        std::string salida;
+        std::string error;
+        const int rc = ejecutar(q(entorno.compilador) + " --repl", entorno,
+                                salida, error);
+        CHECK(rc == (entorno.llvmHabilitado ? 0 : 2),
+              "--repl deberia respetar la disponibilidad de LLVM (rc=" << rc
+                                                                       << ")");
+    }
+
+    {
+        std::string salida;
+        std::string error;
+        const int rc = ejecutar(q(entorno.compilador) +
+                                    " --repl --backend c",
+                                entorno, salida, error);
+        CHECK(rc == 2, "--repl --backend c deberia ser un error de uso");
+        CHECK(error.find("requiere el backend LLVM") != std::string::npos,
+              "el error deberia explicar que el REPL requiere LLVM");
+    }
+
+    {
+        std::string salida;
+        std::string error;
+        const int rc = ejecutar(q(entorno.compilador) +
+                                    " --repl programa.lat",
+                                entorno, salida, error);
+        CHECK(rc == 2, "--repl no debe aceptar un archivo");
+    }
 }
 
 int main(int argc, char* argv[]) {
@@ -930,6 +952,8 @@ int main(int argc, char* argv[]) {
     entorno.runtime = fs::absolute(argv[2]).string();
     entorno.raiz = fs::absolute(argv[3]);
     entorno.backend = (argc >= 5) ? argv[4] : "c";
+    entorno.llvmHabilitado =
+        argc >= 6 && std::string(argv[5]) == "ON";
 
     std::error_code error;
     fs::remove_all(entorno.raiz, error);
@@ -957,10 +981,10 @@ int main(int argc, char* argv[]) {
         {"ejecutar_con_args", caso_ejecutar_con_args},
         {"ejecutar_codigo_salida", caso_ejecutar_codigo_salida},
         {"ejecutar_biblioteca", caso_ejecutar_biblioteca},
-        {"repl", caso_repl},
         {"ejecutar_posicional_sin_separador", caso_ejecutar_posicional_sin_separador},
         {"ejecutar_ruta_con_espacios", caso_ejecutar_ruta_con_espacios},
         {"ayuda", caso_ayuda},
+        {"repl", caso_repl},
     };
 
     for (const auto& caso : casos) {

@@ -6,7 +6,7 @@
 #include <string>
 
 #ifdef _WIN32
-#include <io.h>
+#include <windows.h>
 #else
 #include <unistd.h>
 #endif
@@ -17,9 +17,10 @@ namespace {
 
 bool esTerminalEntrada() {
 #ifdef _WIN32
-    return _isatty(_fileno(stdin)) != 0;
+    DWORD modo;
+    return GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &modo) != 0;
 #else
-    return isatty(fileno(stdin)) != 0;
+    return isatty(STDIN_FILENO) != 0;
 #endif
 }
 
