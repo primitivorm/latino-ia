@@ -311,7 +311,8 @@ static void prueba_ayuda() {
     std::ostringstream salida;
     imprimirAyuda(salida);
     const std::string texto = salida.str();
-
+    CHECK(texto.find("latino (sin argumentos)") != std::string::npos,
+          "la ayuda debe documentar el REPL sin argumentos");
     CHECK(texto.find("latino nuevo") != std::string::npos,
           "la ayuda deberia documentar `latino nuevo`");
     CHECK(texto.find("latino construir") != std::string::npos,
