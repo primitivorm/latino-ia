@@ -13,9 +13,58 @@
 #include "driver_compilacion.h"
 #include "manejador_paquetes.h"
 #include "perfil.h"
+#include "repl.h"
 
 static void uso() {
     imprimirAyuda(std::cerr);
+}
+
+static void diagnosticoReplSinLlvm() {
+    std::cerr
+        << "El REPL requiere el backend LLVM, que no esta habilitado en este "
+           "build.\n"
+        << "Compile con LATINO_LLVM_BACKEND=ON (ver input/PLAN_LLVM.md) o use:\n"
+        << "  latino archivo.lat\n"
+        << "  latino --ayuda\n";
+}
+
+static int manejarRepl(int argc, char** argv) {
+    OpcionesRepl opciones;
+
+    for (int i = 2; i < argc; i++) {
+        const std::string arg = argv[i];
+        if (arg == "--backend") {
+            if (i + 1 >= argc) {
+                uso();
+                return 2;
+            }
+            opciones.backend = argv[++i];
+            if (opciones.backend != "c" && opciones.backend != "llvm") {
+                std::cerr << "Backend desconocido: " << opciones.backend
+                          << " (use 'c' o 'llvm')\n";
+                return 2;
+            }
+            if (opciones.backend == "c") {
+                std::cerr
+                    << "El REPL requiere el backend LLVM; --backend c no "
+                       "esta disponible.\n";
+                return 2;
+            }
+        } else {
+            std::cerr << "La opcion `" << arg
+                      << "` no se puede usar con --repl.\n";
+            uso();
+            return 2;
+        }
+    }
+
+#ifdef LATINO_CON_LLVM
+    return iniciarRepl(opciones);
+#else
+    (void)opciones;
+    diagnosticoReplSinLlvm();
+    return 2;
+#endif
 }
 
 // `latino nuevo <nombre> [--bin|--lib]`, con los flags antes o después del
@@ -182,6 +231,15 @@ static int manejarEjecutar(int argc, char** argv) {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 1) {
+#ifdef LATINO_CON_LLVM
+        return iniciarRepl();
+#else
+        diagnosticoReplSinLlvm();
+        return 2;
+#endif
+    }
+
     // D1: despacho determinista sobre argv[1]. Un archivo llamado
     // literalmente `nuevo`/`construir`/`ejecutar` se invoca como ./archivo
     // (mismo compromiso que Cargo con sus subcomandos).
@@ -195,6 +253,9 @@ int main(int argc, char** argv) {
         }
         if (comando == "ejecutar") {
             return manejarEjecutar(argc, argv);
+        }
+        if (comando == "--repl") {
+            return manejarRepl(argc, argv);
         }
         if (comando == "ayuda" || comando == "--ayuda" || comando == "-h") {
             imprimirAyuda(std::cout);

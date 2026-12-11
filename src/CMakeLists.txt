@@ -44,7 +44,8 @@ target_include_directories(latino PRIVATE
 # Backend LLVM (ver input/PLAN_LLVM.md). Solo se agrega si el CMakeLists raíz
 # encontró una instalación de LLVM 17.x compatible (LATINO_LLVM_BACKEND).
 if(LATINO_LLVM_BACKEND)
-  target_sources(latino PRIVATE compiler_llvm.cpp invocador_llvm.cpp runtime_abi_llvm.cpp)
+  target_sources(latino PRIVATE compiler_llvm.cpp invocador_llvm.cpp
+                               runtime_abi_llvm.cpp repl.cpp sesion_repl.cpp)
   target_compile_definitions(latino PRIVATE LATINO_CON_LLVM)
   # compiler_llvm.cpp incluye runtime/latino.h (extern "C") para reusar los
   # valores reales del enum LatTipo (LAT_NUMERO, ...) en vez de re-derivarlos

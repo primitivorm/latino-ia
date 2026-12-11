@@ -398,6 +398,7 @@ add_test(
           "${CMAKE_SOURCE_DIR}/runtime"
           "${CMAKE_CURRENT_BINARY_DIR}/paquetes_c"
           c
+          $<IF:$<BOOL:${LATINO_LLVM_BACKEND}>,ON,OFF>
 )
 if(LATINO_LLVM_BACKEND)
   file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/paquetes_llvm")
@@ -408,6 +409,7 @@ if(LATINO_LLVM_BACKEND)
             "${CMAKE_SOURCE_DIR}/runtime"
             "${CMAKE_CURRENT_BINARY_DIR}/paquetes_llvm"
             llvm
+            ON
   )
 endif()
 
