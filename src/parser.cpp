@@ -305,6 +305,17 @@ std::unique_ptr<Programa> Parser::parse() {
     }
 }
 
+Parser::ResultadoParseo Parser::parseParaRepl() {
+    ResultadoParseo resultado;
+    try {
+        resultado.programa = parsePrograma();
+    } catch (const ErrorSintaxis& e) {
+        resultado.mensaje = e.mensaje;
+        resultado.linea = e.linea;
+    }
+    return resultado;
+}
+
 std::unique_ptr<Programa> Parser::parsePrograma() {
     auto prog = std::make_unique<Programa>();
     saltarNuevasLineas();

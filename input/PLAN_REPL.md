@@ -27,7 +27,7 @@ modifica y no gana un REPL en v1.
 ## Alcance (v1)
 
 - [x] R0: Runtime — barrera de recuperación de errores fatales.
-- [ ] R1: CLI y andamiaje — `latino` sin argumentos, `--repl`, ayuda, build sin LLVM.
+- [x] R1: CLI y andamiaje — `latino` sin argumentos, `--repl`, ayuda, build sin LLVM.
 - [ ] R2: Sesión JIT reutilizable (`SesionJit`) extraída del modo `--jit`.
 - [ ] R3: Codegen LLVM de celdas (`GeneradorLLVM::generarCelda`).
 - [ ] R4: Orquestador de sesión (`SesionRepl`): estado, rollback, raíces GC.

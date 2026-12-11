@@ -10,9 +10,16 @@
 #define EXPANDIDOR_MACROS_H
 
 #include <iosfwd>
+#include <map>
 #include <memory>
+#include <string>
 
 #include "ast.h"
+
+struct RegistroMacros {
+    std::map<std::string, std::shared_ptr<MacroDef>> definiciones;
+    int contadorGensym = 0;
+};
 
 class ExpandidorMacros {
 public:
@@ -23,6 +30,11 @@ public:
 
     // Igual, sin reporte (para pruebas y usos que no piden @expandir_macro).
     static bool expandir(Programa& programa);
+
+    // Estado persistente para sesiones REPL. Las definiciones se conservan
+    // entre celdas y el contador de gensym no se reinicia.
+    static bool expandir(Programa& programa, std::ostream& reporte,
+                         RegistroMacros* registro);
 };
 
 #endif  // EXPANDIDOR_MACROS_H

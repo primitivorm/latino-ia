@@ -872,9 +872,48 @@ static void caso_ayuda(const Entorno& entorno) {
               "la ayuda deberia mencionar `latino construir`");
         CHECK(salida.find("latino ejecutar") != std::string::npos,
               "la ayuda deberia mencionar `latino ejecutar`");
+        CHECK(salida.find("latino (sin argumentos)") != std::string::npos,
+              "la ayuda deberia mencionar el REPL");
+        CHECK(salida.find("--repl") != std::string::npos,
+              "la ayuda deberia mencionar la opcion --repl");
         CHECK(error.empty(),
               "la ayuda no deberia escribir en stderr:\n" << error);
     }
+}
+
+static void caso_repl(const Entorno& entorno) {
+    for (const std::string& opcion : {std::string(), std::string(" --repl")}) {
+        std::string salida;
+        std::string error;
+        const int rc =
+            ejecutar(q(entorno.compilador) + opcion, entorno, salida, error);
+
+        if (entorno.backend == "llvm") {
+            CHECK(rc == 0,
+                  "latino" << opcion << " deberia iniciar el REPL con rc=0, fue "
+                           << rc);
+            CHECK(error.empty(),
+                  "latino" << opcion << " no deberia reportar errores:\n" << error);
+        } else {
+            CHECK(rc == 2,
+                  "latino" << opcion << " deberia devolver rc=2 sin LLVM, fue "
+                           << rc);
+            CHECK(error.find("El REPL requiere el backend LLVM") !=
+                      std::string::npos,
+                  "latino" << opcion << " deberia explicar que falta LLVM:\n"
+                           << error);
+        }
+    }
+
+    std::string salida;
+    std::string error;
+    const int rc = ejecutar(q(entorno.compilador) +
+                                " --repl --backend c",
+                            entorno, salida, error);
+    CHECK(rc == 2,
+          "--repl --backend c deberia devolver rc=2, fue " << rc);
+    CHECK(error.find("El REPL requiere el backend LLVM") != std::string::npos,
+          "--repl --backend c deberia rechazar el backend C:\n" << error);
 }
 
 int main(int argc, char* argv[]) {
@@ -918,6 +957,7 @@ int main(int argc, char* argv[]) {
         {"ejecutar_con_args", caso_ejecutar_con_args},
         {"ejecutar_codigo_salida", caso_ejecutar_codigo_salida},
         {"ejecutar_biblioteca", caso_ejecutar_biblioteca},
+        {"repl", caso_repl},
         {"ejecutar_posicional_sin_separador", caso_ejecutar_posicional_sin_separador},
         {"ejecutar_ruta_con_espacios", caso_ejecutar_ruta_con_espacios},
         {"ayuda", caso_ayuda},

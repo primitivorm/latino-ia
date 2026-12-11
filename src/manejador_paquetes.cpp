@@ -415,12 +415,17 @@ int ejecutarPaquete(const OpcionesConstruir& opciones,
 void imprimirAyuda(std::ostream& salida) {
     salida <<
         "Uso: latino <archivo.lat> [opciones]\n"
+        "     latino [--repl]\n"
         "     latino nuevo <nombre> [--bin|--lib]\n"
         "     latino construir [--release | --perfil <depuracion|produccion>]\n"
         "                      [--backend <c|llvm>] [--runtime <dir>] [--manifiesto <ruta>]\n"
         "     latino ejecutar  [--release | --perfil <depuracion|produccion>]\n"
         "                      [--backend <c|llvm>] [--runtime <dir>] [--manifiesto <ruta>] [-- <args>...]\n"
         "     latino ayuda\n"
+        "\n"
+        "REPL:\n"
+        "  latino (sin argumentos) - REPL interactivo (requiere LLVM)\n"
+        "  --repl              inicia el REPL explicitamente\n"
         "\n"
         "Subcomandos del manejador de paquetes:\n"
         "  nuevo <nombre>     crea ./<nombre>/ con latino.yaml, fuente/ y .gitignore\n"
