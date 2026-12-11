@@ -2779,3 +2779,88 @@ std::unique_ptr<llvm::Module> GeneradorLLVM::generar(Programa& programa) {
 
     return modulo;
 }
+
+std::unique_ptr<llvm::Module> GeneradorLLVM::generarCelda(
+    Programa& acumulado, const OpcionesGeneracionRepl& opciones) {
+    auto modulo = std::make_unique<llvm::Module>("latino_repl_celda", *contexto_);
+
+    recolectarTipos(acumulado);
+    recolectarExterno(acumulado);
+    declararGlobales(acumulado, *modulo);
+    recolectarAnonimas(acumulado);
+
+    std::vector<FuncionDef*> funcionesUsuario;
+    for (auto& sentencia : acumulado.sentencias) {
+        if (auto* funcion = dynamic_cast<FuncionDef*>(sentencia.get()))
+            funcionesUsuario.push_back(funcion);
+    }
+    for (FuncionDef* funcion : funcionesUsuario)
+        declararFuncion(*funcion, *modulo);
+    for (FuncionAnonima* funcion : anonimas_)
+        declararFuncionAnonima(*funcion, *modulo);
+    for (FuncionDef* funcion : funcionesUsuario)
+        genFuncion(*funcion, *modulo);
+    for (FuncionAnonima* funcion : anonimas_)
+        genFuncionAnonima(*funcion, *modulo);
+
+    for (auto& [nombre, clase] : clases_)
+        genClase(*clase, *modulo);
+    for (auto& [nombre, estructura] : estructuras_)
+        genEstructura(*estructura, *modulo);
+    for (auto& [nombre, interfaz] : interfaces_)
+        genInterfaz(*interfaz);
+
+    llvm::StructType* tipoLatValor = abi_->tipoLatValor();
+    auto* resultado = new llvm::GlobalVariable(
+        *modulo, tipoLatValor, /*isConstant=*/false,
+        llvm::GlobalValue::ExternalLinkage,
+        llvm::Constant::getNullValue(tipoLatValor), "__repl_resultado");
+
+    llvm::IRBuilder<> builder(*contexto_);
+    llvm::FunctionType* tipoCelda =
+        llvm::FunctionType::get(builder.getVoidTy(), {}, /*isVarArg=*/false);
+    llvm::Function* celda = llvm::Function::Create(
+        tipoCelda, llvm::Function::ExternalLinkage,
+        opciones.nombreFuncionCelda, modulo.get());
+    llvm::BasicBlock* entrada =
+        llvm::BasicBlock::Create(*contexto_, "entrada", celda);
+    builder.SetInsertPoint(entrada);
+
+    std::unordered_map<std::string, llvm::Value*> variables = globales_;
+    std::vector<llvm::Value*> raices;
+    for (auto& [nombre, celdaGlobal] : globales_) raices.push_back(celdaGlobal);
+    raices.push_back(resultado);
+    emitirMarcoRaices(builder, *modulo, raices);
+
+    for (size_t i = opciones.inicioSentenciasCelda;
+         i < acumulado.sentencias.size(); ++i) {
+        if (bloqueTerminado(builder)) break;
+        Sentencia* sentencia = acumulado.sentencias[i].get();
+        if (opciones.capturarResultado &&
+            i + 1 == acumulado.sentencias.size()) {
+            if (auto* expresion = dynamic_cast<ExprSentencia*>(sentencia)) {
+                llvm::Value* valor =
+                    genExpr(*expresion->expr, builder, *modulo, variables);
+                if (valor) {
+                    builder.CreateStore(builder.CreateLoad(tipoLatValor, valor),
+                                        resultado);
+                    if (auto it = globales_.find("ans"); it != globales_.end()) {
+                        builder.CreateStore(builder.CreateLoad(tipoLatValor, valor),
+                                            it->second);
+                    }
+                }
+                continue;
+            }
+        }
+        genSentencia(*sentencia, builder, *modulo, variables);
+        if (!bloqueTerminado(builder)) emitirRecogerNulo(builder, *modulo);
+    }
+
+    if (!bloqueTerminado(builder)) {
+        emitirSacarRaices(builder, *modulo);
+        builder.CreateRetVoid();
+    }
+
+    if (llvm::verifyModule(*modulo, &llvm::errs())) return nullptr;
+    return modulo;
+}

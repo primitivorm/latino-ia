@@ -1,3 +1,5 @@
+// repl.h — interfaz del REPL interactivo de Latino.
+
 #ifndef REPL_H
 #define REPL_H
 

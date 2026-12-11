@@ -1,3 +1,5 @@
+// repl.cpp — front-end mínimo del REPL (PLAN_REPL.md, R1).
+
 #include "repl.h"
 
 #include <iostream>
@@ -13,7 +15,7 @@
 
 namespace {
 
-bool entradaEsTerminal() {
+bool esTerminalEntrada() {
 #ifdef _WIN32
     DWORD modo;
     return GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &modo) != 0;
@@ -25,16 +27,32 @@ bool entradaEsTerminal() {
 }  // namespace
 
 int iniciarRepl(const OpcionesRepl& opciones) {
-    const bool interactivo = opciones.interactivo && entradaEsTerminal();
-    SesionRepl sesion;
-    std::string linea;
+    const bool interactivo = opciones.interactivo && esTerminalEntrada();
+    SesionRepl sesion(std::cout, std::cerr);
+    if (!sesion.errorInicial().empty()) {
+        std::cerr << "Error: el REPL no pudo iniciar el JIT: "
+                  << sesion.errorInicial() << '\n';
+        return 1;
+    }
 
+    std::string buffer;
     while (true) {
         if (interactivo) {
-            std::cout << "latino> " << std::flush;
+            std::cout << (buffer.empty() ? "latino> " : "latino(continuacion)> ");
+            std::cout.flush();
         }
+
+        std::string linea;
         if (!std::getline(std::cin, linea)) break;
-        sesion.evaluar(linea);
+
+        buffer += linea;
+        buffer.push_back('\n');
+
+        ResultadoCelda resultado = sesion.evaluar(buffer);
+        if (resultado.estado == EstadoCelda::Incompleta) continue;
+
+        buffer.clear();
+        if (resultado.estado == EstadoCelda::ErrorInterno) return 1;
     }
 
     return 0;

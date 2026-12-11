@@ -17,9 +17,17 @@
 
 class Parser {
 public:
+    struct ResultadoParseo {
+        std::unique_ptr<Programa> programa;
+        bool incompleto = false;
+        std::string mensaje;
+        int linea = 0;
+    };
+
     explicit Parser(Lexer& lexer);
 
     std::unique_ptr<Programa> parse();
+    ResultadoParseo parseParaRepl();
 
 private:
     Lexer& lexer;

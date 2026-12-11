@@ -35,6 +35,19 @@ class Module;
 
 class GeneradorLLVM {
 public:
+    struct OpcionesGeneracionRepl {
+        std::string prefijoSimbolos;
+        std::string nombreFuncionCelda;
+        std::set<std::string> variablesDefinidas;
+        std::set<std::string> funcionesDefinidas;
+        std::set<std::string> metodosDefinidos;
+        std::set<std::string> tiposDefinidos;
+        std::set<std::string> enumsDefinidos;
+        size_t inicioSentenciasCelda = 0;
+        bool primeraCelda = true;
+        bool capturarResultado = false;
+    };
+
     GeneradorLLVM();
     ~GeneradorLLVM();
 
@@ -54,6 +67,11 @@ public:
     // sentencias del programa vía genBloque -- paridad con
     // GeneradorC::generarCuerpo.
     std::unique_ptr<llvm::Module> generar(Programa& programa);
+
+    // Andamiaje mínimo de R1: genera una función void para la celda actual.
+    // La generación incremental y el linkage externo completo pertenecen a R3.
+    std::unique_ptr<llvm::Module> generarCelda(
+        Programa& acumulado, const OpcionesGeneracionRepl& opciones);
 
     // Traduce una expresión aislada a IR en el punto de inserción actual de
     // 'builder', declarando en 'modulo' las funciones del runtime que haga
@@ -638,5 +656,7 @@ private:
                               llvm::IRBuilder<>& builder, llvm::Module& modulo,
                               const std::unordered_map<std::string, llvm::Value*>& variables);
 };
+
+using OpcionesGeneracionRepl = GeneradorLLVM::OpcionesGeneracionRepl;
 
 #endif  // COMPILER_LLVM_H
