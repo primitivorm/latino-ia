@@ -42,7 +42,7 @@ static void* lat_hilos_trampolin(void* ptr) {
 LatValor lat_hilos_crear(LatValor fn, LatValor args) {
     if (fn.tipo != LAT_FUNCION || !fn.como.funcion) {
         fprintf(stderr, "Error: hilos.crear espera una funcion\n");
-        exit(1);
+        lat_repl_recuperar();
     }
     size_t n = 0;
     if (args.tipo == LAT_LISTA && args.como.lista) n = args.como.lista->longitud;
@@ -52,7 +52,7 @@ LatValor lat_hilos_crear(LatValor fn, LatValor args) {
     a.args = (LatValor*)malloc(a.nargs * sizeof(LatValor));
     if (!a.args) {
         fprintf(stderr, "Error: sin memoria para los argumentos del hilo\n");
-        exit(1);
+        lat_repl_recuperar();
     }
     a.args[0] = fn;
     for (size_t i = 0; i < n; i++) a.args[i + 1] = args.como.lista->datos[i];
@@ -90,13 +90,13 @@ LatValor lat_hilos_cerrojo(void) {
 LatValor lat_hilos_entrar(LatValor cerrojo, LatValor fn, LatValor args) {
     if (fn.tipo != LAT_FUNCION || !fn.como.funcion) {
         fprintf(stderr, "Error: hilos.entrar espera una funcion\n");
-        exit(1);
+        lat_repl_recuperar();
     }
     size_t n = (args.tipo == LAT_LISTA && args.como.lista) ? args.como.lista->longitud : 0;
     LatValor realArgs[64];
     if (n >= 64) {
         fprintf(stderr, "Error: demasiados argumentos en hilos.entrar\n");
-        exit(1);
+        lat_repl_recuperar();
     }
     for (size_t i = 0; i < n; i++) realArgs[i] = args.como.lista->datos[i];
     LatValor* raices[64];

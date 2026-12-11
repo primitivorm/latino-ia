@@ -263,6 +263,23 @@ target_include_directories(test_runtime_memoria PRIVATE
   ${CMAKE_SOURCE_DIR}/runtime/libs)
 add_test(NAME test_runtime_memoria COMMAND test_runtime_memoria)
 
+# Barrera de recuperacion de errores fatales (PLAN_REPL.md, R0).
+add_executable(test_runtime_repl
+  test_runtime_repl.cpp
+  ${CMAKE_SOURCE_DIR}/runtime/latino.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/cadena.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/dic.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/lista.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/paquete.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/mate.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/sis.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/archivo.c
+)
+target_include_directories(test_runtime_repl PRIVATE
+  ${CMAKE_SOURCE_DIR}/runtime
+  ${CMAKE_SOURCE_DIR}/runtime/libs)
+add_test(NAME test_runtime_repl COMMAND test_runtime_repl)
+
 # Pruebas del runtime de rango y de su materialización en lista.
 add_executable(test_runtime_rango
   test_runtime_rango.cpp
