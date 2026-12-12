@@ -98,6 +98,10 @@ std::unique_ptr<SesionJit> SesionJit::crear(std::string* error) {
 bool SesionJit::agregarModulo(std::unique_ptr<llvm::Module> modulo,
                               std::unique_ptr<llvm::LLVMContext> contexto,
                               std::string* error) {
+    if (!modulo || !contexto) {
+        if (error) *error = "modulo o contexto nulo";
+        return false;
+    }
     // El módulo se generó sin target: el LLJIT conoce el triple y el
     // DataLayout nativos (modo --jit histórico funcionaba igual, pero fijarlos
     // aquí evita depender de que la capa ORC los reescriba).
@@ -112,7 +116,10 @@ bool SesionJit::agregarModulo(std::unique_ptr<llvm::Module> modulo,
 }
 
 void* SesionJit::buscar(const std::string& nombre, std::string* error) {
-    auto simbolo = jit_->lookup(nombre);
+    // R2 (PLAN_REPL.md): usar mangleAndIntern para respetar el prefijo de
+    // plataforma (p.ej. '_' en Mach-O) en vez de asumir el nombre crudo.
+    auto simbolo = jit_->lookupLinkerMangled(
+        jit_->getMainJITDylib(), jit_->mangleAndIntern(nombre));
     if (!simbolo) {
         if (error) *error = llvm::toString(simbolo.takeError());
         return nullptr;

@@ -353,6 +353,35 @@ if(LATINO_LLVM_BACKEND)
   add_dependencies(test_codegen_llvm latino_runtime_abi)
 
   add_test(NAME test_codegen_llvm COMMAND test_codegen_llvm)
+
+  # Sesion JIT persistente reutilizable (PLAN_REPL.md, R2).
+  add_executable(test_sesion_jit
+    test_sesion_jit.cpp
+    ${CMAKE_SOURCE_DIR}/src/sesion_jit.cpp
+  )
+  target_include_directories(test_sesion_jit PRIVATE
+    ${CMAKE_SOURCE_DIR}/include
+    ${CMAKE_SOURCE_DIR}/runtime
+    ${LLVM_INCLUDE_DIRS})
+  target_compile_definitions(test_sesion_jit PRIVATE
+    ${LATINO_LLVM_DEFS}
+    LATINO_RUNTIME_ESTATICO_NOMBRE="$<TARGET_FILE_NAME:latino_runtime_estatico>")
+  llvm_map_components_to_libnames(LATINO_LLVM_JIT_TEST_LIBS
+    core support nativecodegen native mc object target orcjit)
+  target_link_libraries(test_sesion_jit PRIVATE
+    ${LATINO_LLVM_JIT_TEST_LIBS}
+    latino_runtime_estatico)
+  if(NOT WIN32)
+    target_link_libraries(test_sesion_jit PRIVATE Threads::Threads)
+  endif()
+  if(WIN32)
+    add_custom_command(TARGET test_sesion_jit POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+              "$<TARGET_FILE:latino_runtime_estatico>"
+              "$<TARGET_FILE_DIR:test_sesion_jit>"
+      COMMENT "R2: copiando latino_runtime_estatico junto a test_sesion_jit.exe")
+  endif()
+  add_test(NAME test_sesion_jit COMMAND test_sesion_jit)
 endif()
 
 # Utilidad de depuración (no es una prueba): vuelca los tokens de un .lat.
