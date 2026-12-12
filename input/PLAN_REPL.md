@@ -29,7 +29,7 @@ modifica y no gana un REPL en v1.
 - [x] R0: Runtime — barrera de recuperación de errores fatales.
 - [x] R1: CLI y andamiaje — `latino` sin argumentos, `--repl`, ayuda, build sin LLVM.
 - [x] R2: Sesión JIT reutilizable (`SesionJit`) extraída del modo `--jit`.
-- [ ] R3: Codegen LLVM de celdas (`GeneradorLLVM::generarCelda`).
+- [x] R3: Codegen LLVM de celdas (`GeneradorLLVM::generarCelda`).
 - [ ] R4: Orquestador de sesión (`SesionRepl`): estado, rollback, raíces GC.
 - [ ] R5: Front-end interactivo y modo no interactivo (`getline`).
 - [ ] R6: Editor de línea con historial y colores (solo TTY).
@@ -885,7 +885,34 @@ dependen de la terminal ni de colores.
 
 ## Estado
 
-Propuesta. Sin implementación iniciada. Las fases R0-R8 se implementan en
-orden; R0 y R2 son independientes del resto y pueden hacerse en paralelo.
+R0-R3 completas; R4-R8 pendientes. R0 (barrera de recuperación del runtime) y
+R2 (`SesionJit`) son independientes del resto; R1 dejó la CLI y el andamiaje.
 La verificación final requiere LLVM 18 real (`build-llvm/`), además del build
 sin LLVM (`build/`), y `ctest` en serie.
+
+**R3 (codegen LLVM de celdas):** `GeneradorLLVM::generarCelda` genera el
+módulo de una celda sobre el AST acumulado de la sesión y sin `main`:
+`declararGlobales` en modo REPL usa `ExternalLinkage` (definición cero
+inicializada para lo nuevo, declaración externa para lo ya materializado);
+`declararFuncion`/`declararMetodo` reciben `externa` y aplican el mismo
+criterio; las funciones anónimas, wrappers y trampolines de hilo llevan
+`prefijoSimbolos` para no colisionar en el JITDylib compartido; solo se
+registran en `lat_enum_agregar_miembro` los enums nuevos; la primera celda
+emite `lat_set_args(0, nullptr)` y `lat_abi_verificar(...)`; el prólogo de
+`__latino_celda_<N>` escribe `nulo` en `__repl_resultado` y solo la última
+`ExprSentencia` de la celda guarda su valor en `__repl_resultado` y `ans`
+(eco estilo Julia, D7). `OpcionesGeneracionRepl` identifica las sentencias de
+la celda por `inicioSentenciasCelda` (índice en el AST acumulado) en vez de
+`sentenciasCelda`: las sentencias son `unique_ptr` y ya se movieron al AST
+acumulado, así que una lista prestada sería frágil. `SesionRepl` calcula los
+conjuntos de símbolos definidos al final de cada celda, de modo que la celda
+en curso nunca se considera "ya materializada".
+
+Verificado con LLVM 18.1 real (`build-llvm/`): `test_codegen_llvm` cubre las
+células 0 y N (linkage externo, `declare` de funciones viejas, ausencia de
+`main`, eco solo de la última expresión, prefijo de funciones anónimas) con
+`llvm::verifyModule`, y el REPL real (`latino --repl` en modo tubería) ejecuta
+variables, funciones, funciones anónimas y clases creadas en celdas
+anteriores. `ctest` completo en serie en `build-llvm/` sin regresiones y el
+build sin LLVM (`build/`) compila sin cambios (ninguno de sus targets usa
+`compiler_llvm.*`).
