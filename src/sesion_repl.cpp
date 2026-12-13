@@ -8,7 +8,6 @@
 #include "sesion_repl.h"
 
 #include <csetjmp>
-#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -24,6 +23,13 @@
 #include "resolutor_modulos.h"
 #include "sesion_jit.h"
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 extern "C" {
 #include "latino.h"
 }
@@ -31,6 +37,22 @@ extern "C" {
 namespace fs = std::filesystem;
 
 namespace {
+
+using FnCelda = void (*)();
+
+struct ContextoCelda {
+    FnCelda funcion;
+    void* fibraHost;
+};
+
+#ifdef _WIN32
+void ejecutarCeldaFibra(void* argumento) {
+    ContextoCelda* contexto = static_cast<ContextoCelda*>(argumento);
+    contexto->funcion();
+    lat_repl_salir();
+    SwitchToFiber(contexto->fibraHost);
+}
+#endif
 
 // Nombre del pseudo-archivo que representa la celda ante ResolutorModulos.
 // Solo se usa para resolver `importar` relativo al cwd y para el mensaje de
@@ -51,6 +73,20 @@ SesionRepl::SesionRepl(std::ostream& salida, std::ostream& errores)
     jit_ = SesionJit::crear(&errorInicial_);
     if (!jit_) return;
 
+#ifdef _WIN32
+    if (IsThreadAFiber()) {
+        fibraHost_ = GetCurrentFiber();
+    } else {
+        fibraHost_ = ConvertThreadToFiber(nullptr);
+        fibraPropia_ = fibraHost_ != nullptr;
+    }
+    if (!fibraHost_) {
+        errorInicial_ = "no se pudo convertir el hilo principal en fibra";
+        jit_.reset();
+        return;
+    }
+#endif
+
     crearPreludio();
     // Marco de raíces de la sesión. Queda como el marco más externo del hilo
     // principal; el código generado empuja/saca los suyos por encima.
@@ -61,7 +97,15 @@ SesionRepl::SesionRepl(std::ostream& salida, std::ostream& errores)
 SesionRepl::~SesionRepl() {
     // Las celdas dejan la pila equilibrada; el tope vuelve a ser el marco de
     // la sesión. Si el JIT no se pudo crear nunca se empujó nada.
-    if (jit_) lat_raices_sacar();
+    if (jit_) {
+        lat_raices_sacar();
+        jit_.reset();
+        jitsJubilados_.clear();
+    }
+#ifdef _WIN32
+    lat_repl_instalar_fibra(nullptr);
+    if (fibraPropia_) ConvertFiberToThread();
+#endif
 }
 
 void SesionRepl::crearPreludio() {
@@ -264,7 +308,14 @@ ResultadoCelda SesionRepl::evaluar(const std::string& fuente) {
                  << ": " << errorJit << '\n';
         return resultado;
     }
-    if (!ejecutarConBarrera(direccion)) {
+    std::string errorBarrera;
+    if (!ejecutarConBarrera(direccion, &errorBarrera)) {
+        if (!errorBarrera.empty()) {
+            resultado.estado = EstadoCelda::ErrorInterno;
+            resultado.mensaje = errorBarrera;
+            errores_ << "Error interno: " << errorBarrera << '\n';
+            return resultado;
+        }
         // El runtime ya imprimió el diagnóstico y restauró sus raíces.
         resultado.estado = EstadoCelda::ErrorRuntime;
         return resultado;
@@ -286,12 +337,26 @@ ResultadoCelda SesionRepl::evaluar(const std::string& fuente) {
     return resultado;
 }
 
-bool SesionRepl::ejecutarConBarrera(void* direccion) {
-    // Disciplina de D5: entre el setjmp y la llamada no hay ningún objeto C++
-    // con destructor no trivial. Las variables locales son punteros/enteros.
-    using FnCelda = void (*)();
+bool SesionRepl::ejecutarConBarrera(void* direccion, std::string* error) {
+    // D5: la llamada JIT no puede tener objetos C++ con destructor no trivial
+    // vivos en el marco que recupera el error.
     FnCelda fn = reinterpret_cast<FnCelda>(direccion);
     lat_repl_entrar();
+#ifdef _WIN32
+    ContextoCelda contexto{fn, fibraHost_};
+    void* fibraCelda = CreateFiber(0, ejecutarCeldaFibra, &contexto);
+    if (!fibraCelda) {
+        *error = "no se pudo crear la fibra de la celda";
+        lat_repl_salir();
+        return false;
+    }
+    lat_repl_instalar_fibra(fibraHost_);
+    SwitchToFiber(fibraCelda);
+    const bool ok = !lat_repl_activo();
+    if (!ok) lat_repl_restaurar();
+    DeleteFiber(fibraCelda);
+    return ok;
+#else
     if (setjmp(*lat_repl_buffer()) == 0) {
         fn();
         lat_repl_salir();
@@ -299,6 +364,7 @@ bool SesionRepl::ejecutarConBarrera(void* direccion) {
     }
     lat_repl_restaurar();
     return false;
+#endif
 }
 
 bool SesionRepl::guardar(const std::string& ruta) const {

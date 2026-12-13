@@ -92,7 +92,7 @@ private:
     void actualizarRaices();
     // setjmp + llamada a la celda ya materializada (la dirección la resuelve
     // el llamador). Sin objetos C++ vivos entre el setjmp y la llamada (D5).
-    bool ejecutarConBarrera(void* direccion);
+    bool ejecutarConBarrera(void* direccion, std::string* error);
 
     std::ostream& salida_;
     std::ostream& errores_;
@@ -115,6 +115,10 @@ private:
 
     int indiceCelda_ = 0;
     std::string errorInicial_;
+#ifdef _WIN32
+    void* fibraHost_ = nullptr;
+    bool fibraPropia_ = false;
+#endif
 };
 
 #endif  // SESION_REPL_H

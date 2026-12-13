@@ -217,6 +217,12 @@ void lat_fatal(const char *mensaje);
  * barrera activa, exit(1) si no. No imprime nada. */
 void lat_repl_recuperar(void);
 
+#ifdef _WIN32
+/* La celda JIT se ejecuta en una fibra porque MSVC no puede hacer longjmp
+ * seguro desde un marco generado por LLVM. */
+void lat_repl_instalar_fibra(void *fibraHost);
+#endif
+
 /* --- Aritmética --- */
 LatValor lat_sumar(LatValor a, LatValor b);
 LatValor lat_restar(LatValor a, LatValor b);
