@@ -541,6 +541,9 @@ static void lat_excepcion_desenrollar_raices(int indice) {
  * ================================================================ */
 static LAT_THREAD_LOCAL int g_replActiva = 0;
 static LAT_THREAD_LOCAL jmp_buf g_replBuffer;
+#ifdef _WIN32
+static LAT_THREAD_LOCAL void* g_replFibraHost = NULL;
+#endif
 static LAT_THREAD_LOCAL MarcoRaices* g_replRaices = NULL;
 static LAT_THREAD_LOCAL size_t g_replTemporales = 0;
 static LAT_THREAD_LOCAL int g_replExcepcionTope = -1;
@@ -580,6 +583,12 @@ jmp_buf *lat_repl_buffer(void) {
     return &g_replBuffer;
 }
 
+#ifdef _WIN32
+void lat_repl_instalar_fibra(void* fibraHost) {
+    g_replFibraHost = fibraHost;
+}
+#endif
+
 void lat_repl_salir(void) {
     g_replActiva = 0;
     if (g_replProfundidad > 0) g_replProfundidad--;
@@ -606,7 +615,14 @@ void lat_repl_recuperar(void) {
         /* Igual que lat_lanzar: vaciar stdout antes del longjmp para no
          * perder lo escrito por el programa del usuario. */
         fflush(stdout);
+#ifdef _WIN32
+        if (g_replFibraHost) {
+            SwitchToFiber(g_replFibraHost);
+        }
         longjmp(g_replBuffer, 1);
+#else
+        longjmp(g_replBuffer, 1);
+#endif
     }
     exit(1);
 }

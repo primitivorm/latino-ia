@@ -30,7 +30,7 @@ modifica y no gana un REPL en v1.
 - [x] R1: CLI y andamiaje — `latino` sin argumentos, `--repl`, ayuda, build sin LLVM.
 - [x] R2: Sesión JIT reutilizable (`SesionJit`) extraída del modo `--jit`.
 - [x] R3: Codegen LLVM de celdas (`GeneradorLLVM::generarCelda`).
-- [ ] R4: Orquestador de sesión (`SesionRepl`): estado, rollback, raíces GC.
+- [x] R4: Orquestador de sesión (`SesionRepl`): estado, rollback, raíces GC.
 - [ ] R5: Front-end interactivo y modo no interactivo (`getline`).
 - [ ] R6: Editor de línea con historial y colores (solo TTY).
 - [ ] R7: Comandos de sesión (`:guardar`, `:cargar`, `:reiniciar`, `]`, `?`).
@@ -212,6 +212,12 @@ Reglas de implementación:
 - `lat_repl_restaurar` reutiliza el mismo desenrollado de marcos de raíces que
   ya usa `lat_excepcion_desenrollar_raices` (se extrae a un helper común) y
   hace `fflush(stdout)` antes del salto, igual que `lat_lanzar`.
+- En Windows, el `longjmp` del CRT no puede atravesar un marco JIT generado por
+  LLVM sin metadata de desenrollado. `SesionRepl` ejecuta cada celda en una
+  fibra; `lat_repl_instalar_fibra` registra la fibra host y
+  `lat_repl_recuperar` vuelve a ella antes de restaurar raíces. El host elimina
+  la fibra suspendida y la sesión continúa. El camino `setjmp`/`longjmp` se
+  conserva en Unix y en pruebas directas del runtime de Windows.
 - Todos los `exit(1)` del runtime y de `runtime/libs/*` se reemplazan por
   `lat_fatal(...)` o por el `fprintf` existente seguido de
   `lat_repl_recuperar()`. En modo CLI normal el comportamiento y los mensajes
@@ -885,7 +891,7 @@ dependen de la terminal ni de colores.
 
 ## Estado
 
-R0-R3 completas; R4-R8 pendientes. R0 (barrera de recuperación del runtime) y
+R0-R4 completas; R5-R8 pendientes. R0 (barrera de recuperación del runtime) y
 R2 (`SesionJit`) son independientes del resto; R1 dejó la CLI y el andamiaje.
 La verificación final requiere LLVM 18 real (`build-llvm/`), además del build
 sin LLVM (`build/`), y `ctest` en serie.
@@ -916,3 +922,17 @@ variables, funciones, funciones anónimas y clases creadas en celdas
 anteriores. `ctest` completo en serie en `build-llvm/` sin regresiones y el
 build sin LLVM (`build/`) compila sin cambios (ninguno de sus targets usa
 `compiler_llvm.*`).
+
+**R4 (orquestador de sesión):** `SesionRepl` mantiene el programa acumulado,
+los conjuntos de símbolos y el registro persistente de macros; hace rollback
+de AST, macros e inclusiones ante errores de compilación y conserva el estado
+cuando la celda ya fue materializada y falla en runtime. La sesión registra
+las globales JIT como raíces del GC, guarda/carga fuentes y puede reiniciar el
+JIT y el runtime. En Windows, cada celda JIT se ejecuta en una fibra para
+evitar el `longjmp` inseguro de MSVC a través de marcos LLVM; el camino
+directo `setjmp`/`longjmp` sigue cubierto por `test_runtime_repl`.
+
+Verificado con LLVM 18.1 real (`build-llvm/`): `test_repl` cubre persistencia
+de variables, funciones, clases, enums y macros; continuidad tras error
+runtime; rollback semántico y de macros; raíces GC; reinicio; guardar/cargar.
+`test_runtime_repl` y `test_sesion_jit` siguen en verde.
