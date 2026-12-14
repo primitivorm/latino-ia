@@ -30,6 +30,11 @@ public:
     Token getNextToken();
     // Mira el siguiente token sin consumirlo (guarda/restaura estado interno).
     Token verSiguiente();
+    // Verdadero si el último error del lexer fue una entrada truncada (cadena
+    // o comentario multilínea sin cerrar al llegar a EOF). El REPL lo trata
+    // como celda incompleta (PLAN_REPL.md, D6): agregar líneas puede
+    // cerrarla.
+    bool entradaIncompleta() const { return entradaIncompleta_; }
     struct Posicion { int pos; int linea; };
     Posicion guardar() const { return {currentPosition, currentLine}; }
     void restaurar(Posicion p) { currentPosition = p.pos; currentLine = p.linea; }
@@ -52,6 +57,7 @@ private:
     std::string sourceCode;
     int currentPosition;
     int currentLine;
+    bool entradaIncompleta_ = false;
 };
 
 #endif  // LEXER_H
