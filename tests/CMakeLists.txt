@@ -436,6 +436,18 @@ if(LATINO_LLVM_BACKEND)
       COMMENT "R4: copiando latino_runtime_estatico junto a test_repl.exe")
   endif()
   add_test(NAME test_repl COMMAND test_repl)
+
+  # Front-end interactivo y no interactivo del REPL (PLAN_REPL.md, R5):
+  # invoca el binario real con stdin redirigido (modo no interactivo, sin
+  # prompts ni colores) y compara stdout, stderr y el codigo de salida.
+  add_executable(test_repl_e2e test_repl_e2e.cpp)
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/repl_e2e")
+  add_test(
+    NAME test_repl_e2e
+    COMMAND test_repl_e2e
+            $<TARGET_FILE:latino>
+            "${CMAKE_CURRENT_BINARY_DIR}/repl_e2e"
+  )
 endif()
 
 # Utilidad de depuración (no es una prueba): vuelca los tokens de un .lat.

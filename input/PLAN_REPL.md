@@ -31,7 +31,7 @@ modifica y no gana un REPL en v1.
 - [x] R2: Sesión JIT reutilizable (`SesionJit`) extraída del modo `--jit`.
 - [x] R3: Codegen LLVM de celdas (`GeneradorLLVM::generarCelda`).
 - [x] R4: Orquestador de sesión (`SesionRepl`): estado, rollback, raíces GC.
-- [ ] R5: Front-end interactivo y modo no interactivo (`getline`).
+- [x] R5: Front-end interactivo y modo no interactivo (`getline`).
 - [ ] R6: Editor de línea con historial y colores (solo TTY).
 - [ ] R7: Comandos de sesión (`:guardar`, `:cargar`, `:reiniciar`, `]`, `?`).
 - [ ] R8: Pruebas, documentación y cierre.
@@ -891,7 +891,7 @@ dependen de la terminal ni de colores.
 
 ## Estado
 
-R0-R4 completas; R5-R8 pendientes. R0 (barrera de recuperación del runtime) y
+R0-R5 completas; R6-R8 pendientes. R0 (barrera de recuperación del runtime) y
 R2 (`SesionJit`) son independientes del resto; R1 dejó la CLI y el andamiaje.
 La verificación final requiere LLVM 18 real (`build-llvm/`), además del build
 sin LLVM (`build/`), y `ctest` en serie.
@@ -936,3 +936,61 @@ Verificado con LLVM 18.1 real (`build-llvm/`): `test_repl` cubre persistencia
 de variables, funciones, clases, enums y macros; continuidad tras error
 runtime; rollback semántico y de macros; raíces GC; reinicio; guardar/cargar.
 `test_runtime_repl` y `test_sesion_jit` siguen en verde.
+
+**R5 (front-end interactivo y no interactivo):** `src/repl.cpp` implementa el
+bucle completo: acumula líneas en una celda, imprime `latino>` /
+`latino(continuación)>` solo en TTY, despacha `:`/`?`/`]` cuando el buffer
+está vacío y termina con `lat_liberar_todo()` + `fflush(nullptr)` + `_Exit`
+(D11) tanto en `:salir`/EOF como ante `ErrorInterno`. `EditorLinea`
+(`include/editor_linea.h` / `src/editor_linea.cpp`) es todavía la
+implementación `std::getline` de R5: el prompt lo imprime el editor y solo si
+es interactivo; R6 la reemplaza por el editor raw con historial y colores.
+EOF con el buffer vacío sale con 0; con una celda a medias, imprime "entrada
+incompleta" y sale con 1.
+
+Hallazgos de esta fase:
+
+- **`parseParaRepl` no marcaba `incompleto` nunca.** Se corrigió en el
+  parser: un error sobre `FinDeArchivo` (un `si` sin `fin`, ...) o sobre el
+  último `FinDeLinea` de la entrada (una firma cortada como `funcion f(`)
+  marca la celda como incompleta. Además, el lexer expone
+  `Lexer::entradaIncompleta()` para cadena o comentario multilínea sin
+  cerrar: antes el lexer solo reportaba el error por stderr y devolvía EOF,
+  así que el parser "tenía éxito" con un programa vacío.
+- **La heurística D6 sola no bastaba: había que empalmar líneas.** Unir las
+  líneas con `\n` rompía `1 +` seguido de `2`: el parser no salta
+  `FinDeLinea` dentro de una expresión, así que fallaba con "se esperaba una
+  expresión (se encontró '\n')" en la línea anterior. Ahora, cuando lo
+  acumulado queda esperando un operador (`+ - * / % ^ = < > ! & | , : ?`) o
+  dentro de un paréntesis abierto (una firma `funcion suma(a,` + `b)`), el
+  front-end recorta el buffer hasta el último carácter significativo
+  (descartando un comentario final de esa línea) y empalma la línea nueva con
+  un espacio. En Latino los paréntesis nunca delimitan un bloque de
+  sentencias, así que el empalme es seguro; `[`/`{` abiertos no lo necesitan
+  (listas, llamadas y diccionarios ya saltan nuevas líneas), y una cadena
+  multilínea conserva sus saltos porque son válidos en Latino.
+- **Parseo de paquetes compartido (adelanta parte de R7):**
+  `include/cli_paquetes.h` / `src/cli_paquetes.cpp` contienen el parseo de
+  `nuevo`/`construir`/`ejecutar` que vivía en `main.cpp`; la CLI y el modo
+  `]` del REPL aceptan exactamente las mismas opciones y mensajes. `]`
+  ejecuta **un** comando por línea (no es modal) y sus diagnósticos van a
+  stderr.
+- `:cargar` avisa si el archivo termina con una celda incompleta (antes el
+  fallo era silencioso).
+- `test_repl_e2e` ejecuta el binario real con stdin redirigido: en Windows
+  hay que envolver toda la línea de `cmd /c` entre comillas extra para que
+  las redirecciones funcionen junto a la ruta entrecomillada del ejecutable.
+
+Verificación: `test_parser` 90 comprobaciones (6 nuevas de celda
+incompleta), `test_repl_e2e` 67 comprobaciones en modo no interactivo
+(expresión, estado, funciones, multilínea, continuación por operador, firma
+multilínea, anidamiento, error runtime y recuperación, `ans`, `:salir`, EOF
+incompleto, `?`/`:ayuda`/`?tema`, tema y comando desconocidos, `:limpiar` sin
+ANSI por tubería, `:historial`, `] ayuda`, `] construir` con manifiesto
+inválido, `:reiniciar` y `:guardar`/`:cargar`). `test_lexer`,
+`test_semantico`, `test_repl`, `test_codegen_llvm`, `test_sesion_jit` y
+`test_runtime_repl` siguen en verde.
+
+Corrida completa en serie (nunca `ctest -j`): 171/171 en `build-llvm/`
+(LLVM 18.1 real, con las variantes `_llvm`) y 97/97 en `build/` (sin LLVM).
+

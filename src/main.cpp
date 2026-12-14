@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "cli_paquetes.h"
 #include "driver_compilacion.h"
 #include "manejador_paquetes.h"
 #include "perfil.h"
@@ -69,30 +70,15 @@ static int manejarRepl(int argc, char** argv) {
 
 // `latino nuevo <nombre> [--bin|--lib]`, con los flags antes o después del
 // nombre. La validación del nombre, del conflicto --bin/--lib y la creación
-// del árbol viven en crearPaqueteNuevo().
+// del árbol viven en crearPaqueteNuevo(); el parseo de las opciones, en
+// cli_paquetes.cpp (compartido con el modo `]` del REPL).
 static int manejarNuevo(int argc, char** argv) {
     OpcionesNuevo opciones;
+    std::vector<std::string> argumentos;
+    for (int i = 2; i < argc; i++) argumentos.push_back(argv[i]);
 
-    for (int i = 2; i < argc; i++) {
-        const std::string arg = argv[i];
-        if (arg == "--bin" || arg == "--binario") {
-            opciones.pedirBin = true;
-        } else if (arg == "--lib" || arg == "--biblioteca") {
-            opciones.pedirLib = true;
-        } else if (!arg.empty() && arg[0] == '-') {
-            std::cerr << "Opción desconocida: " << arg << std::endl;
-            uso();
-            return 2;
-        } else if (opciones.nombre.empty()) {
-            opciones.nombre = arg;
-        } else {
-            std::cerr << "Solo se espera un nombre de paquete; sobra `" << arg
-                      << "`." << std::endl;
-            uso();
-            return 2;
-        }
-    }
-
+    const int parseo = parsearOpcionesNuevo(argumentos, &opciones, std::cerr);
+    if (parseo != 0) return parseo;
     return crearPaqueteNuevo(opciones);
 }
 
@@ -102,112 +88,15 @@ static int manejarNuevo(int argc, char** argv) {
 //
 // Con `permiteArgumentos`, lo que sigue a `--` se copia tal cual a
 // `argumentosPrograma` (`latino ejecutar`). Sin él, `--` y cualquier
-// posicional son un error de uso. Devuelve 0 si las opciones son válidas y 2
-// en caso contrario (la ayuda ya se habrá impreso).
+// posicional son un error de uso. El parseo vive en cli_paquetes.cpp
+// (compartido con el modo `]` del REPL).
 static int parsearOpcionesConstruccion(
     int argc, char** argv, const char* comando, bool permiteArgumentos,
     OpcionesConstruir* opciones, std::vector<std::string>* argumentosPrograma) {
-    bool perfilFijado = false;
-
-    const auto fijarPerfil = [&](Perfil perfil, const char* opcion) -> bool {
-        if (perfilFijado && opciones->perfil != perfil) {
-            std::cerr << "Opciones incompatibles: " << opcion
-                      << " contradice el perfil ya indicado.\n";
-            return false;
-        }
-        opciones->perfil = perfil;
-        perfilFijado = true;
-        return true;
-    };
-
-    for (int i = 2; i < argc; i++) {
-        const std::string arg = argv[i];
-        if (arg == "--") {
-            if (!permiteArgumentos) {
-                std::cerr << "`latino " << comando
-                          << "` no acepta argumentos del programa; usa "
-                             "`latino ejecutar`.\n";
-                uso();
-                return 2;
-            }
-            for (int j = i + 1; j < argc; j++)
-                argumentosPrograma->push_back(argv[j]);
-            return 0;
-        }
-        if (arg == "--release" || arg == "--produccion") {
-            if (!fijarPerfil(Perfil::Produccion, arg.c_str())) {
-                uso();
-                return 2;
-            }
-        } else if (arg == "--perfil") {
-            if (i + 1 >= argc) {
-                std::cerr << "Falta el valor de --perfil "
-                             "(depuracion|produccion).\n";
-                uso();
-                return 2;
-            }
-            const std::string valor = argv[++i];
-            if (valor == "depuracion") {
-                if (!fijarPerfil(Perfil::Depuracion, "--perfil")) {
-                    uso();
-                    return 2;
-                }
-            } else if (valor == "produccion") {
-                if (!fijarPerfil(Perfil::Produccion, "--perfil")) {
-                    uso();
-                    return 2;
-                }
-            } else {
-                std::cerr << "Perfil desconocido: " << valor
-                          << " (use 'depuracion' o 'produccion')\n";
-                uso();
-                return 2;
-            }
-        } else if (arg == "--backend") {
-            if (i + 1 >= argc) {
-                uso();
-                return 2;
-            }
-            opciones->backend = argv[++i];
-            if (opciones->backend != "c" && opciones->backend != "llvm") {
-                std::cerr << "Backend desconocido: " << opciones->backend
-                          << " (use 'c' o 'llvm')\n";
-                return 2;
-            }
-        } else if (arg == "--runtime") {
-            if (i + 1 >= argc) {
-                uso();
-                return 2;
-            }
-            opciones->runtimeDir = argv[++i];
-        } else if (arg == "--manifiesto") {
-            if (i + 1 >= argc) {
-                uso();
-                return 2;
-            }
-            opciones->manifiesto = argv[++i];
-        } else if (!arg.empty() && arg[0] == '-') {
-            std::cerr << "Opción desconocida: " << arg << std::endl;
-            uso();
-            return 2;
-        } else if (!permiteArgumentos) {
-            std::cerr << "`latino " << comando
-                      << "` no acepta argumentos posicionales; sobra `" << arg
-                      << "`.\n"
-                      << "Para ejecutar el programa, usa `latino ejecutar`.\n";
-            uso();
-            return 2;
-        } else {
-            std::cerr << "`latino " << comando
-                      << "` no acepta el argumento posicional `" << arg
-                      << "`.\n"
-                      << "Los argumentos del programa van después de `--`.\n";
-            uso();
-            return 2;
-        }
-    }
-
-    return 0;
+    std::vector<std::string> argumentos;
+    for (int i = 2; i < argc; i++) argumentos.push_back(argv[i]);
+    return parsearOpcionesConstruir(argumentos, comando, permiteArgumentos,
+                                    opciones, argumentosPrograma, std::cerr);
 }
 
 static int manejarConstruir(int argc, char** argv) {

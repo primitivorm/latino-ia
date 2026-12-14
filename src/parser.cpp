@@ -289,6 +289,15 @@ void Parser::consumirFinDeSentencia() {
 }
 
 void Parser::error(const std::string& mensaje) const {
+    errorEnFinDeArchivo_ = esEOF();
+    if (!errorEnFinDeArchivo_ && esFinDeLinea()) {
+        // REPL (D6): un error sobre el último salto de línea de la entrada
+        // puede resolverse escribiendo más líneas. A mitad de la entrada un
+        // error sobre FinDeLinea sigue siendo un error normal.
+        const Token siguiente =
+            tieneTokenDevuelto_ ? tokenDevuelto_ : lexer.verSiguiente();
+        errorEnFinDeArchivo_ = siguiente.type == TokenType::FinDeArchivo;
+    }
     throw ErrorSintaxis{mensaje, actual.line};
 }
 
@@ -307,11 +316,20 @@ std::unique_ptr<Programa> Parser::parse() {
 
 Parser::ResultadoParseo Parser::parseParaRepl() {
     ResultadoParseo resultado;
+    errorEnFinDeArchivo_ = false;
     try {
         resultado.programa = parsePrograma();
     } catch (const ErrorSintaxis& e) {
         resultado.mensaje = e.mensaje;
         resultado.linea = e.linea;
+        // D6: error sobre EOF = la celda puede completarse con más líneas.
+        resultado.incompleto = errorEnFinDeArchivo_;
+    }
+    if (lexer.entradaIncompleta()) {
+        // Cadena o comentario multilínea sin cerrar: el lexer no lanza, pero
+        // la celda también se completa agregando líneas.
+        resultado.incompleto = true;
+        resultado.programa.reset();
     }
     return resultado;
 }
