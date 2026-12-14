@@ -450,6 +450,16 @@ if(LATINO_LLVM_BACKEND)
   )
 endif()
 
+# Editor de linea del REPL (PLAN_REPL.md, R6). No depende de LLVM: se prueba
+# el camino de tuberia (std::getline) y las reglas del historial en memoria.
+add_executable(test_editor_linea
+  test_editor_linea.cpp
+  ${CMAKE_SOURCE_DIR}/src/editor_linea.cpp
+)
+target_include_directories(test_editor_linea PRIVATE
+  ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME test_editor_linea COMMAND test_editor_linea)
+
 # Utilidad de depuración (no es una prueba): vuelca los tokens de un .lat.
 add_executable(lexer_dump
   lexer_dump.cpp

@@ -32,7 +32,7 @@ modifica y no gana un REPL en v1.
 - [x] R3: Codegen LLVM de celdas (`GeneradorLLVM::generarCelda`).
 - [x] R4: Orquestador de sesión (`SesionRepl`): estado, rollback, raíces GC.
 - [x] R5: Front-end interactivo y modo no interactivo (`getline`).
-- [ ] R6: Editor de línea con historial y colores (solo TTY).
+- [x] R6: Editor de línea con historial y colores (solo TTY).
 - [ ] R7: Comandos de sesión (`:guardar`, `:cargar`, `:reiniciar`, `]`, `?`).
 - [ ] R8: Pruebas, documentación y cierre.
 
@@ -891,7 +891,7 @@ dependen de la terminal ni de colores.
 
 ## Estado
 
-R0-R5 completas; R6-R8 pendientes. R0 (barrera de recuperación del runtime) y
+R0-R6 completas; R7-R8 pendientes. R0 (barrera de recuperación del runtime) y
 R2 (`SesionJit`) son independientes del resto; R1 dejó la CLI y el andamiaje.
 La verificación final requiere LLVM 18 real (`build-llvm/`), además del build
 sin LLVM (`build/`), y `ctest` en serie.
@@ -993,4 +993,63 @@ inválido, `:reiniciar` y `:guardar`/`:cargar`). `test_lexer`,
 
 Corrida completa en serie (nunca `ctest -j`): 171/171 en `build-llvm/`
 (LLVM 18.1 real, con las variantes `_llvm`) y 97/97 en `build/` (sin LLVM).
+
+**R6 (editor de línea, historial y colores):** `EditorLinea` tiene ahora un
+editor raw activo solo cuando stdin y stdout son terminales:
+
+- **Windows:** `ReadConsoleInputW` + `ENABLE_VIRTUAL_TERMINAL_PROCESSING`
+  (sin VT se degrada a `getline`); se desactivan `ENABLE_LINE_INPUT`,
+  `ENABLE_ECHO_INPUT` y `ENABLE_PROCESSED_INPUT` para recibir Ctrl-C como
+  evento de teclado. **Unix:** `termios` (sin `ICANON`/`ECHO`/`ISIG`/`IXON`)
+  y `read(2)`; las secuencias CSI/SS3 se interpretan a mano y Escape solo no
+  bloquea (espera de 50 ms con `select`). El modo raw de entrada se activa
+  solo mientras se edita una línea (como readline) y se restaura al aceptar,
+  cancelar o llegar a EOF, de modo que durante la ejecución de una celda el
+  terminal recupera su modo normal; la salida VT de Windows queda habilitada
+  durante toda la sesión y se restaura al salir.
+- **Teclas:** flechas arriba/abajo (historial), izquierda/derecha, Inicio/Fin,
+  Backspace/Delete, Ctrl-A/B/E/F (inicio/derecha/fin/izquierda),
+  Ctrl-P/N (historial), Ctrl-K/U/W (borrar), Ctrl-L (limpiar), Ctrl-C
+  (cancela la línea y la celda a medias; `EstadoLectura::Cancelada`), Ctrl-D
+  (EOF en línea vacía; borra el carácter bajo el cursor si hay texto).
+  `Ctrl-R` sigue fuera de v1.
+- **Historial:** se alimenta automáticamente en `leer()` (líneas no vacías,
+  sin duplicados consecutivos, tope de 1000). Se persiste en
+  `%APPDATA%\latino\historial.txt` (Windows) o `$HOME/.latino_historial`
+  (Unix). Solo se carga/guarda con editor raw en TTY: en tubería el historial
+  es solo el de la sesión, de modo que `:historial` no se contamina con
+  ejecuciones previas ni escribe archivos durante las pruebas.
+- **Colores:** prompt (`latino>` / `latino(continuación)>`) y banner con ANSI
+  cyan/negrita solo en TTY y si `NO_COLOR` no está definido (no vacío). El
+  redibujado mide el prompt sin contar escapes y calcula filas/columnas con
+  el ancho real del terminal (`GetConsoleScreenBufferInfo` / `TIOCGWINSZ`),
+  asumiendo *deferred wrap* y recortando al margen derecho. En Windows el
+  editor escribe UTF-8 convertido a UTF-16 con `WriteConsoleW` (con soporte
+  de surrogates) para no depender de la página de códigos.
+- **Degradación:** si el terminal no admite el modo raw/VT (o stdout está
+  redirigido, o `TERM=dumb` en Unix), se usa `std::getline`, sin colores ni
+  historial persistido (el historial en memoria de la sesión se conserva).
+- **Salida segura:** `repl.cpp` restaura el modo de terminal y guarda el
+  historial antes de `terminarSesion()` (`lat_liberar_todo` + `fflush` +
+  `_Exit`), porque `_Exit` no ejecuta destructores; el destructor también
+  restaura el modo en salidas normales. `:limpiar` delega en
+  `EditorLinea::limpiarPantalla()` (ANSI con VT; `cls` como reserva en
+  Windows; no-op en tubería).
+- `repl.cpp` ya no mantiene su propio vector de historial: `:historial` lee
+  `editor.historial()`.
+
+Hallazgo/limitación de esta fase: el camino raw necesita un terminal real y
+no puede ejercitarse desde CTest con stdin redirigido (la sesión de
+desarrollo tiene stdin/stdout redirigidos). Se añadió `test_editor_linea`
+(20 comprobaciones) para el camino de tubería y las reglas del historial
+(CRLF, última línea sin `\n`, sin prompts ni ANSI, sin vacíos ni duplicados
+consecutivos, tope de 1000); la navegación con flechas, Ctrl-C y la
+persistencia entre ejecuciones quedan pendientes de una prueba manual en
+terminal Windows/Unix.
+
+Verificación parcial: `build-llvm` y `build` compilan sin avisos en los
+archivos nuevos; `test_editor_linea`, `test_repl_e2e`, `test_repl`,
+`test_sesion_jit`, `test_runtime_repl` y `test_parser` en verde (este último
+en `build-llvm`). La corrida completa en serie y la documentación de
+`README.md`/`CLAUDE.md` corresponden a R8.
 

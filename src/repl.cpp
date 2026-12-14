@@ -1,5 +1,5 @@
 // repl.cpp — front-end interactivo y no interactivo del REPL
-// (input/PLAN_REPL.md, R5).
+// (input/PLAN_REPL.md, R5/R6).
 //
 // Responsabilidades:
 //   - acumular líneas en una celda y decidir cuándo está completa (D6: el
@@ -8,8 +8,12 @@
 //     un operador o deja comillas/paréntesis/corchetes/llaves abiertos);
 //   - imprimir prompts solo cuando stdin es un terminal (D8);
 //   - despachar los comandos de sesión (`:...`) y modos (`?`, `]`);
+//   - delegar la lectura en `EditorLinea` (R6: editor raw, historial y
+//     colores en TTY; `getline` en tubería) y su `Cancelada` en Ctrl-C;
 //   - salir con el mismo camino seguro que `--jit` (D11: `lat_liberar_todo`,
-//     `fflush` y `_Exit`, para no desenrollar C++ sobre el LLJIT).
+//     `fflush` y `_Exit`, para no desenrollar C++ sobre el LLJIT), restaurando
+//     el terminal y guardando el historial antes, porque `_Exit` no ejecuta
+//     destructores.
 
 #include "repl.h"
 
@@ -335,17 +339,6 @@ void imprimirTema(const std::string& tema, std::ostream& salida,
 
 enum class FinComando { Continuar, Salir };
 
-void limpiarPantalla(std::ostream& salida, bool interactivo) {
-    if (!interactivo) return;  // nunca emitir escape ANSI por tubería
-#ifdef _WIN32
-    (void)salida;
-    std::system("cls");
-#else
-    salida << "\033[2J\033[H";
-    salida.flush();
-#endif
-}
-
 int ejecutarComandoPaquete(const std::vector<std::string>& argumentos,
                            std::ostream& salida, std::ostream& errores) {
     if (argumentos.empty()) {
@@ -385,10 +378,8 @@ int ejecutarComandoPaquete(const std::vector<std::string>& argumentos,
 }
 
 FinComando ejecutarComandoSesion(const std::string& linea, SesionRepl& sesion,
-                                 const std::vector<std::string>& historial,
-                                 std::ostream& salida,
-                                 std::ostream& errores,
-                                 bool interactivo) {
+                                 EditorLinea& editor, std::ostream& salida,
+                                 std::ostream& errores) {
     const std::string comando = primeraPalabra(linea);
     const std::string resto = recortar(linea.substr(comando.size()));
 
@@ -400,7 +391,7 @@ FinComando ejecutarComandoSesion(const std::string& linea, SesionRepl& sesion,
         return FinComando::Continuar;
     }
     if (comando == ":limpiar" || comando == ":clear" || comando == ":cls") {
-        limpiarPantalla(salida, interactivo);
+        editor.limpiarPantalla();
         return FinComando::Continuar;
     }
     if (comando == ":reiniciar") {
@@ -442,6 +433,7 @@ FinComando ejecutarComandoSesion(const std::string& linea, SesionRepl& sesion,
         return FinComando::Continuar;
     }
     if (comando == ":historial") {
+        const std::vector<std::string>& historial = editor.historial();
         if (historial.empty()) {
             salida << "(historial vacío)\n";
         } else {
@@ -478,14 +470,22 @@ int iniciarRepl(const OpcionesRepl& opciones) {
         return 1;
     }
 
+    EditorLinea editor(std::cin, std::cout, interactivo);
+
+    // Salida segura (D11): restaurar el terminal y persistir el historial
+    // antes de _Exit, que no ejecuta destructores.
+    auto salir = [&editor](int codigo) {
+        editor.restaurarTerminal();
+        editor.guardarHistorial();
+        terminarSesion(codigo);
+    };
+
     if (interactivo) {
-        std::cout << "REPL de Latino (LLVM JIT). :ayuda para la ayuda, "
-                     ":salir para terminar.\n";
+        std::cout << editor.color("REPL de Latino (LLVM JIT)", "\x1b[1;36m")
+                  << ". :ayuda para la ayuda, :salir para terminar.\n";
         std::cout.flush();
     }
 
-    EditorLinea editor(std::cin, std::cout, interactivo);
-    std::vector<std::string> historial;
     std::string buffer;
 
     while (true) {
@@ -496,21 +496,22 @@ int iniciarRepl(const OpcionesRepl& opciones) {
                 : std::string();
 
         std::string linea;
-        if (!editor.leer(prompt, &linea)) {
+        const EstadoLectura leido = editor.leer(prompt, &linea);
+        if (leido == EstadoLectura::Cancelada) {
+            // Ctrl-C cancela la línea (y la celda a medias, si la había).
+            buffer.clear();
+            continue;
+        }
+        if (leido == EstadoLectura::Eof) {
             // EOF: sesión limpia si no había nada a medias; si había una
             // celda incompleta, es un error de uso (D8/R5.6) para que una
             // tubería truncada no pase desapercibida.
             if (!buffer.empty()) {
                 std::cerr << "Error: entrada incompleta al final de la "
                              "entrada; falta cerrar la celda (¿un `fin`?).\n";
-                terminarSesion(1);
+                salir(1);
             }
             break;
-        }
-
-        if (!recortar(linea).empty() &&
-            (historial.empty() || historial.back() != linea)) {
-            historial.push_back(linea);
         }
 
         if (buffer.empty()) {
@@ -519,9 +520,9 @@ int iniciarRepl(const OpcionesRepl& opciones) {
             if (comando.empty()) continue;  // línea en blanco
 
             if (comando[0] == ':') {
-                if (ejecutarComandoSesion(comando, sesion, historial,
-                                          std::cout, std::cerr,
-                                          interactivo) == FinComando::Salir)
+                if (ejecutarComandoSesion(comando, sesion, editor,
+                                          std::cout,
+                                          std::cerr) == FinComando::Salir)
                     break;
                 continue;
             }
@@ -572,8 +573,8 @@ int iniciarRepl(const OpcionesRepl& opciones) {
         if (resultado.estado == EstadoCelda::Incompleta) continue;
 
         buffer.clear();
-        if (resultado.estado == EstadoCelda::ErrorInterno) terminarSesion(1);
+        if (resultado.estado == EstadoCelda::ErrorInterno) salir(1);
     }
 
-    terminarSesion(0);
+    salir(0);
 }
