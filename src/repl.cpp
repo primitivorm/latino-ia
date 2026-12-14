@@ -21,7 +21,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -67,12 +66,57 @@ std::string primeraPalabra(const std::string& texto) {
     return texto.substr(0, fin);
 }
 
-std::vector<std::string> dividirPorEspacios(const std::string& texto) {
-    std::vector<std::string> partes;
-    std::istringstream flujo(texto);
-    std::string parte;
-    while (flujo >> parte) partes.push_back(parte);
-    return partes;
+// Divide la línea de un comando de paquete en argumentos respetando comillas
+// simples o dobles, igual que el shell entrega los argv a la CLI. Es necesario
+// para `--manifiesto "ruta con espacios"` y para los argumentos del programa
+// tras `--`. Las barras invertidas son literales (rutas de Windows).
+// Devuelve false si queda una comilla sin cerrar.
+bool dividirArgumentos(const std::string& texto,
+                       std::vector<std::string>* partes) {
+    partes->clear();
+    std::string actual;
+    bool enToken = false;
+    char comilla = 0;
+
+    for (char c : texto) {
+        if (comilla != 0) {
+            if (c == comilla)
+                comilla = 0;
+            else
+                actual.push_back(c);
+            continue;
+        }
+        if (c == '"' || c == '\'') {
+            comilla = c;
+            enToken = true;
+            continue;
+        }
+        if (esEspacio(c)) {
+            if (enToken) {
+                partes->push_back(actual);
+                actual.clear();
+                enToken = false;
+            }
+            continue;
+        }
+        actual.push_back(c);
+        enToken = true;
+    }
+    if (comilla != 0) return false;
+    if (enToken) partes->push_back(actual);
+    return true;
+}
+
+// `:guardar` / `:cargar` reciben la ruta como el resto de la línea: si el
+// usuario la entrecomilla entera, se quitan las comillas; si no, se conservan
+// los espacios internos sin obligar a entrecomillar.
+std::string descomillarRuta(const std::string& texto) {
+    if (texto.size() >= 2) {
+        const char comilla = texto.front();
+        if ((comilla == '"' || comilla == '\'') && texto.back() == comilla)
+            return texto.substr(1, texto.size() - 2);
+    }
+    return texto;
 }
 
 // ---------------------------------------------------------------------------
@@ -201,6 +245,7 @@ void imprimirAyudaRepl(std::ostream& salida) {
         "  :guardar <ruta>         guarda las celdas exitosas como fuente .lat\n"
         "  :cargar <ruta>          evalúa un archivo como una celda\n"
         "  :historial              muestra el historial numerado\n"
+        "  Las rutas con espacios admiten comillas: :guardar \"mi sesion.lat\"\n"
         "\n"
         "Manejador de paquetes\n"
         "---------------------\n"
@@ -208,6 +253,7 @@ void imprimirAyudaRepl(std::ostream& salida) {
         "  ] construir [--release] [--backend c|llvm] [--manifiesto <ruta>]\n"
         "  ] ejecutar  [opciones] [-- <argumentos del programa>]\n"
         "  ] ayuda\n"
+        "  Las rutas con espacios también se entrecomillan en `]`.\n"
         "\n"
         "Temas disponibles: funcion, clase, estructura, interfaz, enum, macro,\n"
         "hilo, excepcion, externo, modulo, incluir, repl\n";
@@ -322,8 +368,12 @@ void imprimirTema(const std::string& tema, std::ostream& salida,
          ":ayuda muestra la hoja completa.\n"},
     };
 
+    std::string buscado = tema;
+    for (char& c : buscado)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+
     for (const Tema& t : temas) {
-        if (tema == t.nombre) {
+        if (buscado == t.nombre) {
             salida << t.texto << '\n';
             return;
         }
@@ -410,12 +460,16 @@ FinComando ejecutarComandoSesion(const std::string& linea, SesionRepl& sesion,
             errores << "Uso: :guardar <ruta>\n";
             return FinComando::Continuar;
         }
-        if (sesion.guardar(resto)) {
-            salida << "Sesión guardada en " << resto << ".\n";
+        const std::string ruta = descomillarRuta(resto);
+        std::string motivo;
+        if (sesion.guardar(ruta, &motivo)) {
+            salida << "Sesión guardada en " << ruta << ".\n";
             salida.flush();
         } else {
-            errores << "Error: no se pudo guardar la sesión en '" << resto
-                    << "'.\n";
+            errores << "Error: no se pudo guardar la sesión en '" << ruta
+                    << "'";
+            if (!motivo.empty()) errores << ": " << motivo;
+            errores << '\n';
         }
         return FinComando::Continuar;
     }
@@ -424,10 +478,11 @@ FinComando ejecutarComandoSesion(const std::string& linea, SesionRepl& sesion,
             errores << "Uso: :cargar <ruta>\n";
             return FinComando::Continuar;
         }
+        const std::string ruta = descomillarRuta(resto);
         // SesionRepl informa sus propios errores por `errores`.
-        const ResultadoCelda resultado = sesion.cargar(resto);
+        const ResultadoCelda resultado = sesion.cargar(ruta);
         if (resultado.estado == EstadoCelda::Incompleta) {
-            errores << "Error: '" << resto
+            errores << "Error: '" << ruta
                     << "' termina con una celda incompleta.\n";
         }
         return FinComando::Continuar;
@@ -536,8 +591,13 @@ int iniciarRepl(const OpcionesRepl& opciones) {
                 continue;
             }
             if (comando[0] == ']') {
-                const std::vector<std::string> argumentos =
-                    dividirPorEspacios(recortar(comando.substr(1)));
+                std::vector<std::string> argumentos;
+                if (!dividirArgumentos(recortar(comando.substr(1)),
+                                       &argumentos)) {
+                    std::cerr << "Error: comillas sin cerrar en el comando "
+                                 "de paquete.\n";
+                    continue;
+                }
                 ejecutarComandoPaquete(argumentos, std::cout, std::cerr);
                 continue;
             }

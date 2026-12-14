@@ -68,7 +68,9 @@ public:
     ResultadoCelda evaluar(const std::string& fuente);
 
     // `:guardar` / `:cargar`: solo fuente, no el estado JIT.
-    bool guardar(const std::string& ruta) const;
+    // `motivo` (opcional) recibe el detalle del fallo de escritura para que el
+    // front-end lo muestre al usuario.
+    bool guardar(const std::string& ruta, std::string* motivo = nullptr) const;
     ResultadoCelda cargar(const std::string& ruta);
 
     // `:reiniciar`: nuevo JIT y estado vacío (relanzando el preludio).

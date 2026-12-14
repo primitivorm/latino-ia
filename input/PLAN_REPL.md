@@ -33,7 +33,7 @@ modifica y no gana un REPL en v1.
 - [x] R4: Orquestador de sesión (`SesionRepl`): estado, rollback, raíces GC.
 - [x] R5: Front-end interactivo y modo no interactivo (`getline`).
 - [x] R6: Editor de línea con historial y colores (solo TTY).
-- [ ] R7: Comandos de sesión (`:guardar`, `:cargar`, `:reiniciar`, `]`, `?`).
+- [x] R7: Comandos de sesión (`:guardar`, `:cargar`, `:reiniciar`, `]`, `?`).
 - [ ] R8: Pruebas, documentación y cierre.
 
 ## Decisiones de diseño
@@ -891,7 +891,7 @@ dependen de la terminal ni de colores.
 
 ## Estado
 
-R0-R6 completas; R7-R8 pendientes. R0 (barrera de recuperación del runtime) y
+R0-R7 completas; R8 pendiente. R0 (barrera de recuperación del runtime) y
 R2 (`SesionJit`) son independientes del resto; R1 dejó la CLI y el andamiaje.
 La verificación final requiere LLVM 18 real (`build-llvm/`), además del build
 sin LLVM (`build/`), y `ctest` en serie.
@@ -1052,4 +1052,42 @@ archivos nuevos; `test_editor_linea`, `test_repl_e2e`, `test_repl`,
 `test_sesion_jit`, `test_runtime_repl` y `test_parser` en verde (este último
 en `build-llvm`). La corrida completa en serie y la documentación de
 `README.md`/`CLAUDE.md` corresponden a R8.
+
+**R7 (comandos de sesión y modos):** los comandos ya existían desde R5
+(`:ayuda`, `:salir`, `:limpiar`, `:reiniciar`, `:guardar`, `:cargar`,
+`:historial`, `?`/`?tema` y `]` con el parseo compartido de
+`cli_paquetes.h`); R7 los endurece y cierra sus criterios de aceptación:
+
+- **`:guardar`/`:cargar`:** `SesionRepl::guardar` gana un `motivo` opcional
+  (con `errno`/`strerror`) y comprueba el `flush` final; `cargar` informa el
+  motivo real del fallo de apertura. El front-end ya no imprime un error
+  genérico: muestra la ruta y el motivo. Las rutas son relativas al `cwd` y
+  admiten espacios internos; si el usuario entrecomilla la ruta completa
+  (`:guardar "sesion con espacios.lat"`), `descomillarRuta` quita las
+  comillas.
+- **`]`:** `dividirArgumentos` respeta comillas simples y dobles (las barras
+  invertidas son literales, para rutas de Windows) y conserva argumentos
+  vacíos entrecomillados; una comilla sin cerrar produce un error de uso sin
+  romper la sesión. Así funcionan `] construir --manifiesto "ruta con
+  espacios"` y los argumentos del programa tras `--` con espacios. `]` sigue
+  siendo **no modal**: ejecuta un comando por línea y los diagnósticos del
+  manejador van a `stderr`.
+- **`?tema`:** la tabla estática cubre los doce temas del plan y ahora es
+  insensible a mayúsculas (`?Macro` funciona); un tema desconocido informa
+  los disponibles y la sesión continúa.
+- **`:reiniciar`:** verificado que descarta variables, funciones, clases y
+  macros (no solo variables), reinicia el gensym de macros y deja `ans` como
+  `nulo`; el JIT anterior queda jubilado (D11) y la sesión sigue operativa.
+- **`:limpiar`:** se mantiene en `EditorLinea::limpiarPantalla()` (ANSI con
+  VT, `cls` como reserva en Windows, no-op en tubería).
+
+Verificación con LLVM 18.1 real (`build-llvm/`): `test_repl` (94
+comprobaciones) cubre el reinicio completo y el motivo del fallo de
+`:guardar`; `test_repl_e2e` (108 comprobaciones, modo no interactivo) cubre
+los doce `?tema`, rutas relativas y entrecomilladas de `:guardar`/`:cargar`,
+errores claros con la sesión viva, `] nuevo` + `] construir --release` desde
+el `cwd` del paquete con artefacto real, `] ejecutar`, y `--manifiesto "ruta
+con espacios"` entrecomillado. `test_repl`, `test_sesion_jit`,
+`test_runtime_repl`, `test_editor_linea` y `test_parser` siguen en verde. La
+corrida completa en serie y la documentación de usuario quedan para R8.
 
