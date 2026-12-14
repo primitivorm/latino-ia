@@ -19,13 +19,13 @@ El código C generado enlaza con `runtime/latino.c` y las librerías de `runtime
 
 | Carpeta / archivo | Contenido |
 |---|---|
-| `src/` | Compilador: `lexer.cpp`, `parser.cpp`, `ast.cpp`, `expandidor_macros.cpp`, `impresor_fuente.cpp`, `analizador_semantico.cpp`, `compiler.cpp`, `compiler_llvm.cpp`, `driver_compilacion.cpp`, `ejecutor_proceso.cpp`, `banderas_compilacion.cpp`, `yaml_latino.cpp`, `manifiesto.cpp`, `manejador_paquetes.cpp`, `manejador_paquetes_produccion.cpp`, `main.cpp` |
-| `include/` | Cabeceras del compilador (incluye `perfil.h`, `driver_compilacion.h`, `ejecutor_proceso.h`, `banderas_compilacion.h`, `yaml_latino.h`, `manifiesto.h` y `manejador_paquetes.h`) |
+| `src/` | Compilador: `lexer.cpp`, `parser.cpp`, `ast.cpp`, `expandidor_macros.cpp`, `impresor_fuente.cpp`, `analizador_semantico.cpp`, `compiler.cpp`, `compiler_llvm.cpp`, `runtime_abi_llvm.cpp`, `driver_compilacion.cpp`, `ejecutor_proceso.cpp`, `banderas_compilacion.cpp`, `yaml_latino.cpp`, `manifiesto.cpp`, `manejador_paquetes.cpp`, `manejador_paquetes_produccion.cpp`, `cli_paquetes.cpp`, `repl.cpp`, `sesion_repl.cpp`, `sesion_jit.cpp`, `editor_linea.cpp`, `main.cpp` |
+| `include/` | Cabeceras del compilador (incluye `perfil.h`, `driver_compilacion.h`, `ejecutor_proceso.h`, `banderas_compilacion.h`, `yaml_latino.h`, `manifiesto.h`, `manejador_paquetes.h`, `cli_paquetes.h`, `repl.h`, `sesion_repl.h`, `sesion_jit.h` y `editor_linea.h`) |
 | `runtime/latino.c/.h` | Runtime base: tipos dinámicos, aritmética, IO, memoria ref-contada |
 | `runtime/libs/` | Librerías estándar en C: `cadena`, `lista`, `dic`, `mate`, `sis`, `archivo`, `paquete` |
 | `ejemplos/` | Programas `.lat` con anotación `#salida:` para pruebas E2E, más `ejemplos/proyecto_hola/` (proyecto de muestra del manejador de paquetes) |
 | `tests/` | Suites de prueba unitarias y E2E (CTest) |
-| `input/` | Planes de trabajo (`PLAN_BASE.md`, `PLAN_LIBS.md`, `PLAN_POO.md`, `PLAN_LLVM.md`, `PLAN_MACROS.md`, `PLAN_HILOS.md`, `PLAN_EXCEPCIONES.md`, `PLAN_MANEJADOR_PAQUETES.md`) |
+| `input/` | Planes de trabajo (`PLAN_BASE.md`, `PLAN_LIBS.md`, `PLAN_POO.md`, `PLAN_LLVM.md`, `PLAN_MACROS.md`, `PLAN_HILOS.md`, `PLAN_EXCEPCIONES.md`, `PLAN_MANEJADOR_PAQUETES.md`, `PLAN_REPL.md`) |
 
 ## Cómo construir
 
@@ -133,6 +133,12 @@ Suites de prueba disponibles:
 | `test_manejador_paquetes` | `latino nuevo`/`construir`/`ejecutar` con dependencias inyectadas (sin compilar): plantillas, perfiles, rutas y errores |
 | `test_banderas_compilacion` | Tabla perfil → flags GNU/MSVC/LLVM y preservación del modo legado |
 | `test_paquetes_e2e` | Manejador de punta a punta con el binario real (variantes `test_paquetes_e2e` y `test_paquetes_e2e_llvm`) |
+| `test_runtime_repl` | Barrera de recuperación de errores fatales del runtime (`PLAN_REPL.md`, R0): `lat_repl_*`, `lat_fatal`, desenrollado de raíces/temporales y `LAT_PUNTERO`; depende solo del runtime |
+| `test_sesion_jit` | `LLJIT` persistente reutilizable (`PLAN_REPL.md`, R2): varios módulos, resolución de símbolos entre módulos y llamada a una función de celda (solo con LLVM) |
+| `test_repl` | Orquestador `SesionRepl` (`PLAN_REPL.md`, R4/R7): persistencia de variables/funciones/clases/enums/macros, rollback, raíces GC, reinicio y guardar/cargar (solo con LLVM) |
+| `test_repl_e2e` | REPL de punta a punta con el binario real y `stdin` redirigido: expresión, estado, multilínea, errores, `ans`, comandos, `]` y `:guardar`/`:cargar` (solo con LLVM) |
+| `test_editor_linea` | `EditorLinea` en el camino de tubería y reglas del historial (CRLF, duplicados, tope); no depende de LLVM |
+| `test_parser` (ampliación) | `parseParaRepl` y detección de celda incompleta (`si` sin `fin`, cadena sin cerrar, firma cortada) |
 
 ## Convenciones del código
 
@@ -210,6 +216,13 @@ latino ejemplos/hola.lat --solo-c
 
 # Volcar el AST para depuración
 latino ejemplos/hola.lat --ast
+
+# Abrir el REPL interactivo (requiere el backend LLVM; también `--repl`).
+# Con stdin redirigido funciona en modo no interactivo, sin prompts ni colores.
+latino
+echo "1 + 2" | latino
+#salida:
+#3
 ```
 
 ### Manejador de paquetes
@@ -835,6 +848,92 @@ ejecuta con `latino construir --manifiesto ejemplos/proyecto_hola` y
 Verificación de P8: `ctest` completo en serie (sin `ctest -j`) en los builds
 `build` (backend C) y `build-llvm` (LLVM 18.1, con las variantes `_llvm`),
 más la compilación y ejecución del proyecto de muestra en ambos backends.
+
+## REPL interactivo (input/PLAN_REPL.md)
+
+Plan completo en [input/PLAN_REPL.md](input/PLAN_REPL.md). Ejecutar `latino`
+sin argumentos (o `latino --repl`) abre un REPL que evalúa cada entrada como
+una **celda** y conserva el estado de la sesión. Usa exclusivamente el backend
+LLVM en modo JIT; en un build sin LLVM imprime un diagnóstico y termina con
+`rc=2`. `latino archivo.lat`, `--jit`, AOT, el backend C y el manejador de
+paquetes no cambian (D12).
+
+Arquitectura y archivos nuevos:
+
+| Archivo | Responsabilidad |
+|---|---|
+| `include/repl.h` / `src/repl.cpp` | Punto de entrada, bucle de celdas, comandos `:`/`?`/`]`, modo no interactivo y salida segura (D11) |
+| `include/sesion_repl.h` / `src/sesion_repl.cpp` | AST acumulado, rollback, raíces GC, `:guardar`/`:cargar`/`:reiniciar` |
+| `include/sesion_jit.h` / `src/sesion_jit.cpp` | `LLJIT` persistente, carga del runtime, `lookup` y llamada de símbolos |
+| `include/editor_linea.h` / `src/editor_linea.cpp` | Editor raw, historial y colores (solo TTY) |
+| `include/cli_paquetes.h` / `src/cli_paquetes.cpp` | Parseo de `nuevo`/`construir`/`ejecutar` compartido entre la CLI y `]` |
+
+Decisiones clave (detalle en el plan, D1-D12):
+
+- **Celdas incrementales:** se parsea solo la celda nueva, se resuelven sus
+  `incluir`/`importar`, se expanden sus macros y se agrega al AST acumulado; el
+  análisis semántico se rehace sobre todo el AST (puro, sin contexto de
+  sesión aparte) y `GeneradorLLVM::generarCelda` produce un módulo nuevo sin
+  `main` que define solo lo nuevo y declara `external` lo ya materializado.
+  Las sentencias de celdas anteriores no se reejecutan ni sus macros se
+  reexpanden.
+- **Globales JIT con `ExternalLinkage`:** la primera celda que introduce una
+  variable la define cero-inicializada; las siguientes la declaran externa.
+  Mismo criterio para funciones y métodos. Los símbolos internos (anónimas,
+  wrappers, trampolines de hilo) llevan prefijo `__latino_celda_<N>_`.
+- **Eco y `ans`:** solo la última `ExprSentencia` de la celda copia su valor a
+  `__repl_resultado` y `ans`; una celda de definiciones no cambia `ans`.
+- **Raíces GC:** la sesión resuelve cada global JIT con `lookup` y la registra
+  con `lat_raices_empujar`, sacando y volviendo a empujar el marco al crecer
+  (el arreglo nunca se muta mientras está registrado).
+- **Barrera de errores:** `lat_repl_entrar`/`lat_repl_restaurar` guardan y
+  restauran raíces, temporales y la pila de `intentar`; `lat_fatal` y
+  `lat_repl_recuperar` sustituyen los `exit(1)` del runtime y de las librerías.
+  En Windows cada celda corre en una fibra porque el `longjmp` del CRT no
+  puede atravesar marcos JIT; en Unix se usa `setjmp`/`longjmp` directo.
+- **Modo no interactivo:** sin TTY no hay prompts, colores ni historial
+  persistido; la misma semántica permite `echo "1 + 2" | latino` y las
+  pruebas E2E. EOF con buffer vacío sale con 0; con una celda a medias avisa y
+  sale con 1.
+
+Hallazgos de la implementación que conviene recordar:
+
+- `parseParaRepl` marca `incompleto` cuando el error cae sobre EOF o sobre el
+  último `FinDeLinea`, y `Lexer::entradaIncompleta()` cubre cadenas/comentarios
+  multilínea sin cerrar. La heurística de operador en espera del front-end
+  **empalma** líneas con un espacio (unir con `\n` rompía `1 +` seguido de `2`,
+  porque el parser no salta `FinDeLinea` dentro de una expresión).
+- `:guardar`/`:cargar` aceptan rutas con espacios y comillas y reportan el
+  `errno` real; `:cargar` avisa si el archivo termina en celda incompleta.
+- `EditorLinea` activa el modo raw solo mientras se edita una línea y lo
+  restaura antes de ejecutar la celda; en Windows usa `ReadConsoleInputW` y
+  `WriteConsoleW` (UTF-16), y se degrada a `getline` sin VT/raw.
+- `repl.cpp` no mantiene su propio historial: `:historial` lee
+  `editor.historial()`. La salida usa `lat_liberar_todo()` + `fflush(nullptr)`
+  + `_Exit(0)` (como `--jit`) tras restaurar el terminal y guardar el
+  historial, porque `_Exit` no ejecuta destructores.
+- `tools/abi_probe.c` no necesitó cambios: el código generado no llama a
+  `lat_repl_*` (las llama el host) y `lat_fatal` es interno.
+
+Limitaciones de v1 (documentadas en el plan): sin redefinición/hot-reload, sin
+`Ctrl-C` durante la ejecución, sin autocompletado/`Ctrl-R`, sin caché de
+módulos importados (reimportar el mismo módulo se rechaza como redefinición),
+un error fatal en un hilo de usuario sigue terminando el proceso, y el coste
+de reanalizar todo el AST es O(n²).
+
+Medición (Windows, `build-llvm/`, Release): arranque + `:salir` ~47 ms de
+mediana; arranque + celda `1 + 1` ~44 ms (el JIT de la primera celda no añade
+un coste apreciable); 100 celdas ~1,1 s, 300 celdas ~8,4 s y 1000 celdas
+~118 s (crecimiento cuadrático por reanálisis/codegen del AST acumulado).
+Memoria: ~6,4 MB solo con el arranque, ~20 MB con 100 celdas y ~28 MB con 300;
+cada celda retiene su módulo LLVM en el `JITDylib` hasta `:reiniciar`, que
+jubila el JIT anterior en Windows (D11) y vuelve a empezar.
+
+Verificación de R8: `ctest` completo en serie (nunca `ctest -j`) en
+`build-llvm/` (LLVM 18.1 real, 172/172 en verde en 4518.83 s) y en `build/`
+(sin LLVM, 98/98 en verde en 1852.56 s). `test_runtime_repl` y `test_editor_linea` corren
+en ambos builds; `test_sesion_jit`, `test_repl`, `test_repl_e2e` y las
+ampliaciones de `test_codegen_llvm` solo en el build con LLVM.
 
 ## Ramas y PRs
 
