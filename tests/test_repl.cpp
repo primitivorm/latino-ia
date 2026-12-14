@@ -157,11 +157,41 @@ static void prueba_reiniciar() {
     if (!sesion.errorInicial().empty()) return;
 
     evaluar(sesion, salida, errores, "v = 9\n", EstadoCelda::Ok, "");
+    evaluar(sesion, salida, errores,
+            "funcion reiniciada()\n"
+            "    retornar 5\n"
+            "fin\n",
+            EstadoCelda::Ok, "");
+    evaluar(sesion, salida, errores,
+            "clase Reiniciada\n"
+            "    publico x: numero\n"
+            "    funcion Reiniciada(x: numero)\n"
+            "        este.x = x\n"
+            "    fin\n"
+            "fin\n",
+            EstadoCelda::Ok, "");
+    evaluar(sesion, salida, errores,
+            "macro reiniciada_macro(x)\n"
+            "    retornar quote $x fin\n"
+            "fin\n",
+            EstadoCelda::Ok, "");
+
     sesion.reiniciar();
     CHECK(sesion.errorInicial().empty(),
           "reiniciar debe crear otro JIT: " << sesion.errorInicial());
     CHECK(sesion.celdas().empty(), "reiniciar debe limpiar las fuentes");
     evaluar(sesion, salida, errores, "v\n", EstadoCelda::ErrorSemantico, "");
+    evaluar(sesion, salida, errores, "reiniciada()\n",
+            EstadoCelda::ErrorSemantico, "");
+    evaluar(sesion, salida, errores, "nuevo Reiniciada(1)\n",
+            EstadoCelda::ErrorSemantico, "");
+    evaluar(sesion, salida, errores, "@reiniciada_macro 1\n",
+            EstadoCelda::ErrorSintaxis, "");
+
+    // `ans` del preludio queda como nulo: no imprime eco tras el reinicio
+    // (las celdas con error tampoco lo actualizan).
+    evaluar(sesion, salida, errores, "ans\n", EstadoCelda::Ok, "");
+
     evaluar(sesion, salida, errores, "v = 3\n", EstadoCelda::Ok, "");
     evaluar(sesion, salida, errores, "v\n", EstadoCelda::Ok, "3\n");
 }
@@ -175,10 +205,22 @@ static void prueba_guardar_cargar() {
     if (!sesion.errorInicial().empty()) return;
 
     evaluar(sesion, salida, errores, "archivo = 41\n", EstadoCelda::Ok, "");
-    evaluar(sesion, salida, errores, "archivo + 1\n", EstadoCelda::Ok, "42\n");
+    evaluar(sesion, salida, errores,
+            "funcion cuarenta_y_dos()\n"
+            "    retornar 42\n"
+            "fin\n",
+            EstadoCelda::Ok, "");
+    evaluar(sesion, salida, errores, "cuarenta_y_dos()\n", EstadoCelda::Ok,
+            "42\n");
 
     fs::path ruta = fs::temp_directory_path() / "latino_repl_test.lat";
     CHECK(sesion.guardar(ruta.string()), "guardar debe escribir el archivo");
+
+    // R7: el fallo de escritura deja un motivo claro para el front-end.
+    std::string motivo;
+    CHECK(!sesion.guardar((ruta.string() + ".sub/x.lat"), &motivo),
+          "guardar debe fallar si el directorio no existe");
+    CHECK(!motivo.empty(), "guardar debe explicar el fallo de escritura");
     std::ifstream archivo(ruta, std::ios::binary);
     std::ostringstream contenido;
     contenido << archivo.rdbuf();
@@ -198,6 +240,8 @@ static void prueba_guardar_cargar() {
               "cargar debe evaluar el archivo");
         evaluar(otraSesion, salida, errores, "archivo\n",
                 EstadoCelda::Ok, "41\n");
+        evaluar(otraSesion, salida, errores, "cuarenta_y_dos()\n",
+                EstadoCelda::Ok, "42\n");
     }
 
     std::error_code ec;

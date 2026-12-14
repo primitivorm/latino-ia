@@ -80,7 +80,8 @@ struct SalidaProceso {
 
 SalidaProceso ejecutarRepl(const std::string& latino, const fs::path& dir,
                            const std::string& nombre,
-                           const std::string& entrada) {
+                           const std::string& entrada,
+                           const fs::path& cwd = fs::path()) {
     const fs::path rutaEntrada = dir / (nombre + "_entrada.txt");
     const fs::path rutaSalida = dir / (nombre + "_salida.txt");
     const fs::path rutaErrores = dir / (nombre + "_errores.txt");
@@ -94,10 +95,19 @@ SalidaProceso ejecutarRepl(const std::string& latino, const fs::path& dir,
         }
     }
 
-    std::string comando = citar(latino) + " < " +
-                          citar(rutaEntrada.string()) + " > " +
-                          citar(rutaSalida.string()) + " 2> " +
-                          citar(rutaErrores.string());
+    // R7: algunas pruebas necesitan ejecutar el REPL con otro cwd para
+    // comprobar rutas relativas y el descubrimiento del manifiesto.
+    std::string comando;
+    if (!cwd.empty()) {
+#ifdef _WIN32
+        comando = "cd /d " + citar(cwd.string()) + " && ";
+#else
+        comando = "cd " + citar(cwd.string()) + " && ";
+#endif
+    }
+    comando += citar(latino) + " < " + citar(rutaEntrada.string()) + " > " +
+               citar(rutaSalida.string()) + " 2> " +
+               citar(rutaErrores.string());
 #ifdef _WIN32
     // `_popen` ejecuta `cmd /c <comando>`. Con redirecciones, cmd necesita
     // que toda la línea vaya entre comillas (si no, el primer par de comillas
@@ -173,9 +183,15 @@ int main(int argc, char** argv) {
                   << " <ruta_latino> <directorio_temporal>\n";
         return 2;
     }
-    const std::string latino = argv[1];
-    const fs::path dir = argv[2];
     std::error_code ec;
+    // El cwd de las pruebas puede cambiar (R7), así que el binario debe ser
+    // absoluto antes de anteponer `cd`.
+    std::string latino = fs::absolute(fs::path(argv[1]), ec).string();
+    if (ec) {
+        ec.clear();
+        latino = argv[1];
+    }
+    const fs::path dir = fs::absolute(fs::path(argv[2]), ec);
     fs::create_directories(dir, ec);
 
     const Caso casos[] = {
@@ -273,6 +289,169 @@ int main(int argc, char** argv) {
         CHECK(rCargar.codigo == 0, "cargar: código " << rCargar.codigo);
         CHECK(rCargar.salida == "42\n",
               "cargar: stdout '" << rCargar.salida << "' vs '42\\n'");
+    }
+
+    // R7: `?tema` cubre la tabla estática completa y no distingue mayúsculas.
+    {
+        struct TemaEsperado {
+            const char* comando;
+            const char* fragmento;
+        };
+        static const TemaEsperado temas[] = {
+            {"?funcion", "retornar a + b"},
+            {"?clase", "clase Punto"},
+            {"?estructura", "estructura Par"},
+            {"?interfaz", "interfaz Imprimible"},
+            {"?enum", "enum Color"},
+            {"?macro", "quote $x * 2"},
+            {"?hilo", "hilo t(x: 1)"},
+            {"?excepcion", "intentar"},
+            {"?externo", "externo funcion"},
+            {"?modulo", "importar"},
+            {"?incluir", "incluir \"cadena\""},
+            {"?repl", "REPL evalúa cada entrada"},
+            {"?Macro", "quote $x * 2"},
+        };
+        std::string entrada;
+        for (const TemaEsperado& tema : temas)
+            entrada += std::string(tema.comando) + "\n";
+
+        const SalidaProceso r = ejecutarRepl(latino, dir, "temas", entrada);
+        CHECK(r.codigo == 0, "temas: código " << r.codigo);
+        CHECK(r.errores.empty(),
+              "temas: stderr inesperado: '" << r.errores << "'");
+        for (const TemaEsperado& tema : temas) {
+            CHECK(contiene(r.salida, tema.fragmento),
+                  "temas: " << tema.comando << " no muestra '"
+                            << tema.fragmento << "'; stdout '" << r.salida
+                            << "'");
+        }
+    }
+
+    // R7: `:guardar`/`:cargar` con rutas relativas al cwd y comillas; los
+    // errores son claros y la sesión sigue viva.
+    {
+        const fs::path relativa = "sesion con espacios.lat";
+        const fs::path absoluta = dir / relativa;
+        std::error_code ec;
+        fs::remove(absoluta, ec);
+
+        const SalidaProceso rGuardar = ejecutarRepl(
+            latino, dir, "guardar_relativo",
+            "x = 7\n"
+            "funcion doble_r7(n)\n"
+            "    retornar n * 2\n"
+            "fin\n"
+            ":guardar \"" + relativa.string() + "\"\n", dir);
+        CHECK(rGuardar.codigo == 0,
+              "guardar_relativo: código " << rGuardar.codigo);
+        CHECK(contiene(rGuardar.salida, "Sesión guardada en "),
+              "guardar_relativo: stdout '" << rGuardar.salida << "'");
+        CHECK(fs::exists(absoluta),
+              "guardar_relativo: debe crear " << absoluta.string());
+        CHECK(contiene(normalizar(leerArchivo(absoluta)), "x = 7"),
+              "guardar_relativo: debe conservar la fuente");
+        CHECK(contiene(normalizar(leerArchivo(absoluta)), "funcion doble_r7"),
+              "guardar_relativo: debe conservar las declaraciones");
+
+        const SalidaProceso rCargar = ejecutarRepl(
+            latino, dir, "cargar_relativo",
+            ":cargar \"" + relativa.string() + "\"\ndoble_r7(x) + 1\n", dir);
+        CHECK(rCargar.codigo == 0,
+              "cargar_relativo: código " << rCargar.codigo);
+        CHECK(rCargar.salida == "15\n", "cargar_relativo: stdout '"
+                                           << rCargar.salida
+                                           << "' vs '15\\n'");
+
+        const SalidaProceso rErrores = ejecutarRepl(
+            latino, dir, "guardar_cargar_errores",
+            ":guardar\n"
+            ":cargar\n"
+            ":guardar no_existe_dir/x.lat\n"
+            ":cargar no_existe_r7.lat\n"
+            "2 + 2\n",
+            dir);
+        CHECK(rErrores.codigo == 0,
+              "guardar_cargar_errores: código " << rErrores.codigo);
+        CHECK(rErrores.salida == "4\n",
+              "guardar_cargar_errores: la sesión debe seguir viva, stdout '"
+                  << rErrores.salida << "'");
+        CHECK(contiene(rErrores.errores, "Uso: :guardar <ruta>"),
+              "guardar_cargar_errores: falta el uso de :guardar");
+        CHECK(contiene(rErrores.errores, "Uso: :cargar <ruta>"),
+              "guardar_cargar_errores: falta el uso de :cargar");
+        CHECK(contiene(rErrores.errores,
+                       "no se pudo guardar la sesión en 'no_existe_dir/x.lat':"),
+              "guardar_cargar_errores: falta el motivo del fallo de escritura");
+        CHECK(contiene(rErrores.errores,
+                       "no se pudo abrir 'no_existe_r7.lat'"),
+              "guardar_cargar_errores: falta el error de archivo inexistente");
+    }
+
+    // R7: `] nuevo`, `] construir --release` (desde el cwd del paquete),
+    // `] ejecutar` y rutas entrecomilladas con espacios.
+    {
+        const fs::path proyecto = dir / "paquete_r7";
+        const fs::path conEspacios = dir / "paquete r7";
+        std::error_code ec;
+        fs::remove_all(proyecto, ec);
+        fs::remove_all(conEspacios, ec);
+
+        const SalidaProceso rNuevo = ejecutarRepl(
+            latino, dir, "paquete_nuevo",
+            "] nuevo paquete_r7\n"
+            "] construir --release --manifiesto paquete_r7\n"
+            "2 + 2\n",
+            dir);
+        CHECK(rNuevo.codigo == 0, "paquete_nuevo: código " << rNuevo.codigo);
+        CHECK(contiene(rNuevo.salida, "4\n"),
+              "paquete_nuevo: la sesión debe seguir viva, stdout '"
+                  << rNuevo.salida << "'");
+        CHECK(contiene(rNuevo.errores, "Creando paquete"),
+              "paquete_nuevo: el manejador debe informar la creación");
+        CHECK(fs::exists(proyecto / "latino.yaml"),
+              "paquete_nuevo: debe crear latino.yaml");
+
+        fs::path artefacto = proyecto / "destino" / "produccion" / "paquete_r7";
+#ifdef _WIN32
+        artefacto += ".exe";
+#endif
+        CHECK(fs::exists(artefacto),
+              "paquete_nuevo: debe generar " << artefacto.string());
+
+        fs::rename(proyecto, conEspacios, ec);
+        CHECK(!ec, "paquete_nuevo: renombrar con espacios: " << ec.message());
+
+        // Sin --manifiesto: lo descubre desde el cwd del paquete.
+        const SalidaProceso rCwd = ejecutarRepl(
+            latino, conEspacios, "paquete_cwd",
+            "] construir --release\n"
+            "] ejecutar\n"
+            "3 + 4\n",
+            conEspacios);
+        CHECK(rCwd.codigo == 0, "paquete_cwd: código " << rCwd.codigo);
+        CHECK(contiene(rCwd.salida, "Hola, mundo"),
+              "paquete_cwd: stdout '" << rCwd.salida << "'");
+        CHECK(contiene(rCwd.salida, "7\n"),
+              "paquete_cwd: la sesión debe seguir viva, stdout '"
+                  << rCwd.salida << "'");
+        CHECK(contiene(rCwd.errores, "Ejecutable generado"),
+              "paquete_cwd: stderr '" << rCwd.errores << "'");
+
+        // Ruta con espacios entrecomillada: el divisor de `]` debe respetar
+        // las comillas y no partir el argumento de --manifiesto.
+        const SalidaProceso rComillas = ejecutarRepl(
+            latino, dir, "paquete_comillas",
+            "] ejecutar --manifiesto \"paquete r7\"\n"
+            "5 + 5\n",
+            dir);
+        CHECK(rComillas.codigo == 0,
+              "paquete_comillas: código " << rComillas.codigo);
+        CHECK(contiene(rComillas.salida, "Hola, mundo"),
+              "paquete_comillas: stdout '" << rComillas.salida << "'");
+        CHECK(contiene(rComillas.salida, "10\n"),
+              "paquete_comillas: la sesión debe seguir viva, stdout '"
+                  << rComillas.salida << "'");
     }
 
     std::cout << "\nResultado: " << g_checks << " comprobaciones, " << g_fallos

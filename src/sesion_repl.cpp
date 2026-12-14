@@ -7,8 +7,10 @@
 
 #include "sesion_repl.h"
 
+#include <cerrno>
 #include <csetjmp>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -367,23 +369,39 @@ bool SesionRepl::ejecutarConBarrera(void* direccion, std::string* error) {
 #endif
 }
 
-bool SesionRepl::guardar(const std::string& ruta) const {
+bool SesionRepl::guardar(const std::string& ruta, std::string* motivo) const {
+    errno = 0;
     std::ofstream archivo(ruta, std::ios::binary | std::ios::trunc);
-    if (!archivo) return false;
+    if (!archivo) {
+        if (motivo) {
+            *motivo = errno != 0
+                          ? std::strerror(errno)
+                          : "no se pudo abrir el archivo para escritura";
+        }
+        return false;
+    }
     for (size_t i = 0; i < celdasFuente_.size(); ++i) {
         if (i > 0) archivo << "\n\n";
         archivo << celdasFuente_[i];
     }
-    return static_cast<bool>(archivo);
+    archivo.flush();
+    if (!archivo) {
+        if (motivo) *motivo = "no se pudo escribir el contenido";
+        return false;
+    }
+    return true;
 }
 
 ResultadoCelda SesionRepl::cargar(const std::string& ruta) {
+    errno = 0;
     std::ifstream archivo(ruta, std::ios::binary);
     if (!archivo) {
+        const std::string motivo =
+            errno != 0 ? std::strerror(errno) : "no se pudo abrir el archivo";
         ResultadoCelda resultado;
         resultado.estado = EstadoCelda::ErrorInterno;
-        resultado.mensaje = "no se pudo abrir '" + ruta + "'";
-        errores_ << "Error: no se pudo abrir '" << ruta << "'\n";
+        resultado.mensaje = "no se pudo abrir '" + ruta + "': " + motivo;
+        errores_ << "Error: " << resultado.mensaje << '\n';
         return resultado;
     }
     std::ostringstream contenido;
