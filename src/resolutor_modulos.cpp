@@ -901,7 +901,8 @@ ResolutorModulos::TablaExportacion ResolutorModulos::resolverModuloUnico(
 }
 
 std::unique_ptr<Programa> ResolutorModulos::resolverProyecto(std::unique_ptr<Programa> entrada,
-                                                               const std::string& rutaEntrada) {
+                                                               const std::string& rutaEntrada,
+                                                               bool manglarEntrada) {
     if (!entrada) return nullptr;
 
     bool tieneImports = false;
@@ -913,7 +914,7 @@ std::unique_ptr<Programa> ResolutorModulos::resolverProyecto(std::unique_ptr<Pro
     }
 
     if (!tieneImports) {
-        resolverModuloUnico(*entrada, rutaEntrada);
+        if (manglarEntrada) resolverModuloUnico(*entrada, rutaEntrada);
         return entrada;
     }
 

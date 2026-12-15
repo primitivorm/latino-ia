@@ -17,9 +17,17 @@
 
 class Parser {
 public:
+    struct ResultadoParseo {
+        std::unique_ptr<Programa> programa;
+        bool incompleto = false;
+        std::string mensaje;
+        int linea = 0;
+    };
+
     explicit Parser(Lexer& lexer);
 
     std::unique_ptr<Programa> parse();
+    ResultadoParseo parseParaRepl();
 
 private:
     Lexer& lexer;
@@ -31,6 +39,10 @@ private:
     bool  tieneTokenDevuelto_ = false;
     Token tokenDevuelto_;
     bool globalPendiente_ = false;
+    // REPL (PLAN_REPL.md, D6): el último error de sintaxis ocurrió sobre el
+    // token FinDeArchivo, es decir, la entrada puede completarse agregando
+    // más líneas (un `fin` que falta, una expresión cortada, ...).
+    mutable bool errorEnFinDeArchivo_ = false;
 
     // --- Manejo del flujo de tokens ---
     void avanzar();

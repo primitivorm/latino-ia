@@ -18,21 +18,15 @@
 #include <memory>
 #include <system_error>
 
-#include <llvm/ADT/SmallString.h>
 #include <llvm/Analysis/CGSCCPassManager.h>
 #include <llvm/Analysis/LoopAnalysisManager.h>
-#include <llvm/ExecutionEngine/Orc/ExecutionUtils.h>
-#include <llvm/ExecutionEngine/Orc/LLJIT.h>
-#include <llvm/ExecutionEngine/Orc/ThreadSafeModule.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/PassManager.h>
 #include <llvm/MC/TargetRegistry.h>
 #include <llvm/Passes/PassBuilder.h>
-#include <llvm/Support/Error.h>
 #include <llvm/Support/FileSystem.h>
-#include <llvm/Support/Path.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Target/TargetMachine.h>
@@ -41,6 +35,7 @@
 
 #include "banderas_compilacion.h"
 #include "invocador_c.h"
+#include "sesion_jit.h"
 
 namespace fs = std::filesystem;
 
@@ -172,61 +167,25 @@ int compilarLLVMAEjecutable(llvm::Module& modulo, const std::string& salidaExe,
 
 int ejecutarJit(std::unique_ptr<llvm::Module> modulo, std::unique_ptr<llvm::LLVMContext> contexto,
                 const std::vector<std::string>& argumentos) {
-    inicializarTargetNativoUnaVez();
-
-    auto jit = llvm::orc::LLJITBuilder().create();
-    if (!jit) {
-        std::cerr << "Error: no se pudo crear el LLJIT: " << llvm::toString(jit.takeError())
-                  << std::endl;
+    // R2 (PLAN_REPL.md): reutiliza SesionJit para crear el LLJIT y resolver el
+    // runtime de Latino; el llamador (driver_compilacion.cpp) conserva el
+    // _Exit inmediato tras ejecutarJit.
+    std::string error;
+    std::unique_ptr<SesionJit> sesion = SesionJit::crear(&error);
+    if (!sesion) {
+        std::cerr << "Error: " << error << std::endl;
         return 1;
     }
 
-    // Resuelve lat_set_args/lat_abi_verificar/lat_escribir/... contra
-    // latino_runtime_estatico (Decisión 4 del plan).
-    //
-    // Hallazgo real (ver el comentario extenso junto al target
-    // latino_runtime_estatico en el CMakeLists.txt raíz): en Windows,
-    // DynamicLibrarySearchGenerator::GetForCurrentProcess() resuelve vía
-    // GetProcAddress() sobre el propio latino.exe, que nunca exporta nada
-    // (MSVC no exporta símbolos de un .exe sin un .def/dllexport
-    // explícitos) -- por eso no basta enlazar el runtime dentro de
-    // latino.exe (STATIC): en Windows hay que cargarlo como biblioteca
-    // DINÁMICA desde junto al ejecutable, no desde "el proceso actual".
-#ifdef _WIN32
-    llvm::SmallString<260> rutaRuntimeDll(
-        llvm::sys::path::parent_path(llvm::sys::fs::getMainExecutable(
-            nullptr, reinterpret_cast<void*>(&ejecutarJit))));
-    llvm::sys::path::append(rutaRuntimeDll, LATINO_RUNTIME_ESTATICO_NOMBRE);
-    auto generadorSimbolos = llvm::orc::DynamicLibrarySearchGenerator::Load(
-        rutaRuntimeDll.c_str(), (*jit)->getDataLayout().getGlobalPrefix());
-#else
-    // En ELF/Mach-O el runtime ya está cargado como dependencia del driver.
-    // Cargar la copia junto al ejecutable crearía una segunda instancia con
-    // globales distintos (p.ej. g_excepcion_buf) de los usados por lat_lanzar.
-    auto generadorSimbolos = llvm::orc::DynamicLibrarySearchGenerator::GetForCurrentProcess(
-        (*jit)->getDataLayout().getGlobalPrefix());
-#endif
-    if (!generadorSimbolos) {
-        std::cerr << "Error: no se pudo resolver el runtime para el JIT: "
-                  << llvm::toString(generadorSimbolos.takeError()) << std::endl;
-        return 1;
-    }
-    (*jit)->getMainJITDylib().addGenerator(std::move(*generadorSimbolos));
-
-    // ThreadSafeModule toma posesión tanto del módulo como del contexto --
-    // ambos deben seguir vivos mientras el JIT los use, cosa que ya
-    // garantiza el propio ThreadSafeModule/LLJIT.
-    llvm::orc::ThreadSafeModule moduloSeguro(std::move(modulo), std::move(contexto));
-    if (llvm::Error err = (*jit)->addIRModule(std::move(moduloSeguro))) {
-        std::cerr << "Error: no se pudo agregar el módulo al JIT: " << llvm::toString(std::move(err))
-                  << std::endl;
+    if (!sesion->agregarModulo(std::move(modulo), std::move(contexto), &error)) {
+        std::cerr << "Error: no se pudo agregar el módulo al JIT: " << error << std::endl;
         return 1;
     }
 
-    auto simboloMain = (*jit)->lookup("main");
+    void* simboloMain = sesion->buscar("main", &error);
     if (!simboloMain) {
-        std::cerr << "Error: no se encontró el símbolo 'main' en el módulo JIT: "
-                  << llvm::toString(simboloMain.takeError()) << std::endl;
+        std::cerr << "Error: no se encontró el símbolo 'main' en el módulo JIT: " << error
+                  << std::endl;
         return 1;
     }
 
@@ -234,7 +193,7 @@ int ejecutarJit(std::unique_ptr<llvm::Module> modulo, std::unique_ptr<llvm::LLVM
     // ejecutable AOT. El almacenamiento estático mantiene vivo argv mientras
     // lat_set_args conserva su dirección en una global del runtime.
     using FnMain = int (*)(int, char**);
-    FnMain fnMain = simboloMain->toPtr<FnMain>();
+    FnMain fnMain = reinterpret_cast<FnMain>(simboloMain);
     static std::vector<std::string> valoresJit;
     static std::vector<char*> argvJit;
     valoresJit.clear();

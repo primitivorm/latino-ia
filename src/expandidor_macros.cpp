@@ -129,10 +129,15 @@ constexpr int M_EXPANDER = 2;
 
 class SistemaMacros {
 public:
-    explicit SistemaMacros(std::ostream& reporte) : reporte(reporte) {}
+    explicit SistemaMacros(std::ostream& reporte,
+                           RegistroMacros* registro = nullptr)
+        : reporte(reporte), registro(registro) {
+        if (registro) contadorGensym = registro->contadorGensym;
+    }
 
     void recolectar(Programa& programa);
     bool expandir(Programa& programa);
+    int contadorGensymActual() const { return contadorGensym; }
 
 private:
     struct Salida {
@@ -142,8 +147,9 @@ private:
     };
 
     std::ostream& reporte;
+    RegistroMacros* registro = nullptr;
     std::map<std::string, MacroDef*> definiciones;
-    std::vector<std::unique_ptr<MacroDef>> definicionesPropias;
+    std::vector<std::shared_ptr<MacroDef>> definicionesPropias;
     int contadorGensym = 0;
     int profundidad = 0;
 
@@ -1766,14 +1772,27 @@ bool SistemaMacros::transformarLista(ListaSent& lista) {
 }
 
 void SistemaMacros::recolectar(Programa& programa) {
+    if (registro) {
+        for (auto& [nombre, macro] : registro->definiciones)
+            definiciones[nombre] = macro.get();
+    }
+
     ListaSent restantes;
+    std::set<std::string> nombresNuevos;
     for (auto& sentencia : programa.sentencias) {
         if (auto* macro = dynamic_cast<MacroDef*>(sentencia.get())) {
-            auto poseedor = std::unique_ptr<MacroDef>(static_cast<MacroDef*>(sentencia.release()));
-            if (definiciones.count(poseedor->nombre))
-                fallar("macro duplicada '@" + poseedor->nombre + "'", poseedor->linea);
-            definiciones[poseedor->nombre] = poseedor.get();
-            definicionesPropias.push_back(std::move(poseedor));
+            const std::string nombre = macro->nombre;
+            if (nombresNuevos.count(nombre))
+                fallar("macro duplicada '@" + nombre + "'", macro->linea);
+            nombresNuevos.insert(nombre);
+            auto poseedor = std::shared_ptr<MacroDef>(
+                static_cast<MacroDef*>(sentencia.release()));
+            definiciones[nombre] = poseedor.get();
+            if (registro) {
+                registro->definiciones[nombre] = poseedor;
+            } else {
+                definicionesPropias.push_back(poseedor);
+            }
         } else {
             restantes.push_back(std::move(sentencia));
         }
@@ -1792,6 +1811,21 @@ bool ExpandidorMacros::expandir(Programa& programa, std::ostream& reporte) {
         SistemaMacros sistema(reporte);
         sistema.recolectar(programa);
         return sistema.expandir(programa);
+    } catch (const ErrorMacro& error) {
+        std::cerr << "Error de macro" << (error.linea ? " en línea " + std::to_string(error.linea) : "")
+                  << ": " << error.mensaje << std::endl;
+        return false;
+    }
+}
+
+bool ExpandidorMacros::expandir(Programa& programa, std::ostream& reporte,
+                                RegistroMacros* registro) {
+    try {
+        SistemaMacros sistema(reporte, registro);
+        sistema.recolectar(programa);
+        const bool ok = sistema.expandir(programa);
+        if (registro) registro->contadorGensym = sistema.contadorGensymActual();
+        return ok;
     } catch (const ErrorMacro& error) {
         std::cerr << "Error de macro" << (error.linea ? " en línea " + std::to_string(error.linea) : "")
                   << ": " << error.mensaje << std::endl;

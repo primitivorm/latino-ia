@@ -1152,7 +1152,15 @@ void GeneradorLLVM::genSentencia(Sentencia& s, llvm::IRBuilder<>& builder, llvm:
         return;
     }
     if (auto* es = dynamic_cast<ExprSentencia*>(&s)) {
-        genExpr(*es->expr, builder, modulo, variables);
+        llvm::Value* valor = genExpr(*es->expr, builder, modulo, variables);
+        // PLAN_REPL.md (D7, R3): eco estilo Julia. Solo la ultima
+        // ExprSentencia de la celda activa este flag; el valor se conserva en
+        // __repl_resultado (que el host lee tras la ejecucion) y en `ans`.
+        if (capturarResultado_ && valor) {
+            llvm::Value* contenido = builder.CreateLoad(tipoLatValor, valor);
+            if (globalResultado_) builder.CreateStore(contenido, globalResultado_);
+            if (globalAns_) builder.CreateStore(contenido, globalAns_);
+        }
         return;
     }
     if (auto* si = dynamic_cast<Si*>(&s)) {
@@ -1680,7 +1688,7 @@ void GeneradorLLVM::genSentencia(Sentencia& s, llvm::IRBuilder<>& builder, llvm:
     // generar() (PLAN_FFI.md F6) -- igual que GeneradorC::genSentencia.
 }
 
-llvm::Function* GeneradorLLVM::declararFuncion(FuncionDef& f, llvm::Module& modulo) {
+llvm::Function* GeneradorLLVM::declararFuncion(FuncionDef& f, llvm::Module& modulo, bool externa) {
     auto it = funciones_.find(f.nombre);
     if (it != funciones_.end()) return it->second.fn;
 
@@ -1691,8 +1699,14 @@ llvm::Function* GeneradorLLVM::declararFuncion(FuncionDef& f, llvm::Module& modu
     llvm::FunctionType* tipoFn =
         llvm::FunctionType::get(llvm::Type::getVoidTy(*contexto_), tipos, /*isVarArg=*/false);
 
+    // (R3) En modo REPL todo es externo: una definicion nueva debe quedar
+    // visible para celdas posteriores y una ya materializada 'externa' se
+    // declara sin cuerpo.
+    llvm::GlobalValue::LinkageTypes enlace =
+        (modoRepl_ || externa) ? llvm::GlobalValue::ExternalLinkage
+                               : llvm::GlobalValue::InternalLinkage;
     llvm::Function* fn = llvm::Function::Create(
-        tipoFn, llvm::Function::InternalLinkage, "lat_fn_" + f.nombre, &modulo);
+        tipoFn, enlace, "lat_fn_" + f.nombre, &modulo);
     fn->addParamAttr(0, llvm::Attribute::getWithStructRetType(*contexto_, abi_->tipoLatValor()));
 
     funciones_[f.nombre] = InfoFuncionUsuario{fn, f.parametros.size(), f.variadico};
@@ -1924,7 +1938,7 @@ llvm::Function* GeneradorLLVM::declararFuncionAnonima(FuncionAnonima& f, llvm::M
                                 {tipoPuntero, llvm::Type::getInt32Ty(*contexto_), tipoPuntero}, false);
     llvm::Function* fn = llvm::Function::Create(
         tipoFuncion, llvm::Function::InternalLinkage,
-        "lat_fn_anon_" + std::to_string(indice->second), &modulo);
+        prefijoSimbolos_ + "lat_fn_anon_" + std::to_string(indice->second), &modulo);
     fn->addParamAttr(0, llvm::Attribute::getWithStructRetType(*contexto_, abi_->tipoLatValor()));
     funcionesAnonimas_[&f] = fn;
     return fn;
@@ -2062,7 +2076,7 @@ llvm::Function* GeneradorLLVM::declararTrampolinHilo(FuncionAnonima& f, llvm::Mo
     auto* fn = llvm::Function::Create(
         llvm::FunctionType::get(tipoPuntero, {tipoPuntero}, false),
         llvm::Function::InternalLinkage,
-        "lat_hilo_tramp_" + std::to_string(indice->second), &modulo);
+        prefijoSimbolos_ + "lat_hilo_tramp_" + std::to_string(indice->second), &modulo);
     trampolinesHilo_[&f] = fn;
     return fn;
 }
@@ -2178,7 +2192,8 @@ llvm::Function* GeneradorLLVM::obtenerWrapperFuncion(const std::string& nombre,
         llvm::FunctionType::get(llvm::Type::getVoidTy(*contexto_), tiposWrapper, /*isVarArg=*/false);
 
     llvm::Function* wrapper = llvm::Function::Create(
-        tipoFnWrapper, llvm::Function::InternalLinkage, "lat_fn_wrapper_" + nombre, &modulo);
+        tipoFnWrapper, llvm::Function::InternalLinkage,
+        prefijoSimbolos_ + "lat_fn_wrapper_" + nombre, &modulo);
     wrapper->addParamAttr(0, llvm::Attribute::getWithStructRetType(*contexto_, abi_->tipoLatValor()));
 
     // Construir el cuerpo del wrapper con un IRBuilder independiente
@@ -2246,7 +2261,8 @@ void GeneradorLLVM::recolectarTipos(Programa& programa) {
 // `alloca` local al entry block de `main` a un `llvm::GlobalVariable` real
 // del módulo -- visible por nombre desde cualquier función/método, no solo
 // desde `main`.
-void GeneradorLLVM::declararGlobales(Programa& programa, llvm::Module& modulo) {
+void GeneradorLLVM::declararGlobales(Programa& programa, llvm::Module& modulo,
+                                     const std::set<std::string>* definidas) {
     globales_.clear();
     std::set<std::string> nombres;
     recolectarVariables(programa.sentencias, nombres, {});
@@ -2261,9 +2277,26 @@ void GeneradorLLVM::declararGlobales(Programa& programa, llvm::Module& modulo) {
 
     llvm::StructType* tipoLatValor = abi_->tipoLatValor();
     for (const std::string& nombre : nombres) {
-        auto* gv = new llvm::GlobalVariable(
-            modulo, tipoLatValor, /*isConstant=*/false, llvm::GlobalValue::InternalLinkage,
-            llvm::Constant::getNullValue(tipoLatValor), "v_" + nombre);
+        llvm::GlobalValue::LinkageTypes enlace;
+        llvm::Constant* inicializador;
+        if (!definidas) {
+            // Modo normal: definicion interna, como siempre.
+            enlace = llvm::GlobalValue::InternalLinkage;
+            inicializador = llvm::Constant::getNullValue(tipoLatValor);
+        } else if (definidas->count(nombre)) {
+            // (R3) Ya materializada por una celda anterior: declaracion
+            // externa (sin inicializador), que el JIT resuelve contra el
+            // modulo que la definio.
+            enlace = llvm::GlobalValue::ExternalLinkage;
+            inicializador = nullptr;
+        } else {
+            // (R3) Nueva variable de la sesion: definicion externa cero
+            // inicializada (LAT_NULO == 0), visible para celdas posteriores.
+            enlace = llvm::GlobalValue::ExternalLinkage;
+            inicializador = llvm::Constant::getNullValue(tipoLatValor);
+        }
+        auto* gv = new llvm::GlobalVariable(modulo, tipoLatValor, /*isConstant=*/false, enlace,
+                                            inicializador, "v_" + nombre);
         globales_[nombre] = gv;
     }
 }
@@ -2449,7 +2482,7 @@ llvm::Value* GeneradorLLVM::genLlamadaExterna(const std::string& nombre, const I
 }
 
 llvm::Function* GeneradorLLVM::declararMetodo(const std::string& claseNombre, MetodoDef& metodo,
-                                              llvm::Module& modulo) {
+                                              llvm::Module& modulo, bool externa) {
     std::string nombreFn = "lat_fn_" + claseNombre + "_" + metodo.nombre;
     if (llvm::Function* existente = modulo.getFunction(nombreFn)) return existente;
 
@@ -2462,8 +2495,13 @@ llvm::Function* GeneradorLLVM::declararMetodo(const std::string& claseNombre, Me
     llvm::FunctionType* tipoFn =
         llvm::FunctionType::get(llvm::Type::getVoidTy(*contexto_), tipos, /*isVarArg=*/false);
 
-    llvm::Function* fn = llvm::Function::Create(
-        tipoFn, llvm::Function::InternalLinkage, nombreFn, &modulo);
+    // (R3) En modo REPL todo es externo: una definicion nueva debe quedar
+    // visible para celdas posteriores y una ya materializada se declara sin
+    // cuerpo.
+    llvm::GlobalValue::LinkageTypes enlace =
+        (modoRepl_ || externa) ? llvm::GlobalValue::ExternalLinkage
+                               : llvm::GlobalValue::InternalLinkage;
+    llvm::Function* fn = llvm::Function::Create(tipoFn, enlace, nombreFn, &modulo);
     fn->addParamAttr(0, llvm::Attribute::getWithStructRetType(*contexto_, abi_->tipoLatValor()));
     return fn;
 }
@@ -2499,6 +2537,13 @@ llvm::Value* GeneradorLLVM::genArgumentoDeArray(llvm::Value* argsPtr, llvm::Valu
 void GeneradorLLVM::genMetodo(const std::string& claseNombre, MetodoDef& metodo,
                               const std::string& padreNombre, llvm::Module& modulo) {
     if (metodo.esAbstracto) return;
+
+    // (R3) Un metodo ya materializado en un modulo anterior se declara
+    // externo solo si se referencia (declararMetodo); aqui no se vuelve a
+    // generar su cuerpo.
+    if (modoRepl_ && metodosDefinidosRepl_ &&
+        metodosDefinidosRepl_->count(claseNombre + "." + metodo.nombre))
+        return;
 
     llvm::Function* fn = declararMetodo(claseNombre, metodo, modulo);
     if (!fn->empty()) return;  // ya se generó el cuerpo (llamada repetida).
@@ -2777,5 +2822,193 @@ std::unique_ptr<llvm::Module> GeneradorLLVM::generar(Programa& programa) {
         return nullptr;
     }
 
+    return modulo;
+}
+
+std::unique_ptr<llvm::Module> GeneradorLLVM::generarCelda(
+    Programa& acumulado, const OpcionesGeneracionRepl& opciones) {
+    // PLAN_REPL.md (R3): modo incremental. A partir de aqui el linkage de
+    // funciones/metodos/globales es externo y los simbolos internos de la
+    // celda llevan el prefijo de la sesion.
+    modoRepl_ = true;
+    prefijoSimbolos_ = opciones.prefijoSimbolos;
+
+    // Estado por módulo: si el mismo GeneradorLLVM genera varias celdas, las
+    // tablas nombre -> llvm::Function* de la celda anterior apuntarían a
+    // funciones de otro llvm::Module. Se vacían aquí (SesionRepl usa un
+    // generador por celda, pero generarCelda no debe depender de eso).
+    funciones_.clear();
+    wrappersFuncion_.clear();
+
+    auto modulo = std::make_unique<llvm::Module>("latino_repl_celda", *contexto_);
+    llvm::StructType* tipoLatValor = abi_->tipoLatValor();
+
+    recolectarTipos(acumulado);
+    recolectarExterno(acumulado);
+
+    // El conjunto de variables se calcula sobre el AST acumulado completo (el
+    // preludio `ans` y las globales de celdas viejas incluidas): las que la
+    // sesion ya materializo se declaran externas; las nuevas se definen aqui.
+    declararGlobales(acumulado, *modulo, &opciones.variablesDefinidas);
+
+    // __repl_resultado no forma parte del AST del usuario: se agrega
+    // explicitamente a globales_ para que sea alcanzable desde la celda y por
+    // las raices del GC (D4). La primera celda la define; el resto la declara.
+    llvm::GlobalVariable* resultado =
+        modulo->getGlobalVariable(opciones.nombreGlobalResultado);
+    if (!resultado) {
+        resultado = new llvm::GlobalVariable(
+            *modulo, tipoLatValor, /*isConstant=*/false,
+            llvm::GlobalValue::ExternalLinkage,
+            opciones.primeraCelda ? llvm::Constant::getNullValue(tipoLatValor)
+                                  : nullptr,
+            opciones.nombreGlobalResultado);
+    }
+    globales_[opciones.nombreGlobalResultado] = resultado;
+    globalResultado_ = resultado;
+    auto itAns = globales_.find(opciones.nombreGlobalAns);
+    globalAns_ = (itAns != globales_.end()) ? itAns->second : nullptr;
+
+    // (R3) Funciones anonimas: solo las de la celda nueva (las viejas viven en
+    // sus modulos ya materializados) y con el prefijo de la celda para no
+    // repetir `lat_fn_anon_0` en el JITDylib compartido. No se usa
+    // recolectarAnonimas(acumulado): re-recolectaria el programa entero.
+    anonimas_.clear();
+    indicesAnonimas_.clear();
+    funcionesAnonimas_.clear();
+    trampolinesHilo_.clear();
+    cuerposHilo_.clear();
+    for (size_t i = opciones.inicioSentenciasCelda; i < acumulado.sentencias.size(); ++i)
+        recolectarAnonimasEnSentencia(acumulado.sentencias[i].get());
+
+    std::vector<FuncionDef*> funcionesUsuario;
+    for (auto& sentencia : acumulado.sentencias) {
+        if (auto* funcion = dynamic_cast<FuncionDef*>(sentencia.get()))
+            funcionesUsuario.push_back(funcion);
+    }
+
+    // Prototipos de TODAS las funciones de usuario del AST acumulado: las
+    // viejas quedan como declaraciones externas (el JIT las resuelve contra
+    // su modulo); las nuevas se definen mas abajo.
+    for (FuncionDef* funcion : funcionesUsuario) {
+        bool externa = opciones.funcionesDefinidas.count(funcion->nombre) > 0;
+        declararFuncion(*funcion, *modulo, externa);
+    }
+    for (FuncionAnonima* funcion : anonimas_)
+        declararFuncionAnonima(*funcion, *modulo);
+    for (FuncionAnonima* funcion : anonimas_)
+        if (cuerposHilo_.count(funcion)) declararTrampolinHilo(*funcion, *modulo);
+
+    for (FuncionDef* funcion : funcionesUsuario)
+        if (!opciones.funcionesDefinidas.count(funcion->nombre))
+            genFuncion(*funcion, *modulo);
+    for (FuncionAnonima* funcion : anonimas_) {
+        genFuncionAnonima(*funcion, *modulo);
+        if (cuerposHilo_.count(funcion)) genTrampolinHilo(*funcion, *modulo);
+    }
+
+    // Tipos: los ya materializados no vuelven a generar sus metodos (sus
+    // prototipos externos se crean bajo demanda en genExpr); los nuevos se
+    // generan completos. genMetodo ademas salta cualquier metodo ya definido
+    // (R3), por si los conjuntos de tipos y metodos no fueran consistentes.
+    metodosDefinidosRepl_ = &opciones.metodosDefinidos;
+    for (auto& [nombre, clase] : clases_) {
+        if (opciones.tiposDefinidos.count(nombre)) continue;
+        genClase(*clase, *modulo);
+    }
+    for (auto& [nombre, estructura] : estructuras_) {
+        if (opciones.tiposDefinidos.count(nombre)) continue;
+        genEstructura(*estructura, *modulo);
+    }
+    for (auto& [nombre, interfaz] : interfaces_)
+        genInterfaz(*interfaz);
+    metodosDefinidosRepl_ = nullptr;
+
+    llvm::IRBuilder<> builder(*contexto_);
+    llvm::FunctionType* tipoCelda =
+        llvm::FunctionType::get(builder.getVoidTy(), {}, /*isVarArg=*/false);
+    llvm::Function* celda = llvm::Function::Create(
+        tipoCelda, llvm::GlobalValue::ExternalLinkage,
+        opciones.nombreFuncionCelda, modulo.get());
+    llvm::BasicBlock* entrada =
+        llvm::BasicBlock::Create(*contexto_, "entrada", celda);
+    builder.SetInsertPoint(entrada);
+
+    // La primera celda inicializa el entorno del runtime una sola vez:
+    // argumentos vacios + verificacion del ABI (mismo calculo que generar()).
+    if (opciones.primeraCelda) {
+        llvm::Function* fnSetArgs = abi_->declarar(*modulo, "lat_set_args");
+        builder.CreateCall(fnSetArgs,
+                           {llvm::ConstantInt::get(fnSetArgs->getArg(0)->getType(), 0),
+                            llvm::ConstantPointerNull::get(
+                                llvm::cast<llvm::PointerType>(fnSetArgs->getArg(1)->getType()))});
+
+        const llvm::DataLayout& dl = abi_->moduloOrigen().getDataLayout();
+        const llvm::StructLayout* layout = dl.getStructLayout(tipoLatValor);
+        llvm::Function* fnAbiVerificar = abi_->declarar(*modulo, "lat_abi_verificar");
+        builder.CreateCall(
+            fnAbiVerificar,
+            {llvm::ConstantInt::get(fnAbiVerificar->getArg(0)->getType(),
+                                    layout->getSizeInBytes()),
+             llvm::ConstantInt::get(fnAbiVerificar->getArg(1)->getType(),
+                                    dl.getABITypeAlign(tipoLatValor).value()),
+             llvm::ConstantInt::get(fnAbiVerificar->getArg(2)->getType(),
+                                    layout->getElementOffset(0))});
+    }
+
+    // Miembros de los enums nuevos (los viejos ya quedaron registrados por el
+    // modulo que los introdujo; lat_liberar_todo limpia el registro al
+    // reiniciar la sesion).
+    {
+        llvm::Function* fnAgregar = abi_->declarar(*modulo, "lat_enum_agregar_miembro");
+        for (auto& [nombre, e] : enumeradores_) {
+            if (opciones.enumsDefinidos.count(nombre) ||
+                opciones.tiposDefinidos.count(nombre))
+                continue;
+            for (auto& miembro : e->miembros) {
+                llvm::Value* celdaEnum =
+                    builder.CreateAlloca(tipoLatValor, nullptr, "enum_agregar_ret");
+                llvm::Value* strTipo = builder.CreateGlobalStringPtr(
+                    nombre, "enum_agregar_tipo", /*AddressSpace=*/0, modulo.get());
+                llvm::Value* strMiembro = builder.CreateGlobalStringPtr(
+                    miembro.nombre, "enum_agregar_miembro", /*AddressSpace=*/0,
+                    modulo.get());
+                llvm::Value* valor = llvm::ConstantFP::get(builder.getDoubleTy(),
+                                                           (double)miembro.valor);
+                builder.CreateCall(fnAgregar, {celdaEnum, strTipo, strMiembro, valor});
+            }
+        }
+    }
+
+    // Marco de raices de la celda (globales + __repl_resultado, ya en
+    // globales_). La sesion mantiene ademas su propio marco con las mismas
+    // celdas como marco mas externo del hilo principal (D4).
+    std::vector<llvm::Value*> raices;
+    raices.reserve(globales_.size());
+    for (auto& [nombre, celdaGlobal] : globales_) raices.push_back(celdaGlobal);
+    emitirMarcoRaices(builder, *modulo, raices);
+
+    // El prologo limpia el eco anterior: una celda sin expresion final no
+    // repite el resultado de la celda previa.
+    builder.CreateStore(llvm::Constant::getNullValue(tipoLatValor), resultado);
+
+    std::unordered_map<std::string, llvm::Value*> variables = globales_;
+    for (size_t i = opciones.inicioSentenciasCelda; i < acumulado.sentencias.size(); ++i) {
+        if (bloqueTerminado(builder)) break;
+        capturarResultado_ = opciones.capturarResultado &&
+                             i + 1 == acumulado.sentencias.size();
+        genSentencia(*acumulado.sentencias[i], builder, *modulo, variables);
+        capturarResultado_ = false;
+        if (!bloqueTerminado(builder)) emitirRecogerNulo(builder, *modulo);
+    }
+
+    if (!bloqueTerminado(builder)) {
+        emitirSacarRaices(builder, *modulo);
+        builder.CreateRetVoid();
+    }
+
+    // PLAN_REPL.md (R3): un modulo invalido es un bug del generador; se
+    // devuelve nullptr sin tocar el JIT (la sesion revierte la celda).
+    if (llvm::verifyModule(*modulo, &llvm::errs())) return nullptr;
     return modulo;
 }

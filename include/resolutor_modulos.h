@@ -117,7 +117,8 @@ public:
     // o calificando un nombre que no exporta), o re-export todavía no
     // implementado (ver M7 en PLAN_MODULOS.md).
     static std::unique_ptr<Programa> resolverProyecto(std::unique_ptr<Programa> entrada,
-                                                        const std::string& rutaEntrada);
+                                                        const std::string& rutaEntrada,
+                                                        bool manglarEntrada = true);
 };
 
 #endif  // RESOLUTOR_MODULOS_H

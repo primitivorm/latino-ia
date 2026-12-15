@@ -63,8 +63,8 @@ FuncionDef* buscarFuncionEntrada(Programa& programa) {
 // insertando las sentencias del archivo incluido en el lugar del nodo.
 // Los archivos ya procesados se rastrean con 'visitados' para evitar ciclos.
 // ---------------------------------------------------------------------------
-bool procesarInclusionesLat(Programa& programa, const fs::path& dirBase,
-                            std::set<std::string>& visitados) {
+bool procesarInclusionesLatImpl(Programa& programa, const fs::path& dirBase,
+                                std::set<std::string>& visitados) {
     ListaSent nueva;
     bool ok = true;
 
@@ -113,7 +113,7 @@ bool procesarInclusionesLat(Programa& programa, const fs::path& dirBase,
         ResolutorModulos::elevarFuncionesAnidadas(*subProg);
 
         // Procesar recursivamente los includes del archivo incluido.
-        if (!procesarInclusionesLat(*subProg, ruta.parent_path(), visitados))
+        if (!procesarInclusionesLatImpl(*subProg, ruta.parent_path(), visitados))
             ok = false;
 
         // Insertar las sentencias del archivo incluido en lugar del nodo Incluir.
@@ -126,6 +126,11 @@ bool procesarInclusionesLat(Programa& programa, const fs::path& dirBase,
 }
 
 }  // namespace
+
+bool procesarInclusionesLat(Programa& programa, const std::string& dirBase,
+                            std::set<std::string>& visitados) {
+    return procesarInclusionesLatImpl(programa, fs::path(dirBase), visitados);
+}
 
 std::string backendPorDefecto() {
 #ifdef LATINO_CON_LLVM
@@ -193,7 +198,7 @@ int compilarArchivo(const OpcionesCompilacion& opciones) {
         fs::path dirBase = fs::path(ruta).parent_path();
         std::set<std::string> visitados;
         visitados.insert(fs::absolute(ruta).generic_string());
-        if (!procesarInclusionesLat(*programa, dirBase, visitados))
+        if (!procesarInclusionesLat(*programa, dirBase.generic_string(), visitados))
             return 1;
     }
 

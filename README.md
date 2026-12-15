@@ -17,9 +17,10 @@ opcional, Programación Orientada a Objetos (clases, herencia, interfaces,
 estructuras), genéricos al estilo de Rust (`<T>`, bounds, turbofish),
 módulos (`exportar`/`importar`), macros al estilo de Julia (`macro`, `quote`,
 `$`, `esc`, `@expandir_macro`, ver [Macros](#macros-al-estilo-de-julia)) y FFI con C
-al estilo de Rust (`externo`/`inseguro`, ver [FFI con C](#ffi-con-c-al-estilo-de-rust)) y
+al estilo de Rust (`externo`/`inseguro`, ver [FFI con C](#ffi-con-c-al-estilo-de-rust)),
 un manejador de paquetes (`latino nuevo`/`construir`/`ejecutar`, ver
-[Manejador de paquetes](#manejador-de-paquetes)).
+[Manejador de paquetes](#manejador-de-paquetes)) y un REPL interactivo
+(`latino` sin argumentos, ver [REPL interactivo](#repl-interactivo-estilo-julia)).
 
 | Fase | Descripción | PR |
 |------|-------------|-----|
@@ -53,6 +54,7 @@ un manejador de paquetes (`latino nuevo`/`construir`/`ejecutar`, ver
 | 35   | Múltiples valores de retorno (estilo Go): `retornar v1, v2` y asignación múltiple `a, b = f()` | #91 |
 | 36   | Excepciones estilo TypeScript: `lanzar` / `intentar` / `atrapar` / `finalmente` (unchecked, sin exigencia de compilación) | #92 |
 | 37   | Manejador de paquetes: `latino nuevo` / `construir` / `ejecutar` y manifiesto `latino.yaml` — ver [Manejador de paquetes](#manejador-de-paquetes) (P1-P8 completas) | #105–#112 |
+| 38   | REPL interactivo estilo Julia sobre el JIT de LLVM — ver [REPL interactivo](#repl-interactivo-estilo-julia) (R0-R8 completas) | #114–#123 |
 
 ## Estrategia
 
@@ -68,13 +70,13 @@ El código C generado enlaza con `runtime/latino.c` y las librerías de
 
 | Carpeta / archivo | Contenido |
 |-------------------|-----------|
-| `src/`            | Compilador: lexer, parser, AST, análisis semántico, generador C, driver CLI. |
+| `src/`            | Compilador: lexer, parser, AST, análisis semántico, generadores C/LLVM, driver CLI, REPL (`repl.cpp`, `sesion_repl.cpp`, `sesion_jit.cpp`, `editor_linea.cpp`) y manejador de paquetes. |
 | `include/`        | Cabeceras del compilador. |
 | `runtime/latino.c / .h` | Runtime base: tipos, aritmética, IO, memoria ref-contada. |
 | `runtime/libs/`   | Librerías estándar en C: `cadena`, `lista`, `dic`, `mate`, `sis`, `archivo`, `paquete`. |
 | `ejemplos/`       | Programas `.lat` de ejemplo con anotaciones `#salida:` para pruebas E2E, más `ejemplos/proyecto_hola/` (proyecto de muestra del manejador de paquetes). |
 | `tests/`          | Suites de prueba unitarias y E2E (CTest). |
-| `input/`          | Planes de trabajo ([PLAN_BASE.md](input/PLAN_BASE.md), [PLAN_LIBS.md](input/PLAN_LIBS.md), [PLAN_POO.md](input/PLAN_POO.md), [PLAN_TIPADO.md](input/PLAN_TIPADO.md), [PLAN_LLVM.md](input/PLAN_LLVM.md), [PLAN_MODULOS.md](input/PLAN_MODULOS.md), [PLAN_GENERICOS.md](input/PLAN_GENERICOS.md), [PLAN_FFI.md](input/PLAN_FFI.md), [PLAN_MACROS.md](input/PLAN_MACROS.md), [PLAN_HILOS.md](input/PLAN_HILOS.md), [PLAN_EXCEPCIONES.md](input/PLAN_EXCEPCIONES.md), [PLAN_MANEJADOR_PAQUETES.md](input/PLAN_MANEJADOR_PAQUETES.md)). |
+| `input/`          | Planes de trabajo ([PLAN_BASE.md](input/PLAN_BASE.md), [PLAN_LIBS.md](input/PLAN_LIBS.md), [PLAN_POO.md](input/PLAN_POO.md), [PLAN_TIPADO.md](input/PLAN_TIPADO.md), [PLAN_LLVM.md](input/PLAN_LLVM.md), [PLAN_MODULOS.md](input/PLAN_MODULOS.md), [PLAN_GENERICOS.md](input/PLAN_GENERICOS.md), [PLAN_FFI.md](input/PLAN_FFI.md), [PLAN_MACROS.md](input/PLAN_MACROS.md), [PLAN_HILOS.md](input/PLAN_HILOS.md), [PLAN_EXCEPCIONES.md](input/PLAN_EXCEPCIONES.md), [PLAN_MANEJADOR_PAQUETES.md](input/PLAN_MANEJADOR_PAQUETES.md), [PLAN_REPL.md](input/PLAN_REPL.md)). |
 | `SINTAXIS.md`     | Especificación completa del lenguaje (fuente de verdad). |
 
 ## Construir
@@ -129,6 +131,9 @@ latino ejemplos/hola.lat --solo-c
 
 # Volcar el AST (depuración)
 latino ejemplos/hola.lat --ast
+
+# Abrir el REPL interactivo (requiere el backend LLVM; equivale a --repl)
+latino
 ```
 
 `inicio` es un alias de `principal`. Estas funciones se ejecutan después de
@@ -137,6 +142,90 @@ en el segundo caso reciben el número y la lista de argumentos del usuario,
 sin contar el ejecutable. **Si se declaran ambos nombres, `principal` tiene
 prioridad.** Sin una función de entrada el CLI conserva el comportamiento de
 solo compilar.
+
+## REPL interactivo (estilo Julia)
+
+Ejecutar `latino` **sin argumentos** (o `latino --repl`) abre un REPL que
+evalúa cada entrada como una **celda** y conserva el estado de la sesión:
+variables, funciones, clases, estructuras, interfaces, enums, macros,
+`incluir`/`importar` y `externo`. Usa exclusivamente el backend LLVM en modo
+JIT; en un build sin LLVM (`LATINO_LLVM_BACKEND=OFF`) `latino` sin argumentos
+imprime un diagnóstico y termina con código `2`. Plan completo en
+[input/PLAN_REPL.md](input/PLAN_REPL.md).
+
+```text
+latino> 40 + 2
+42
+latino> x = ans
+latino> x * 2
+84
+latino> ans + 1
+85
+latino> si x > 40
+latino(continuación)>     escribir("grande")
+latino(continuación)> fin
+grande
+latino> :salir
+```
+
+- **Celdas:** una o varias líneas. Los bloques abiertos (`si`, `funcion`,
+  `clase`, ...) piden continuación con `latino(continuación)>`; una línea que
+  termina en operador o deja una comilla/paréntesis abierto también continúa.
+- **Resultado y `ans`:** se muestra el valor de la última expresión de la celda
+  y queda en `ans`. Una celda de solo definiciones no cambia `ans`. Las cadenas
+  se muestran sin comillas, con el mismo formato que `escribir`.
+- **Errores:** un error de compilación descarta la celda completa (rollback del
+  AST y de las macros); un error de ejecución (`1/0`, `lanzar` sin `atrapar`,
+  índice inválido) no termina el proceso: la sesión sigue viva con lo que ya se
+  materializó.
+- **Persistencia:** no se pueden **redefinir** funciones, clases, estructuras,
+  interfaces ni enums con el mismo nombre; reasignar variables sí está
+  permitido. Reimportar el mismo módulo en otra celda se rechaza como
+  redefinición (limitación v1, usa los nombres ya importados). `incluir` del
+  mismo archivo dos veces se ignora en silencio.
+
+Comandos de sesión:
+
+| Entrada | Acción |
+|---|---|
+| `?` / `:ayuda` | Hoja de ayuda del lenguaje y del REPL |
+| `?tema` | Ayuda de un tema (`funcion`, `clase`, `estructura`, `interfaz`, `enum`, `macro`, `hilo`, `excepcion`, `externo`, `modulo`, `incluir`, `repl`) |
+| `:salir` / `:q` | Libera el runtime y termina con código 0 |
+| `:limpiar` | Limpia la pantalla (solo en terminal) |
+| `:reiniciar` | Descarta el JIT y el estado y empieza de cero |
+| `:guardar <ruta>` | Escribe las celdas exitosas como fuente `.lat` |
+| `:cargar <ruta>` | Lee un archivo y lo evalúa como una celda |
+| `:historial` | Muestra el historial numerado |
+| `] nuevo ...`, `] construir ...`, `] ejecutar ...`, `] ayuda` | Ejecuta **un** comando del manejador de paquetes y vuelve al prompt |
+
+`]` no es modal y acepta las mismas opciones que la CLI (con comillas para
+rutas con espacios). Las rutas de `:guardar`/`:cargar` son relativas al `cwd`.
+
+**Modo no interactivo.** Si `stdin` no es un terminal (tubería o redirección)
+no se imprimen prompts ni colores y la semántica es la misma; sirve para
+pruebas y automatización:
+
+```powershell
+echo "1 + 2" | latino        # imprime 3 y termina con 0
+```
+
+Al llegar a EOF con el buffer vacío el REPL sale con 0; con una celda a medias
+informa "entrada incompleta" y sale con 1.
+
+**Historial y editor.** En un terminal, el editor de línea admite flechas
+(historial y movimiento), Inicio/Fin, Backspace/Delete, `Ctrl-A/B/E/F/K/U/W`,
+`Ctrl-L` (limpiar), `Ctrl-C` (cancela la línea o la celda a medias) y `Ctrl-D`
+(EOF). El historial se persiste en `%APPDATA%\latino\historial.txt` (Windows) o
+`$HOME/.latino_historial` (Unix), sin duplicados consecutivos y con un tope de
+1000 entradas. Los colores ANSI se emiten solo en terminal y respetan
+`NO_COLOR`; si el terminal no admite el modo raw, se degrada a `getline`.
+
+**Limitaciones de v1:** no hay redefinición/hot-reload, autocompletado,
+resaltado ni `Ctrl-R`; `Ctrl-C` no interrumpe una celda en ejecución; un error
+fatal dentro de un hilo de usuario sigue terminando el proceso; no se guarda el
+estado JIT (solo la fuente con `:guardar`); y el análisis semántico se rehace
+sobre todo el AST acumulado por celda (coste O(n²) y módulos LLVM retenidos:
+~6 MB al arrancar, ~20 MB con 100 celdas y ~28 MB con 300 en esta máquina).
 
 ## Manejador de paquetes
 
@@ -555,6 +644,12 @@ Las pruebas incluyen:
   (`nuevo`/`construir`/`ejecutar` con dependencias inyectadas),
   `test_banderas_compilacion` (tabla perfil → flags) y
   `test_paquetes_e2e` (con el binario real, en variantes `c` y `llvm`).
+- REPL: `test_runtime_repl` (barrera de recuperación de errores fatales),
+  `test_sesion_jit` (`LLJIT` persistente), `test_repl` (orquestador de sesión
+  con LLVM real), `test_repl_e2e` (binario real con `stdin` redirigido),
+  `test_editor_linea` (camino de tubería e historial; no depende de LLVM) y
+  las ampliaciones de `test_parser` (celda incompleta) y `test_codegen_llvm`
+  (codegen de celdas).
 
 ## Backend LLVM (en desarrollo)
 

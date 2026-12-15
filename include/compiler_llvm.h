@@ -35,6 +35,42 @@ class Module;
 
 class GeneradorLLVM {
 public:
+    // PLAN_REPL.md (R3): opciones de una celda del REPL. La sesión
+    // (`SesionRepl`, R4) mantiene el AST acumulado y los conjuntos de
+    // símbolos ya materializados en módulos anteriores; todo nombre del AST
+    // acumulado que NO esté en esos conjuntos se define en este módulo.
+    struct OpcionesGeneracionRepl {
+        // Prefijo de los símbolos internos de la celda (funciones anónimas,
+        // wrappers y trampolines de hilo): "__latino_celda_3_". Evita que dos
+        // celdas generen `lat_fn_anon_0`, `lat_fn_wrapper_f`, etc. con el
+        // mismo nombre en el JITDylib compartido.
+        std::string prefijoSimbolos;
+        // Nombre del símbolo `void()` que ejecuta SOLO las sentencias de esta
+        // celda: "__latino_celda_3".
+        std::string nombreFuncionCelda;
+        std::set<std::string> variablesDefinidas;
+        std::set<std::string> funcionesDefinidas;
+        std::set<std::string> metodosDefinidos;   // "Clase.metodo"
+        std::set<std::string> tiposDefinidos;     // clases/estructuras/interfaces
+        std::set<std::string> enumsDefinidos;
+        // Índice en `acumulado.sentencias` donde empiezan las sentencias de
+        // esta celda (las anteriores no se reejecutan: sus efectos
+        // secundarios ya ocurrieron). Equivale al `sentenciasCelda` del plan:
+        // `SesionRepl` agrega las sentencias de la celda al AST acumulado (son
+        // `unique_ptr`, no se pueden duplicar en una lista aparte), así que la
+        // celda se identifica por su rango en vez de por un puntero a lista.
+        size_t inicioSentenciasCelda = 0;
+        // La primera celda define las globales de sesión y emite la
+        // inicialización del runtime (`lat_set_args`/`lat_abi_verificar`).
+        bool primeraCelda = false;
+        // Copia a `__repl_resultado`/`ans` el valor de la última sentencia si
+        // es una `ExprSentencia` (eco estilo Julia, D7).
+        bool capturarResultado = false;
+        // Nombres de las globales de sesión (D4/D7).
+        std::string nombreGlobalResultado = "__repl_resultado";
+        std::string nombreGlobalAns = "ans";
+    };
+
     GeneradorLLVM();
     ~GeneradorLLVM();
 
@@ -54,6 +90,31 @@ public:
     // sentencias del programa vía genBloque -- paridad con
     // GeneradorC::generarCuerpo.
     std::unique_ptr<llvm::Module> generar(Programa& programa);
+
+    // PLAN_REPL.md (R3): genera el módulo LLVM de UNA celda del REPL sobre el
+    // AST acumulado de la sesión. A diferencia de `generar()`, el módulo no
+    // contiene `main`: define `void @<nombreFuncionCelda>()` con solo las
+    // sentencias de esta celda y declara externos los símbolos de celdas
+    // anteriores (el JIT los resuelve contra sus módulos ya materializados).
+    //
+    // - `declararGlobales` en modo REPL: las variables nuevas se definen con
+    //   `ExternalLinkage` y cero inicializadas; las ya definidas se declaran
+    //   externas; `__repl_resultado` se agrega explícitamente a `globales_`
+    //   (definición en la primera celda, declaración externa después).
+    // - Funciones y métodos ya definidos se declaran externos con la misma
+    //   firma/atributos y NO se les vuelve a generar el cuerpo; los nuevos se
+    //   definen con `ExternalLinkage`.
+    // - Las funciones anónimas, wrappers y trampolines de hilo de la celda
+    //   llevan `prefijoSimbolos` para no colisionar con los de celdas
+    //   anteriores.
+    // - En la primera celda se emite `lat_set_args(0, nullptr)` y
+    //   `lat_abi_verificar(...)`; los miembros de los enums nuevos se
+    //   registran en el prólogo, igual que `generar()`.
+    // - El prólogo escribe `nulo` en `__repl_resultado` para que una celda
+    //   sin expresión final no repita el eco anterior.
+    // - Devuelve nullptr si `llvm::verifyModule` falla, sin tocar el JIT.
+    std::unique_ptr<llvm::Module> generarCelda(
+        Programa& acumulado, const OpcionesGeneracionRepl& opciones);
 
     // Traduce una expresión aislada a IR en el punto de inserción actual de
     // 'builder', declarando en 'modulo' las funciones del runtime que haga
@@ -252,9 +313,9 @@ public:
     void genBloque(const ListaSent& cuerpo, llvm::IRBuilder<>& builder, llvm::Module& modulo,
                     const std::unordered_map<std::string, llvm::Value*>& variables);
 
-    // (Fase L6) Declara (o recupera, si ya se declaró antes) el prototipo
-    // LLVM de la función de usuario 'f': `void @lat_fn_<nombre>(ptr sret
-    // %ret, ptr %param0, ..., [ptr %lat_resto si f.variadico])` -- misma
+    // (Fase L6 / PLAN_REPL.md R3) Declara (o recupera, si ya se declaró antes)
+    // el prototipo LLVM de la función de usuario 'f': `void @lat_fn_<nombre>(ptr
+    // sret %ret, ptr %param0, ..., [ptr %lat_resto si f.variadico])` -- misma
     // convención "siempre puntero" que ya usan las funciones del runtime
     // (Fase L2: en Windows x64/MSVC, LatValor se pasa/retorna por puntero,
     // nunca por valor) aplicada ahora a las funciones que define el propio
@@ -264,12 +325,18 @@ public:
     // nativos de LLVM. Registra la función en la tabla interna nombre ->
     // {Function*, numParámetros, variadico} para que genExpr(Llamada) y una
     // futura llamada a genFuncion (incluida la de la propia 'f', para
-    // recursión directa) puedan resolverla. Enlaza con linkage interno
-    // (equivalente al 'static' que ya usa GeneradorC::funC) -- por eso toda
-    // llamada a esta función dentro de un módulo debe emparejarse con una
+    // recursión directa) puedan resolverla. En modo normal enlaza con linkage
+    // interno (equivalente al 'static' que ya usa GeneradorC::funC) -- por eso
+    // toda llamada a esta función dentro de un módulo debe emparejarse con una
     // llamada a genFuncion() que le dé cuerpo antes de verificar el módulo:
     // una función de linkage interno sin cuerpo es IR inválido.
-    llvm::Function* declararFuncion(FuncionDef& f, llvm::Module& modulo);
+    //
+    // (R3) En modo REPL el linkage es siempre externo: una función nueva debe
+    // quedar visible para las celdas posteriores y una vieja ('externa' =
+    // true, ya materializada en un módulo anterior) se declara sin cuerpo. En
+    // modo REPL, 'externa' solo documenta la intención; el linkage externo se
+    // aplica también a las definiciones nuevas.
+    llvm::Function* declararFuncion(FuncionDef& f, llvm::Module& modulo, bool externa = false);
 
     void recolectarAnonimas(Programa& programa);
     void recolectarAnonimasLista(const ListaSent& cuerpo);
@@ -317,7 +384,14 @@ public:
     // abajo) para que un nombre no asignado dentro de esa función/método
     // resuelva a la celda global real, exactamente como ya resolvía
     // `GeneradorC` con una variable C de nivel de archivo.
-    void declararGlobales(Programa& programa, llvm::Module& modulo);
+    // PLAN_REPL.md (R3): modo normal (sin 'definidas') define todas las
+    // variables con linkage interno, como siempre. Modo REPL (con
+    // 'definidas'): todas usan ExternalLinkage; las que NO están en el
+    // conjunto se definen en este módulo (cero inicializadas) y las ya
+    // definidas se declaran externas, para que el JIT las resuelva contra el
+    // módulo que las materializó.
+    void declararGlobales(Programa& programa, llvm::Module& modulo,
+                          const std::set<std::string>* definidas = nullptr);
 
     // PLAN_FFI.md (F6): registra cada firma de un bloque "externo" de nivel
     // superior de 'programa' (tabla interna `funcionesExternas_`) y las
@@ -352,7 +426,12 @@ public:
     // `metodo.esAbstracto` (eso es responsabilidad de quien llama --
     // genMetodo/genClase/genEstructura -- igual que declararFuncion tampoco
     // sabe nada de si su función de usuario "debería" existir).
-    llvm::Function* declararMetodo(const std::string& claseNombre, MetodoDef& metodo, llvm::Module& modulo);
+    //
+    // (R3) En modo REPL el linkage es externo (definición nueva visible para
+    // celdas posteriores, o declaración externa de un método ya materializado
+    // cuando 'externa' es true).
+    llvm::Function* declararMetodo(const std::string& claseNombre, MetodoDef& metodo,
+                                   llvm::Module& modulo, bool externa = false);
 
     // (Fase L8) Traduce el cuerpo de 'metodo' (declarando su prototipo
     // primero, vía declararMetodo, idempotente igual que genFuncion). No
@@ -527,6 +606,23 @@ private:
     // la global dentro de esa función/método, nunca la muta.
     std::unordered_map<std::string, llvm::Value*> globales_;
 
+    // PLAN_REPL.md (R3): estado del modo "celda" del REPL. `modoRepl_`
+    // cambia el linkage de funciones/metodos/globales de interno a externo;
+    // `prefijoSimbolos_` se antepone a los nombres internos de la celda
+    // (anonimas, wrappers, trampolines); `metodosDefinidosRepl_` apunta al
+    // conjunto de metodos ya materializados que genMetodo debe saltar.
+    bool modoRepl_ = false;
+    std::string prefijoSimbolos_;
+    const std::set<std::string>* metodosDefinidosRepl_ = nullptr;
+
+    // Eco estilo Julia (D7): cuando `capturarResultado_` esta activo, la
+    // ultima ExprSentencia de la celda copia su valor a `globalResultado_`
+    // (`__repl_resultado`) y a `globalAns_` (`ans`). Solo se activa al
+    // traducir esa ultima sentencia en generarCelda.
+    llvm::Value* globalResultado_ = nullptr;
+    llvm::Value* globalAns_ = nullptr;
+    bool capturarResultado_ = false;
+
     // PLAN_PERF: API de registro/raíces del runtime. Todas reciben el
     // IRBuilder actual; el marco se empuja al entrar a una función y se saca
     // en todos sus retornos (incluidos los implícitos).
@@ -638,5 +734,7 @@ private:
                               llvm::IRBuilder<>& builder, llvm::Module& modulo,
                               const std::unordered_map<std::string, llvm::Value*>& variables);
 };
+
+using OpcionesGeneracionRepl = GeneradorLLVM::OpcionesGeneracionRepl;
 
 #endif  // COMPILER_LLVM_H

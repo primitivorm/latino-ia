@@ -8,9 +8,12 @@
 #define DRIVER_COMPILACION_H
 
 #include <string>
+#include <set>
 #include <vector>
 
 #include "perfil.h"
+
+struct Programa;
 
 struct OpcionesCompilacion {
     // Archivo .lat de entrada.
@@ -44,5 +47,10 @@ std::string backendPorDefecto();
 // error de compilación/E/S y 2 en una combinación de opciones inválida. Los
 // mensajes se reportan por stderr.
 int compilarArchivo(const OpcionesCompilacion& opciones);
+
+// Expande inclusiones .lat y conserva el conjunto de archivos ya visitados.
+// Se comparte entre la CLI y las celdas del REPL.
+bool procesarInclusionesLat(Programa& programa, const std::string& dirBase,
+                            std::set<std::string>& visitados);
 
 #endif  // DRIVER_COMPILACION_H

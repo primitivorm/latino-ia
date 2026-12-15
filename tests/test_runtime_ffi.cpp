@@ -5,8 +5,8 @@
 // pasar por el compilador de Latino, que todavía no genera código FFI --
 // eso llega en F5/F6). Solo se ejercitan las rutas exitosas: la ruta de
 // error de lat_ffi_verificar_tipo termina el proceso con exit(1), igual que
-// lat_verificar_tipo/lat_dividir, y ninguna prueba del proyecto ejercita esas
-// rutas en el mismo proceso.
+// lat_verificar_tipo/lat_dividir. La barrera R0 de PLAN_REPL.md permite cubrir
+// esas rutas en test_runtime_repl.cpp.
 
 #include <iostream>
 #include <cstring>

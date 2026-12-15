@@ -58,8 +58,18 @@
 //       con una bifurcación real de basic blocks -- no un simple `select`--
 //       para el caso "nulo -> puntero NULL"); genSentencia traduce
 //       InseguroBloque traduciendo su cuerpo tal cual.
+//   11. (PLAN_REPL.md R3) generarCelda: módulo sin main que ejecuta solo las
+//       sentencias de la celda; globales nuevas con ExternalLinkage y las de
+//       celdas anteriores como declaraciones externas; funciones viejas como
+//       `declare` (el JIT las resuelve) y nuevas definidas; símbolos internos
+//       (funciones anónimas) prefijados por celda para no colisionar en el
+//       JITDylib compartido; `lat_set_args`/`lat_abi_verificar` solo en la
+//       primera celda; prólogo escribe nulo en __repl_resultado y el eco de
+//       la última ExprSentencia se guarda en __repl_resultado y ans.
 
 #include <iostream>
+#include <set>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -2037,6 +2047,207 @@ static void prueba_funcion_anonima_se_genera_y_se_invoca() {
     verificarModulo("funcion_anonima_se_genera_y_se_invoca", *modulo);
 }
 
+// --- PLAN_REPL.md R3: codegen LLVM de celdas --------------------------------
+
+static size_t contarLineasCon(const std::string& ir, const std::string& a,
+                              const std::string& b) {
+    size_t n = 0;
+    std::istringstream flujo(ir);
+    std::string linea;
+    while (std::getline(flujo, linea))
+        if (linea.find(a) != std::string::npos && linea.find(b) != std::string::npos)
+            ++n;
+    return n;
+}
+
+static GeneradorLLVM::OpcionesGeneracionRepl opcionesCeldaRepl(int indice, size_t inicio,
+                                                               bool primeraCelda,
+                                                               bool capturarResultado) {
+    GeneradorLLVM::OpcionesGeneracionRepl opciones;
+    const std::string sufijo = std::to_string(indice);
+    opciones.prefijoSimbolos = "__latino_celda_" + sufijo + "_";
+    opciones.nombreFuncionCelda = "__latino_celda_" + sufijo;
+    opciones.inicioSentenciasCelda = inicio;
+    opciones.primeraCelda = primeraCelda;
+    opciones.capturarResultado = capturarResultado;
+    return opciones;
+}
+
+// Celda 0: variables nuevas con linkage externo, sin main, inicialización del
+// runtime una sola vez y eco de la última expresión.
+static void prueba_r3_primera_celda() {
+    GeneradorLLVM gen;
+    Programa programa;
+    programa.sentencias.push_back(asignacionSimple("x", litNumero(42)));
+    programa.sentencias.push_back(exprSentencia(identificador("x")));
+
+    std::unique_ptr<llvm::Module> modulo =
+        gen.generarCelda(programa, opcionesCeldaRepl(0, 0, /*primeraCelda=*/true,
+                                                     /*capturarResultado=*/true));
+    CHECK(modulo != nullptr, "R3: la primera celda debe generar un modulo valido");
+    if (!modulo) return;
+    std::string ir = irComoTexto(*modulo);
+
+    CHECK(contiene(ir, "define void @__latino_celda_0("),
+          "R3: debe definirse la funcion void de la celda\n" << ir);
+    CHECK(!contiene(ir, "define i32 @main("), "R3: una celda no debe definir main\n" << ir);
+    CHECK(contiene(ir, "@v_x = global %struct.LatValor zeroinitializer"),
+          "R3: una variable nueva se define en este modulo con linkage externo\n" << ir);
+    CHECK(contiene(ir, "@__repl_resultado = global %struct.LatValor zeroinitializer"),
+          "R3: la primera celda define __repl_resultado\n" << ir);
+    CHECK(contiene(ir, "call void @lat_set_args("),
+          "R3: la primera celda inicializa los argumentos del runtime\n" << ir);
+    CHECK(contiene(ir, "call void @lat_abi_verificar("),
+          "R3: la primera celda verifica el ABI\n" << ir);
+
+    // Prologo (nulo) + eco de la unica ExprSentencia.
+    CHECK(contarLineasCon(ir, "store %struct.LatValor", "@__repl_resultado") == 2,
+          "R3: el prologo escribe nulo y la ultima expresion guarda el eco\n" << ir);
+    verificarModulo("r3_primera_celda", *modulo);
+}
+
+// Celda posterior: las globales/funciones de celdas anteriores se DECLARAN
+// externas (el JIT las resuelve); solo se define lo nuevo y no se repite la
+// inicialización del runtime.
+static void prueba_r3_celda_incremental_declara_externos() {
+    GeneradorLLVM gen;
+    Programa programa;
+    programa.sentencias.push_back(asignacionSimple("x", litNumero(42)));
+
+    auto funcion = std::make_unique<FuncionDef>();
+    funcion->nombre = "uno";
+    funcion->cuerpo.push_back(retornar(litNumero(7)));
+    programa.sentencias.push_back(std::move(funcion));
+
+    // Sentencias de la celda 2: solo una llamada a la funcion de la celda 1.
+    std::vector<ExprPtr> sinArgumentos;
+    programa.sentencias.push_back(exprSentencia(llamada("uno", std::move(sinArgumentos))));
+
+    GeneradorLLVM::OpcionesGeneracionRepl opciones =
+        opcionesCeldaRepl(2, /*inicio=*/2, /*primeraCelda=*/false,
+                          /*capturarResultado=*/true);
+    opciones.variablesDefinidas = {"x"};
+    opciones.funcionesDefinidas = {"uno"};
+
+    std::unique_ptr<llvm::Module> modulo = gen.generarCelda(programa, opciones);
+    CHECK(modulo != nullptr, "R3: una celda incremental debe generar un modulo valido");
+    if (!modulo) return;
+    std::string ir = irComoTexto(*modulo);
+
+    CHECK(contiene(ir, "define void @__latino_celda_2("),
+          "R3: debe definirse la funcion de la celda 2\n" << ir);
+    CHECK(contiene(ir, "declare void @lat_fn_uno("),
+          "R3: una funcion de una celda anterior se declara externa\n" << ir);
+    CHECK(!contiene(ir, "define void @lat_fn_uno("),
+          "R3: una funcion de una celda anterior no se vuelve a definir\n" << ir);
+    CHECK(contiene(ir, "call void @lat_fn_uno("),
+          "R3: la celda puede llamar a la funcion ya materializada\n" << ir);
+    CHECK(contiene(ir, "@v_x = external global %struct.LatValor"),
+          "R3: una variable de una celda anterior se declara externa\n" << ir);
+    CHECK(contiene(ir, "@__repl_resultado = external global %struct.LatValor"),
+          "R3: __repl_resultado solo se define en la primera celda\n" << ir);
+    CHECK(!contiene(ir, "call void @lat_set_args("),
+          "R3: solo la primera celda inicializa los argumentos\n" << ir);
+    CHECK(!contiene(ir, "call void @lat_abi_verificar("),
+          "R3: solo la primera celda verifica el ABI\n" << ir);
+    verificarModulo("r3_celda_incremental", *modulo);
+}
+
+// Una celda que solo define una funcion no ejecuta su cuerpo: la funcion se
+// define, pero la funcion de la celda nunca la llama.
+static void prueba_r3_definir_funcion_no_ejecuta_cuerpo() {
+    GeneradorLLVM gen;
+    Programa programa;
+    auto funcion = std::make_unique<FuncionDef>();
+    funcion->nombre = "uno";
+    funcion->cuerpo.push_back(retornar(litNumero(7)));
+    programa.sentencias.push_back(std::move(funcion));
+
+    std::unique_ptr<llvm::Module> modulo =
+        gen.generarCelda(programa, opcionesCeldaRepl(0, 0, /*primeraCelda=*/true,
+                                                     /*capturarResultado=*/false));
+    CHECK(modulo != nullptr, "R3: una celda con solo definiciones debe ser valida");
+    if (!modulo) return;
+    std::string ir = irComoTexto(*modulo);
+
+    CHECK(contiene(ir, "define void @lat_fn_uno("),
+          "R3: la funcion definida en la celda debe generarse\n" << ir);
+    CHECK(!contiene(ir, "call void @lat_fn_uno("),
+          "R3: definir una funcion no ejecuta su cuerpo\n" << ir);
+    verificarModulo("r3_definir_funcion_no_ejecuta", *modulo);
+}
+
+// El eco se emite SOLO para la ultima ExprSentencia de la celda; ans tambien
+// se actualiza en ese caso (D7).
+static void prueba_r3_eco_solo_ultima_expresion() {
+    GeneradorLLVM gen;
+    Programa programa;
+    // Preludio de sesion (nunca se ejecuta: inicio = 1).
+    programa.sentencias.push_back(asignacionSimple("ans", litNulo()));
+    programa.sentencias.push_back(asignacionSimple("x", litNumero(1)));
+    programa.sentencias.push_back(exprSentencia(identificador("x")));
+    programa.sentencias.push_back(exprSentencia(identificador("x")));
+
+    std::unique_ptr<llvm::Module> modulo =
+        gen.generarCelda(programa, opcionesCeldaRepl(0, /*inicio=*/1,
+                                                     /*primeraCelda=*/true,
+                                                     /*capturarResultado=*/true));
+    CHECK(modulo != nullptr, "R3: la celda con dos expresiones debe ser valida");
+    if (!modulo) return;
+    std::string ir = irComoTexto(*modulo);
+
+    CHECK(contarLineasCon(ir, "store %struct.LatValor", "@__repl_resultado") == 2,
+          "R3: solo la ultima ExprSentencia guarda el eco (mas el prologo)\n" << ir);
+    CHECK(contarLineasCon(ir, "store %struct.LatValor", "@v_ans") == 1,
+          "R3: ans se actualiza exactamente una vez (ultima expresion)\n" << ir);
+    verificarModulo("r3_eco_ultima_expresion", *modulo);
+}
+
+// Los simbolos internos de la celda (funciones anonimas) llevan el prefijo de
+// la sesion, para que dos celdas no colisionen en el JITDylib compartido.
+static void prueba_r3_anonimas_prefijadas_por_celda() {
+    GeneradorLLVM gen;
+    Programa programa;
+
+    auto anonima0 = std::make_unique<FuncionAnonima>();
+    anonima0->parametros.push_back(ParamFuncion{"x"});
+    anonima0->cuerpo.push_back(retornar(identificador("x")));
+    programa.sentencias.push_back(asignacionSimple("f", std::move(anonima0)));
+
+    std::unique_ptr<llvm::Module> modulo0 =
+        gen.generarCelda(programa, opcionesCeldaRepl(0, 0, /*primeraCelda=*/true,
+                                                     /*capturarResultado=*/false));
+    CHECK(modulo0 != nullptr, "R3: la celda 0 con funcion anonima debe ser valida");
+    if (modulo0) {
+        std::string ir0 = irComoTexto(*modulo0);
+        CHECK(contiene(ir0, "define internal void @__latino_celda_0_lat_fn_anon_0("),
+              "R3: la funcion anonima lleva el prefijo de la celda 0\n" << ir0);
+        verificarModulo("r3_anonima_celda_0", *modulo0);
+    }
+
+    auto anonima1 = std::make_unique<FuncionAnonima>();
+    anonima1->cuerpo.push_back(retornar(litNumero(1)));
+    programa.sentencias.push_back(asignacionSimple("g", std::move(anonima1)));
+
+    GeneradorLLVM::OpcionesGeneracionRepl opciones =
+        opcionesCeldaRepl(1, /*inicio=*/1, /*primeraCelda=*/false,
+                          /*capturarResultado=*/false);
+    opciones.variablesDefinidas = {"f"};
+
+    std::unique_ptr<llvm::Module> modulo1 = gen.generarCelda(programa, opciones);
+    CHECK(modulo1 != nullptr, "R3: la celda 1 con otra funcion anonima debe ser valida");
+    if (!modulo1) return;
+    std::string ir1 = irComoTexto(*modulo1);
+
+    CHECK(contiene(ir1, "define internal void @__latino_celda_1_lat_fn_anon_0("),
+          "R3: la funcion anonima lleva el prefijo de la celda 1\n" << ir1);
+    CHECK(!contiene(ir1, "define internal void @lat_fn_anon_0("),
+          "R3: no debe generarse el nombre sin prefijo (colision entre celdas)\n" << ir1);
+    CHECK(!contiene(ir1, "__latino_celda_0_"),
+          "R3: la celda 1 no vuelve a generar los simbolos internos de la celda 0\n" << ir1);
+    verificarModulo("r3_anonima_celda_1", *modulo1);
+}
+
 int main() {
     CHECK(std::string(LATINO_RUNTIME_ABI_LL) != "",
           "config.h debe traer una ruta a runtime_abi.ll cuando LATINO_LLVM_BACKEND esta ON");
@@ -2124,9 +2335,15 @@ int main() {
     prueba_global_mutable_no_crea_alloca_local(gen);
     prueba_funcion_anonima_se_genera_y_se_invoca();
 
+    prueba_r3_primera_celda();
+    prueba_r3_celda_incremental_declara_externos();
+    prueba_r3_definir_funcion_no_ejecuta_cuerpo();
+    prueba_r3_eco_solo_ultima_expresion();
+    prueba_r3_anonimas_prefijadas_por_celda();
+
     std::cout << "\nComprobaciones: " << g_checks << "   Fallos: " << g_fallos << std::endl;
     if (g_fallos == 0)
-        std::cout << "TODAS LAS PRUEBAS DE CODEGEN LLVM (FASES L2-L8, PLAN_FFI.md F6) PASARON."
+        std::cout << "TODAS LAS PRUEBAS DE CODEGEN LLVM (FASES L2-L8, PLAN_FFI.md F6, PLAN_REPL.md R3) PASARON."
                   << std::endl;
     return g_fallos == 0 ? 0 : 1;
 }

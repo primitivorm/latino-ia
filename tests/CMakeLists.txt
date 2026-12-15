@@ -263,6 +263,23 @@ target_include_directories(test_runtime_memoria PRIVATE
   ${CMAKE_SOURCE_DIR}/runtime/libs)
 add_test(NAME test_runtime_memoria COMMAND test_runtime_memoria)
 
+# Barrera de recuperacion de errores fatales (PLAN_REPL.md, R0).
+add_executable(test_runtime_repl
+  test_runtime_repl.cpp
+  ${CMAKE_SOURCE_DIR}/runtime/latino.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/cadena.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/dic.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/lista.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/paquete.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/mate.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/sis.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/archivo.c
+)
+target_include_directories(test_runtime_repl PRIVATE
+  ${CMAKE_SOURCE_DIR}/runtime
+  ${CMAKE_SOURCE_DIR}/runtime/libs)
+add_test(NAME test_runtime_repl COMMAND test_runtime_repl)
+
 # Pruebas del runtime de rango y de su materialización en lista.
 add_executable(test_runtime_rango
   test_runtime_rango.cpp
@@ -336,7 +353,112 @@ if(LATINO_LLVM_BACKEND)
   add_dependencies(test_codegen_llvm latino_runtime_abi)
 
   add_test(NAME test_codegen_llvm COMMAND test_codegen_llvm)
+
+  # Sesion JIT persistente reutilizable (PLAN_REPL.md, R2).
+  add_executable(test_sesion_jit
+    test_sesion_jit.cpp
+    ${CMAKE_SOURCE_DIR}/src/sesion_jit.cpp
+  )
+  target_include_directories(test_sesion_jit PRIVATE
+    ${CMAKE_SOURCE_DIR}/include
+    ${CMAKE_SOURCE_DIR}/runtime
+    ${LLVM_INCLUDE_DIRS})
+  target_compile_definitions(test_sesion_jit PRIVATE
+    ${LATINO_LLVM_DEFS}
+    LATINO_RUNTIME_ESTATICO_NOMBRE="$<TARGET_FILE_NAME:latino_runtime_estatico>")
+  llvm_map_components_to_libnames(LATINO_LLVM_JIT_TEST_LIBS
+    core support nativecodegen native mc object target orcjit)
+  target_link_libraries(test_sesion_jit PRIVATE
+    ${LATINO_LLVM_JIT_TEST_LIBS}
+    latino_runtime_estatico)
+  if(NOT WIN32)
+    target_link_libraries(test_sesion_jit PRIVATE Threads::Threads)
+  endif()
+  if(WIN32)
+    add_custom_command(TARGET test_sesion_jit POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+              "$<TARGET_FILE:latino_runtime_estatico>"
+              "$<TARGET_FILE_DIR:test_sesion_jit>"
+      COMMENT "R2: copiando latino_runtime_estatico junto a test_sesion_jit.exe")
+  endif()
+  add_test(NAME test_sesion_jit COMMAND test_sesion_jit)
+
+  # Orquestador de sesion REPL (PLAN_REPL.md, R4).
+  add_executable(test_repl
+    test_repl.cpp
+    ${CMAKE_SOURCE_DIR}/src/sesion_repl.cpp
+    ${CMAKE_SOURCE_DIR}/src/sesion_jit.cpp
+    ${CMAKE_SOURCE_DIR}/src/compiler_llvm.cpp
+    ${CMAKE_SOURCE_DIR}/src/runtime_abi_llvm.cpp
+    ${CMAKE_SOURCE_DIR}/src/lexer.cpp
+    ${CMAKE_SOURCE_DIR}/src/parser.cpp
+    ${CMAKE_SOURCE_DIR}/src/ast.cpp
+    ${CMAKE_SOURCE_DIR}/src/ast_impresor.cpp
+    ${CMAKE_SOURCE_DIR}/src/impresor_fuente.cpp
+    ${CMAKE_SOURCE_DIR}/src/analizador_semantico.cpp
+    ${CMAKE_SOURCE_DIR}/src/expandidor_macros.cpp
+    ${CMAKE_SOURCE_DIR}/src/resolutor_modulos.cpp
+    ${CMAKE_SOURCE_DIR}/src/recolector_variables.cpp
+    ${CMAKE_SOURCE_DIR}/src/fn_binaria.cpp
+    ${CMAKE_SOURCE_DIR}/src/driver_compilacion.cpp
+    ${CMAKE_SOURCE_DIR}/src/compiler.cpp
+    ${CMAKE_SOURCE_DIR}/src/invocador_c.cpp
+    ${CMAKE_SOURCE_DIR}/src/invocador_llvm.cpp
+    ${CMAKE_SOURCE_DIR}/src/ejecutor_proceso.cpp
+    ${CMAKE_SOURCE_DIR}/src/banderas_compilacion.cpp
+    ${CMAKE_SOURCE_DIR}/src/yaml_latino.cpp
+    ${CMAKE_SOURCE_DIR}/src/manifiesto.cpp
+    ${CMAKE_SOURCE_DIR}/src/manejador_paquetes.cpp
+    ${CMAKE_SOURCE_DIR}/src/manejador_paquetes_produccion.cpp
+  )
+  target_include_directories(test_repl PRIVATE
+    ${CMAKE_SOURCE_DIR}/include
+    ${CMAKE_SOURCE_DIR}/runtime
+    ${CMAKE_BINARY_DIR}/src
+    ${LLVM_INCLUDE_DIRS})
+  target_compile_definitions(test_repl PRIVATE
+    ${LATINO_LLVM_DEFS}
+    LATINO_CON_LLVM
+    LATINO_RUNTIME_ESTATICO_NOMBRE="$<TARGET_FILE_NAME:latino_runtime_estatico>")
+  llvm_map_components_to_libnames(LATINO_LLVM_REPL_TEST_LIBS
+    core support nativecodegen native mc object target irreader orcjit passes)
+  target_link_libraries(test_repl PRIVATE
+    ${LATINO_LLVM_REPL_TEST_LIBS}
+    latino_runtime_estatico)
+  if(NOT WIN32)
+    target_link_libraries(test_repl PRIVATE Threads::Threads)
+  endif()
+  if(WIN32)
+    add_custom_command(TARGET test_repl POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+              "$<TARGET_FILE:latino_runtime_estatico>"
+              "$<TARGET_FILE_DIR:test_repl>"
+      COMMENT "R4: copiando latino_runtime_estatico junto a test_repl.exe")
+  endif()
+  add_test(NAME test_repl COMMAND test_repl)
+
+  # Front-end interactivo y no interactivo del REPL (PLAN_REPL.md, R5):
+  # invoca el binario real con stdin redirigido (modo no interactivo, sin
+  # prompts ni colores) y compara stdout, stderr y el codigo de salida.
+  add_executable(test_repl_e2e test_repl_e2e.cpp)
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/repl_e2e")
+  add_test(
+    NAME test_repl_e2e
+    COMMAND test_repl_e2e
+            $<TARGET_FILE:latino>
+            "${CMAKE_CURRENT_BINARY_DIR}/repl_e2e"
+  )
 endif()
+
+# Editor de linea del REPL (PLAN_REPL.md, R6). No depende de LLVM: se prueba
+# el camino de tuberia (std::getline) y las reglas del historial en memoria.
+add_executable(test_editor_linea
+  test_editor_linea.cpp
+  ${CMAKE_SOURCE_DIR}/src/editor_linea.cpp
+)
+target_include_directories(test_editor_linea PRIVATE
+  ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME test_editor_linea COMMAND test_editor_linea)
 
 # Utilidad de depuración (no es una prueba): vuelca los tokens de un .lat.
 add_executable(lexer_dump
@@ -381,6 +503,7 @@ add_test(
           "${CMAKE_SOURCE_DIR}/runtime"
           "${CMAKE_CURRENT_BINARY_DIR}/paquetes_c"
           c
+          $<IF:$<BOOL:${LATINO_LLVM_BACKEND}>,ON,OFF>
 )
 if(LATINO_LLVM_BACKEND)
   file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/paquetes_llvm")
@@ -391,6 +514,7 @@ if(LATINO_LLVM_BACKEND)
             "${CMAKE_SOURCE_DIR}/runtime"
             "${CMAKE_CURRENT_BINARY_DIR}/paquetes_llvm"
             llvm
+            ON
   )
 endif()
 

@@ -400,6 +400,50 @@ static void prueba_ffi_parametro_sin_tipo_falla() {
     CHECK(prog == nullptr, "parametro externo sin ':' tipo debe fallar el parseo");
 }
 
+// PLAN_REPL.md (D6, R5): parseParaRepl distingue "error" de "falta terminar"
+// marcando incompleto cuando el error cae sobre FinDeArchivo.
+static Parser::ResultadoParseo parsearParaRepl(const std::string& src) {
+    Lexer lexer(src);
+    Parser parser(lexer);
+    return parser.parseParaRepl();
+}
+
+static void prueba_repl_celda_incompleta() {
+    {
+        auto r = parsearParaRepl("si cierto\n");
+        CHECK(!r.programa && r.incompleto, "'si cierto' sin fin debe ser incompleta");
+        CHECK(!r.mensaje.empty(), "la celda incompleta conserva el mensaje");
+    }
+    {
+        auto r = parsearParaRepl("si cierto\nfin\n");
+        CHECK(r.programa != nullptr && !r.incompleto,
+              "'si cierto / fin' debe ser una celda completa");
+    }
+    {
+        auto r = parsearParaRepl("funcion f(\n");
+        CHECK(!r.programa && r.incompleto,
+              "'funcion f(' sin cerrar debe ser incompleta");
+    }
+    {
+        auto r = parsearParaRepl("1 +\n");
+        CHECK(!r.programa && r.incompleto,
+              "una expresion cortada en un operador debe ser incompleta");
+    }
+    {
+        auto r = parsearParaRepl("x = )\n");
+        CHECK(!r.programa && !r.incompleto,
+              "un error que no cae en EOF no es una celda incompleta");
+    }
+    {
+        // El lexer ya reporta "Cadena de caracteres no terminada" y devuelve
+        // EOF: el parser lo clasifica como celda incompleta (D6/R5: la
+        // heurística del front-end pide continuación antes de llegar aquí).
+        auto r = parsearParaRepl("\"cadena sin cerrar");
+        CHECK(!r.programa && r.incompleto,
+              "una cadena sin cerrar debe ser incompleta");
+    }
+}
+
 int main() {
     prueba_precedencia_aritmetica();
     prueba_precedencia_concatenacion();
@@ -430,6 +474,7 @@ int main() {
     prueba_ffi_funcion_inseguro();
     prueba_ffi_tipo_desconocido_falla();
     prueba_ffi_parametro_sin_tipo_falla();
+    prueba_repl_celda_incompleta();
 
     std::cout << "\nComprobaciones: " << g_checks
               << "   Fallos: " << g_fallos << std::endl;

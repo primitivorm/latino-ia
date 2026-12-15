@@ -45,6 +45,7 @@ void Lexer::skipEspaciosYComentarios() {
             getNextChar();  // '*'
             while (!(peekChar() == '*' && peekChar(1) == '/')) {
                 if (peekChar() == '\0') {
+                    entradaIncompleta_ = true;
                     reportError("Comentario multilínea no terminado", currentLine);
                     return;
                 }
@@ -137,6 +138,7 @@ Token Lexer::getNextToken() {
         for (;;) {
             char ch = getNextChar();
             if (ch == '\0') {
+                entradaIncompleta_ = true;
                 reportError("Cadena de caracteres no terminada", startLine);
                 return Token{TokenType::FinDeArchivo, "", startLine};
             }
@@ -148,6 +150,7 @@ Token Lexer::getNextToken() {
             if (ch == '\\') {
                 char esc = getNextChar();
                 if (esc == '\0') {
+                    entradaIncompleta_ = true;
                     reportError("Cadena de caracteres no terminada", startLine);
                     return Token{TokenType::FinDeArchivo, "", startLine};
                 }

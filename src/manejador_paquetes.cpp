@@ -414,7 +414,8 @@ int ejecutarPaquete(const OpcionesConstruir& opciones,
 
 void imprimirAyuda(std::ostream& salida) {
     salida <<
-        "Uso: latino <archivo.lat> [opciones]\n"
+        "Uso: latino [opciones]\n"
+        "     latino <archivo.lat> [opciones]\n"
         "     latino nuevo <nombre> [--bin|--lib]\n"
         "     latino construir [--release | --perfil <depuracion|produccion>]\n"
         "                      [--backend <c|llvm>] [--runtime <dir>] [--manifiesto <ruta>]\n"
@@ -431,6 +432,12 @@ void imprimirAyuda(std::ostream& salida) {
         "  ejecutar           compila y ejecuta el paquete; los argumentos del programa\n"
         "                     van despues de --\n"
         "  ayuda              muestra esta ayuda\n"
+        "\n"
+        "REPL:\n"
+        "  latino (sin argumentos)  inicia el REPL interactivo (o no interactivo si\n"
+        "                     stdin no es un terminal); requiere un build con\n"
+        "                     LATINO_LLVM_BACKEND=ON\n"
+        "  --repl             inicia el REPL explicitamente\n"
         "\n"
         "Opciones de la CLI legada:\n"
         "  (por defecto)      compila el programa a un ejecutable\n"
