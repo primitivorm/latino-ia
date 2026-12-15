@@ -648,6 +648,13 @@ private:
     // traducción de una función -- ver genSentencia(Retornar).
     llvm::Value* celdaRetorno_ = nullptr;
 
+    // ir_a / etiquetas (goto al estilo de C++): bloques LLVM por nombre dentro
+    // de la función/método en curso. Se crean de forma perezosa (para soportar
+    // saltos hacia adelante) y se reutilizan cuando aparece la etiqueta.
+    std::unordered_map<std::string, llvm::BasicBlock*> etiquetasBloques_;
+    llvm::Function* funcionEtiquetas_ = nullptr;
+    llvm::BasicBlock* bloqueEtiqueta(const std::string& nombre);
+
     // (Fase L8) Tablas de tipos POO de nivel superior -- equivalentes a
     // GeneradorC::clases/estructuras/interfaces -- pobladas por
     // recolectarTipos(). NuevoExpr, la resolución de método estático
