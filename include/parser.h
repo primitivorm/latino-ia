@@ -67,16 +67,22 @@ private:
     // TipoAnotado. Devuelve TipoAnotado::Ninguno si no es un tipo reconocido.
     static TipoAnotado mapearNombreTipo(const std::string& nombre);
 
-    // Parsea una anotación de tipo: "numero", "MiClase", "numero[]", "MiClase[]".
-    // Asume que actual es el identificador del tipo. Rellena tipo/tipoClase/tipoArgs
-    // y, si es arreglo, tipoElemento/tipoElementoClase. Consume los tokens del tipo.
-    void parseTipoAnotado(TipoAnotado& tipo, std::string& tipoClase,
-                          std::vector<std::string>& tipoArgs,
-                          TipoAnotado& tipoElemento, std::string& tipoElementoClase);
+    // Parsea una anotación de tipo: "numero", "MiClase", "numero[]", "MiClase[]",
+    // "numero&" o "const Tipo&" (paso por referencia al estilo C++). Asume que
+    // `actual` es el identificador del tipo (o "const"/"constante"). Rellena
+    // tipo/tipoClase/tipoArgs y, si es arreglo, tipoElemento/tipoElementoClase.
+    // Consume los tokens del tipo. Cuando esReferencia/esReferenciaConst no son
+    // nulos se informan si el tipo se pasó por referencia (mutable o de solo
+    // lectura); "const" sin "&" es error.
     void parseTipoAnotado(TipoAnotado& tipo, std::string& tipoClase,
                           std::vector<std::string>& tipoArgs,
                           TipoAnotado& tipoElemento, std::string& tipoElementoClase,
-                          std::vector<long long>& tamanosArreglo);
+                          bool* esReferencia = nullptr, bool* esReferenciaConst = nullptr);
+    void parseTipoAnotado(TipoAnotado& tipo, std::string& tipoClase,
+                          std::vector<std::string>& tipoArgs,
+                          TipoAnotado& tipoElemento, std::string& tipoElementoClase,
+                          std::vector<long long>& tamanosArreglo,
+                          bool* esReferencia = nullptr, bool* esReferenciaConst = nullptr);
 
     // Nombre de tipo/clase posiblemente calificado por namespace de módulo
     // (PLAN_MODULOS.md M6: "ns.Clase", ver "importar * como ns"). Asume que

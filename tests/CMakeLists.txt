@@ -91,6 +91,23 @@ target_include_directories(test_tipado PRIVATE ${CMAKE_SOURCE_DIR}/include)
 
 add_test(NAME test_tipado COMMAND test_tipado)
 
+# Pruebas del pase por referencia al estilo C++ en parámetros de función
+# (parser, análisis semántico y generación de código C). No depende de LLVM.
+add_executable(test_referencias
+  test_referencias.cpp
+  ${CMAKE_SOURCE_DIR}/src/lexer.cpp
+  ${CMAKE_SOURCE_DIR}/src/parser.cpp
+  ${CMAKE_SOURCE_DIR}/src/ast.cpp
+  ${CMAKE_SOURCE_DIR}/src/ast_impresor.cpp
+  ${CMAKE_SOURCE_DIR}/src/analizador_semantico.cpp
+  ${CMAKE_SOURCE_DIR}/src/compiler.cpp
+  ${CMAKE_SOURCE_DIR}/src/fn_binaria.cpp
+  ${CMAKE_SOURCE_DIR}/src/recolector_variables.cpp
+)
+target_include_directories(test_referencias PRIVATE ${CMAKE_SOURCE_DIR}/include)
+
+add_test(NAME test_referencias COMMAND test_referencias)
+
 # Pruebas de Programación Orientada a Objetos: clases, estructuras,
 # interfaces, herencia, `nuevo`, `este`, `base` y el operador `es`.
 add_executable(test_poo

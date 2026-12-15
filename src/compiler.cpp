@@ -69,12 +69,20 @@ std::string GeneradorC::funC(const std::string& nombre) { return "lat_fn_" + nom
 
 static std::string funModuloC(const std::string& nombre) { return "lat_fn_modulo_" + nombre; }
 
-static std::string firmaDirectaFuncion(const std::vector<ParamFuncion>& params, bool variadico) {
+static std::string firmaParametrosC(const std::vector<ParamFuncion>& params) {
     std::string firma;
     for (size_t i = 0; i < params.size(); ++i) {
         if (i) firma += ", ";
-        firma += "LatValor " + GeneradorC::varC(params[i].nombre);
+        if (params[i].esReferencia)
+            firma += "LatValor* " + GeneradorC::varC(params[i].nombre);
+        else
+            firma += "LatValor " + GeneradorC::varC(params[i].nombre);
     }
+    return firma;
+}
+
+static std::string firmaDirectaFuncion(const std::vector<ParamFuncion>& params, bool variadico) {
+    std::string firma = firmaParametrosC(params);
     if (variadico) {
         if (!params.empty()) firma += ", ";
         firma += "LatValor lat_resto";
@@ -86,7 +94,7 @@ static std::string firmaPrototipoFuncion(const std::vector<ParamFuncion>& params
     std::string firma;
     for (size_t i = 0; i < params.size(); ++i) {
         if (i) firma += ", ";
-        firma += "LatValor";
+        firma += params[i].esReferencia ? "LatValor*" : "LatValor";
     }
     if (variadico) {
         if (!params.empty()) firma += ", ";
@@ -102,7 +110,7 @@ static std::string firmaDirectaMetodo(bool instancia, const std::vector<ParamFun
         if (!params.empty()) firma += ", ";
     }
     if (!params.empty()) {
-        firma += firmaDirectaFuncion(params, false);
+        firma += firmaParametrosC(params);
     }
     return firma;
 }
@@ -181,6 +189,12 @@ void GeneradorC::emitirRetornoNulo() {
     emitirRetorno("lat_nulo()");
 }
 
+void GeneradorC::establecerParametrosReferencia(const std::vector<ParamFuncion>& params) {
+    parametrosReferenciaActual_.clear();
+    for (const auto& p : params)
+        if (p.esReferencia) parametrosReferenciaActual_.insert(p.nombre);
+}
+
 void GeneradorC::genSentencia(Sentencia* s) {
     genSentenciaImpl(s);
     /* Un 'retornar' ya cerró su marco y emitió el return; cualquier otra
@@ -191,8 +205,14 @@ void GeneradorC::genSentencia(Sentencia* s) {
 
 void GeneradorC::recolectarFunciones(Programa& programa) {
     for (auto& s : programa.sentencias)
-        if (auto* f = dynamic_cast<FuncionDef*>(s.get()))
-            funciones[f->nombre] = InfoFuncion{f->parametros.size(), f->variadico};
+        if (auto* f = dynamic_cast<FuncionDef*>(s.get())) {
+            InfoFuncion info;
+            info.numParametros = f->parametros.size();
+            info.variadico = f->variadico;
+            for (const auto& p : f->parametros)
+                info.parametrosEsReferencia.push_back(p.esReferencia);
+            funciones[f->nombre] = std::move(info);
+        }
 }
 
 // PLAN_FFI.md (F5): registra cada firma de un bloque "externo" de nivel
@@ -421,6 +441,7 @@ void GeneradorC::registrarAnonima(FuncionAnonima* f) {
 void GeneradorC::genFuncionAnonima(FuncionAnonima* f, const std::string& nombreC) {
     emitir("static LatValor " + nombreC + "(int nargs, LatValor* args) {");
     ++indentacion;
+    establecerParametrosReferencia(f->parametros);
 
     // Cargar parámetros desde el array de argumentos (convención LatFnModulo:
     // igual que los métodos, ver genMetodo).
@@ -478,6 +499,7 @@ void GeneradorC::genFuncionAnonima(FuncionAnonima* f, const std::string& nombreC
 void GeneradorC::genTrampolinHilo(FuncionAnonima* f, const std::string& nombreC) {
     emitir("static void* " + nombreC + "_hilo(void* ptr) {");
     ++indentacion;
+    establecerParametrosReferencia(f->parametros);
     emitir("LatHiloArgs* argsHilo = (LatHiloArgs*)ptr;");
     for (size_t i = 0; i < f->parametros.size(); i++) {
         emitir("LatValor " + GeneradorC::varC(f->parametros[i].nombre) +
@@ -538,7 +560,10 @@ std::string GeneradorC::genExpr(Expresion* e) {
         auto it = funciones.find(n->nombre);
         if (it != funciones.end())
             return "lat_funcion_nueva(" + funModuloC(n->nombre) + ")";
-        return GeneradorC::varC(n->nombre);
+        std::string nombreC = GeneradorC::varC(n->nombre);
+        if (parametrosReferenciaActual_.count(n->nombre))
+            return "*" + nombreC;  // parámetro por referencia: lee a través del alias
+        return nombreC;
     }
     if (dynamic_cast<VarArgs*>(e)) {
         return "lat_resto";
@@ -775,7 +800,26 @@ std::string GeneradorC::genLlamada(Llamada* ll) {
             size_t total = ll->argumentos.size();
             for (size_t i = 0; i < total && i < fixed; ++i) {
                 if (!args.empty()) args += ", ";
-                args += genExpr(ll->argumentos[i].get());
+                bool esRef = i < it->second.parametrosEsReferencia.size() &&
+                             it->second.parametrosEsReferencia[i];
+                if (esRef) {
+                    // Parámetro por referencia: se pasa la dirección de la
+                    // celda del argumento (debe ser una variable/lvalue,
+                    // validado en el análisis semántico). Si el argumento es a
+                    // su vez un parámetro por referencia (su celda ya es un
+                    // LatValor*), se pasa el puntero directamente para evitar
+                    // un LatValor** y mantener el alias a la celda original.
+                    if (auto* id = dynamic_cast<Identificador*>(ll->argumentos[i].get())) {
+                        if (parametrosReferenciaActual_.count(id->nombre))
+                            args += GeneradorC::varC(id->nombre);
+                        else
+                            args += "&" + GeneradorC::varC(id->nombre);
+                    } else {
+                        args += genExpr(ll->argumentos[i].get());
+                    }
+                } else {
+                    args += genExpr(ll->argumentos[i].get());
+                }
             }
             if (it->second.variadico) {
                 if (total > fixed) {
@@ -1019,7 +1063,10 @@ std::string GeneradorC::genLlamadaExterna(const std::string& nombre,
 std::string GeneradorC::genAsignacionDestino(Expresion* destino,
                                              const std::string& valorC) {
     if (auto* id = dynamic_cast<Identificador*>(destino)) {
-        return GeneradorC::varC(id->nombre) + " = " + valorC + ";";
+        std::string lhs = GeneradorC::varC(id->nombre);
+        if (parametrosReferenciaActual_.count(id->nombre))
+            lhs = "*" + lhs;  // parámetro por referencia: escribe a través del alias
+        return lhs + " = " + valorC + ";";
     }
     if (auto* ai = dynamic_cast<AccesoIndice*>(destino)) {
         return "lat_asignar_indice(" + genExpr(ai->objeto.get()) + ", " +
@@ -1447,6 +1494,7 @@ void GeneradorC::genFuncion(FuncionDef* f) {
     std::string moduloName = funModuloC(f->nombre);
     emitir("static LatValor " + directName + "(" + firma + ") {");
     ++indentacion;
+    establecerParametrosReferencia(f->parametros);
 
     std::set<std::string> excluir;
     for (const auto& p : f->parametros) excluir.insert(p.nombre);
@@ -1459,7 +1507,11 @@ void GeneradorC::genFuncion(FuncionDef* f) {
         emitir("LatValor " + GeneradorC::varC(v) + " = lat_nulo();");
 
     std::set<std::string> raices;
-    for (const auto& p : f->parametros) raices.insert(GeneradorC::varC(p.nombre));
+    // Un parámetro por referencia es un puntero (LatValor*) a la celda del
+    // llamador, que ya es raíz en el marco del llamador; no se registra como
+    // raíz propia (evitaría "&v_x" con tipo LatValor**).
+    for (const auto& p : f->parametros)
+        if (!p.esReferencia) raices.insert(GeneradorC::varC(p.nombre));
     if (f->variadico) raices.insert("lat_resto");
     for (const std::string& v : vars) raices.insert(GeneradorC::varC(v));
     for (const std::string& g : variablesGlobalesC) raices.insert(GeneradorC::varC(g));
@@ -1472,7 +1524,9 @@ void GeneradorC::genFuncion(FuncionDef* f) {
         if (p.tipo == TipoAnotado::Objeto && genericosFn.count(p.tipoClase)) continue;
         if (p.tipo != TipoAnotado::Ninguno) {
             const char* ct = tipoALatTipo(p.tipo);
-            emitir("lat_verificar_tipo(" + GeneradorC::varC(p.nombre) + ", " + ct +
+            std::string argVerificar = p.esReferencia ? "*" + GeneradorC::varC(p.nombre)
+                                                      : GeneradorC::varC(p.nombre);
+            emitir("lat_verificar_tipo(" + argVerificar + ", " + ct +
                    ", \"" + p.nombre + "\", " + std::to_string(f->linea) + ");");
         }
     }
@@ -1510,7 +1564,13 @@ void GeneradorC::genFuncion(FuncionDef* f) {
     std::string callArgs;
     for (size_t i = 0; i < f->parametros.size(); ++i) {
         if (!callArgs.empty()) callArgs += ", ";
-        callArgs += GeneradorC::varC(f->parametros[i].nombre);
+        const auto& p = f->parametros[i];
+        // La envoltura recibe valores (LatValor); al reenviar a la firma
+        // directa (LatValor* para referencias) se pasa la dirección de la
+        // copia local. Las llamadas directas desde el usuario (genLlamada)
+        // pasan el "&" de la celda real del llamador, que sí aliasa.
+        callArgs += p.esReferencia ? "&" + GeneradorC::varC(p.nombre)
+                                   : GeneradorC::varC(p.nombre);
     }
     if (f->variadico) {
         if (!callArgs.empty()) callArgs += ", ";
@@ -1532,6 +1592,7 @@ void GeneradorC::genMetodo(const std::string& claseNombre, MetodoDef* metodo,
                                            : firmaDirectaMetodo(!metodo->esEstatico, metodo->parametros);
     emitir("static LatValor " + directName + "(" + firma + ") {");
     ++indentacion;
+    establecerParametrosReferencia(metodo->parametros);
 
     if (metodo->esEstatico) {
         for (size_t i = 0; i < metodo->parametros.size(); ++i) {

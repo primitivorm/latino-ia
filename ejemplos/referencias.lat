@@ -1,0 +1,19 @@
+# Pase por referencia al estilo C++ en funciones Latino.
+# "numero&" es un alias de la variable original: modificar el parametro
+# modifica el argumento.
+
+fun intercambio(x : numero&, y : numero &)
+    var temp = x
+    x = y
+    y = temp
+fin
+
+var a: numero = 2
+var b: numero = 3
+
+intercambio(a, b)
+
+escribir(a)
+escribir(b)
+
+#salida: 3 2

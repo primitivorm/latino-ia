@@ -11,6 +11,7 @@
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "ast.h"
@@ -34,6 +35,9 @@ private:
     struct InfoFuncion {
         size_t numParametros;
         bool variadico;
+        // Paralelo a los parámetros: true si el i-ésimo se pasa por referencia
+        // (LatValor* en la firma directa C), false si se pasa por valor.
+        std::vector<bool> parametrosEsReferencia = {};
     };
 
     // PLAN_FFI.md (F5): firma de una función "externo" ya recolectada, para
@@ -62,6 +66,10 @@ private:
     // asignación a ese nombre dentro del cuerpo mute la celda de nivel
     // superior en vez de sombrearla.
     std::set<std::string> globalesExplicitos;
+    // Nombres de parámetros por referencia de la función que se está generando.
+    // genExpr y genAsignacionDestino los desreferencian/escriben a través del
+    // puntero (semántica de alias al llamador).
+    std::unordered_set<std::string> parametrosReferenciaActual_;
 
     // Funciones anónimas (expresiones  fun (...) ... fin  ): se numeran en
     // orden de aparición y sus definiciones C se emiten a nivel superior,
@@ -134,6 +142,11 @@ private:
     void genMetodo(const std::string& claseNombre, MetodoDef* metodo,
                    const std::string& padreNombre);
     void generarCuerpo(Programa& programa);  // genera funciones + main (sin preámbulo)
+
+    // Marca como "por referencia" los parámetros de la función que se está
+    // generando, para que genExpr/genAsignacionDestino sepan cuándo operar a
+    // través del puntero (LatValor*) en vez del valor (LatValor).
+    void establecerParametrosReferencia(const std::vector<ParamFuncion>& params);
 
     // Utilidades
     static std::string escaparCadena(const std::string& s);
