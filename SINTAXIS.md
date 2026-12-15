@@ -392,6 +392,27 @@ desde(i=0; i < 10; i++)
 fin
 #salida: 0 1 2 3 4   #se imprime solo hasta el 4
 ```
+
+<a name="ir_a"></a>
+### ir_a (goto)
+Salta la ejecución a una etiqueta definida en el mismo alcance (al estilo de C++).
+
+- `nombre:` define una etiqueta.
+- `ir_a nombre` salta a esa etiqueta.
+- `ir` es un alias de `ir_a`.
+
+```latino
+i = 0
+inicio:
+i = i + 1
+si i < 3
+    ir_a inicio
+fin
+escribir(i)
+#salida: 3
+```
+
+La etiqueta debe existir dentro de la misma función (o al nivel superior del módulo) y no puede estar duplicada.
 <a name="fun"></a>
 ## VII. Funciones
 Una función consiste generalmente de una lista de sentencias a ejecutar, una lista de parámetros de entrada que regularán dicha acción.
@@ -1318,6 +1339,8 @@ repetir
 regresar | retornar | retorno | ret
 quote
 romper
+ir
+ir_a
 si
 sino
 osi

@@ -340,6 +340,7 @@ void AnalizadorSemantico::analizarMetodo(MetodoDef& metodo) {
     validarTipoObjeto(metodo.tipoRetorno, metodo.tipoRetornoClase, metodo.linea);
 
     entrarAmbito();
+    validarEtiquetasGotos(metodo.cuerpo);
 
     std::unordered_set<std::string> vistos;
     for (const ParamFuncion& p : metodo.parametros) {
@@ -373,6 +374,65 @@ void AnalizadorSemantico::analizarMetodo(MetodoDef& metodo) {
 
 void AnalizadorSemantico::agregarError(int linea, const std::string& mensaje) {
     errores.push_back(ErrorSemantico{linea, mensaje});
+}
+
+void AnalizadorSemantico::validarEtiquetasGotos(const ListaSent& cuerpo) {
+    std::unordered_map<std::string, int> etiquetas;
+    std::vector<std::pair<std::string, int>> gotos;
+    std::vector<ErrorSemantico> locales;
+
+    auto recolectar = [&](auto&& self, const ListaSent& lista) -> void {
+        for (const auto& s : lista) {
+            if (!s) continue;
+            if (auto* et = dynamic_cast<Etiqueta*>(s.get())) {
+                auto it = etiquetas.find(et->nombre);
+                if (it != etiquetas.end()) {
+                    locales.push_back({et->linea, "etiqueta duplicada '" + et->nombre + "'"});
+                } else {
+                    etiquetas[et->nombre] = et->linea;
+                }
+                continue;
+            }
+            if (auto* g = dynamic_cast<IrA*>(s.get())) {
+                gotos.push_back({g->nombre, g->linea});
+                continue;
+            }
+            // Descender en estructuras de control, pero NO en funciones/hilos/métodos (alcance propio).
+            if (auto* si = dynamic_cast<Si*>(s.get())) {
+                self(self, si->entonces);
+                for (auto& r : si->osis) self(self, r.cuerpo);
+                if (si->tieneSino) self(self, si->sino);
+            } else if (auto* d = dynamic_cast<Desde*>(s.get())) {
+                self(self, d->cuerpo);
+            } else if (auto* pa = dynamic_cast<Para*>(s.get())) {
+                self(self, pa->cuerpo);
+            } else if (auto* m = dynamic_cast<Mientras*>(s.get())) {
+                self(self, m->cuerpo);
+            } else if (auto* rep = dynamic_cast<Repetir*>(s.get())) {
+                self(self, rep->cuerpo);
+            } else if (auto* el = dynamic_cast<Elegir*>(s.get())) {
+                for (auto& c : el->casos) self(self, c.cuerpo);
+                if (el->tieneDefecto) self(self, el->defecto);
+            } else if (auto* in = dynamic_cast<InseguroBloque*>(s.get())) {
+                self(self, in->cuerpo);
+            } else if (auto* bl = dynamic_cast<Bloquear*>(s.get())) {
+                self(self, bl->cuerpo);
+            } else if (auto* it = dynamic_cast<IntentarAtrapar*>(s.get())) {
+                self(self, it->intento);
+                for (auto& cap : it->capturas) self(self, cap.cuerpo);
+                self(self, it->finalmente);
+            }
+            // FuncionDef/FuncionAnonima/HiloDef/MacroDef: no descender (alcance distinto)
+        }
+    };
+
+    recolectar(recolectar, cuerpo);
+    for (auto& e : locales) errores.push_back(e);
+    for (auto& g : gotos) {
+        if (etiquetas.find(g.first) == etiquetas.end()) {
+            errores.push_back({g.second, "etiqueta no definida '" + g.first + "' para 'ir_a'"});
+        }
+    }
 }
 
 bool AnalizadorSemantico::estaTipoDefinido(const std::string& nombre) const {
@@ -1277,6 +1337,7 @@ void AnalizadorSemantico::visitar(Programa& n) {
     recolectarFunciones(n);
     recolectarTipos(n);
     recolectarEnums(n);
+    validarEtiquetasGotos(n.sentencias);
     for (auto& s : n.sentencias)
         if (s) s->aceptar(*this);
     salirAmbito();
@@ -1489,6 +1550,14 @@ void AnalizadorSemantico::visitar(Romper& n) {
         agregarError(n.linea, "'romper' fuera de un bucle");
 }
 
+void AnalizadorSemantico::visitar(IrA& /*n*/) {
+    // ir_a (goto): la resolucion de la etiqueta la realiza el backend/enlazador.
+}
+
+void AnalizadorSemantico::visitar(Etiqueta& /*n*/) {
+    // Etiqueta de destino para ir_a.
+}
+
 void AnalizadorSemantico::visitar(FuncionDef& n) {
     if (n.esGlobal && profundidadFuncion > 0)
         agregarError(n.linea,
@@ -1498,6 +1567,7 @@ void AnalizadorSemantico::visitar(FuncionDef& n) {
     entrarGenericos(n.genericos);  // PLAN_GENERICOS.md
     validarTipoAnotadoCompleto(n.tipoRetorno, n.tipoRetornoClase, n.tipoRetornoElemento, n.tipoRetornoElementoClase, n.linea);
     entrarAmbito();
+    validarEtiquetasGotos(n.cuerpo);
 
     std::unordered_set<std::string> vistos;
     for (const ParamFuncion& p : n.parametros) {
@@ -1531,6 +1601,7 @@ void AnalizadorSemantico::visitar(FuncionDef& n) {
 
 void AnalizadorSemantico::visitar(FuncionAnonima& n) {
     entrarAmbito();
+    validarEtiquetasGotos(n.cuerpo);
 
     std::unordered_set<std::string> vistos;
     for (const ParamFuncion& p : n.parametros) {
@@ -1582,6 +1653,7 @@ void AnalizadorSemantico::visitar(HiloDef& n) {
     for (const auto& p : n.cuerpo->parametros)
         if (p.valorInicial) p.valorInicial->aceptar(*this);
     entrarAmbito();
+    validarEtiquetasGotos(n.cuerpo->cuerpo);
     for (const auto& p : n.cuerpo->parametros)
         declararVariable(p.nombre, p.tipo, n.linea, false, p.tipoElemento, p.tipoElementoClase);
     ++profundidadFuncion;

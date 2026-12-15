@@ -1321,6 +1321,14 @@ void GeneradorC::genSentenciaImpl(Sentencia* s) {
         emitir("break;");
         return;
     }
+    if (auto* g = dynamic_cast<IrA*>(s)) {
+        emitir("goto lat_lbl_" + g->nombre + ";");
+        return;
+    }
+    if (auto* et = dynamic_cast<Etiqueta*>(s)) {
+        emitir("lat_lbl_" + et->nombre + ": ;");
+        return;
+    }
     if (auto* rt = dynamic_cast<Retornar*>(s)) {
         // PLAN_HILOS: un `retornar` dentro del cuerpo de un hilo no tiene
         // llamador al que devolver un valor; equivale a terminar el hilo.

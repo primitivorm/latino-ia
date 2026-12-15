@@ -218,6 +218,8 @@ public:
         visitarExpr(n.condicionHasta);
     }
     void visitar(Romper&) override {}
+    void visitar(IrA&) override {}
+    void visitar(Etiqueta&) override {}
     void visitar(Retornar& n) override {
         for (auto& v : n.valores)
             visitarExpr(v);

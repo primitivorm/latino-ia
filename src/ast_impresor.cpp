@@ -262,6 +262,14 @@ void ImpresorAST::visitar(Romper&) {
     linea("Romper");
 }
 
+void ImpresorAST::visitar(IrA& n) {
+    linea("IrA " + n.nombre);
+}
+
+void ImpresorAST::visitar(Etiqueta& n) {
+    linea("Etiqueta " + n.nombre + ":");
+}
+
 static std::string nombreTipoAst(TipoAnotado t) {
     switch (t) {
         case TipoAnotado::Numero:  return "numero";

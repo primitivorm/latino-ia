@@ -55,6 +55,7 @@ un manejador de paquetes (`latino nuevo`/`construir`/`ejecutar`, ver
 | 36   | Excepciones estilo TypeScript: `lanzar` / `intentar` / `atrapar` / `finalmente` (unchecked, sin exigencia de compilación) | #92 |
 | 37   | Manejador de paquetes: `latino nuevo` / `construir` / `ejecutar` y manifiesto `latino.yaml` — ver [Manejador de paquetes](#manejador-de-paquetes) (P1-P8 completas) | #105–#112 |
 | 38   | REPL interactivo estilo Julia sobre el JIT de LLVM — ver [REPL interactivo](#repl-interactivo-estilo-julia) (R0-R8 completas) | #114–#123 |
+| 39   | Control de flujo `ir_a` (goto estilo C++) con etiquetas `nombre:` y alias `ir` | - |
 
 ## Estrategia
 
@@ -114,6 +115,11 @@ latino ejemplos/hola.lat -o hola.exe --runtime runtime
 
 # Ejecutar al compilar cuando el programa define principal(argc, argv)
 latino principal.lat "parametros" "aqui"
+
+# Saltos con etiqueta (goto estilo C++)
+# ir_a nombre  (o su alias: ir nombre) salta a 'nombre:'
+# Ejemplo: ejemplos/goto.lat
+
 
 # Compilar a un ejecutable nombrado e invocarlo por separado
 latino principal.lat -o principal.exe --runtime runtime

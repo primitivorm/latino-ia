@@ -1133,11 +1133,28 @@ void GeneradorLLVM::emitirSacarTemporal(llvm::IRBuilder<>& builder, llvm::Module
     builder.CreateCall(fn, {});
 }
 
+
+llvm::BasicBlock* GeneradorLLVM::bloqueEtiqueta(const std::string& nombre) {
+    auto it = etiquetasBloques_.find(nombre);
+    if (it != etiquetasBloques_.end()) return it->second;
+    if (!funcionEtiquetas_) return nullptr;
+    llvm::BasicBlock* bb = llvm::BasicBlock::Create(*contexto_, "lbl_" + nombre, funcionEtiquetas_);
+    etiquetasBloques_[nombre] = bb;
+    return bb;
+}
 void GeneradorLLVM::genBloque(const ListaSent& cuerpo, llvm::IRBuilder<>& builder, llvm::Module& modulo,
                               const std::unordered_map<std::string, llvm::Value*>& variables) {
     for (const auto& s : cuerpo) {
         if (!s) continue;
-        if (bloqueTerminado(builder)) break;
+        if (bloqueTerminado(builder)) {
+            // Tras un salto (romper/retornar/ir_a) el bloque actual ya terminó.
+            // Aun así debemos materializar etiquetas para que un ir_a hacia
+            // adelante pueda enlazarse y el código tras la etiqueta se genere.
+            if (dynamic_cast<Etiqueta*>(s.get())) {
+                genSentencia(*s, builder, modulo, variables);
+            }
+            continue;
+        }
         genSentencia(*s, builder, modulo, variables);
         if (!bloqueTerminado(builder)) emitirRecogerNulo(builder, modulo);
     }
@@ -1442,14 +1459,33 @@ void GeneradorLLVM::genSentencia(Sentencia& s, llvm::IRBuilder<>& builder, llvm:
     }
     if (dynamic_cast<Romper*>(&s)) {
         // PLAN_HILOS: suelta solo los cerrojos tomados dentro del bucle que
-        // se está abandonando; los cerrojos exteriores siguen vigentes.
+        // se estǭ abandonando; los cerrojos exteriores siguen vigentes.
         emitirLiberarBloqueos(builder, modulo,
                               bloqueosPorBucle_.empty() ? bloqueosActivos_.size()
                                                         : bloqueosPorBucle_.back());
         emitirRecogerNulo(builder, modulo);
         if (!pilaSalidasBucle_.empty()) builder.CreateBr(pilaSalidasBucle_.back());
-        // Sin bucle contenedor: no debería ocurrir (ver comentario en el
-        // header); no hay nada seguro que emitir aquí.
+        // Sin bucle contenedor: no deber��a ocurrir (ver comentario en el
+        // header); no hay nada seguro que emitir aqu��.
+        return;
+    }
+    if (auto* g = dynamic_cast<IrA*>(&s)) {
+        llvm::BasicBlock* destino = bloqueEtiqueta(g->nombre);
+        if (destino) {
+            builder.CreateBr(destino);
+            llvm::Function* fnActual = builder.GetInsertBlock()->getParent();
+            llvm::BasicBlock* muerto = llvm::BasicBlock::Create(*contexto_, "muerto_ir_a", fnActual);
+            builder.SetInsertPoint(muerto);
+        }
+        return;
+    }
+    if (auto* et = dynamic_cast<Etiqueta*>(&s)) {
+        llvm::BasicBlock* destino = bloqueEtiqueta(et->nombre);
+        if (!destino) return;
+        if (!bloqueTerminado(builder)) builder.CreateBr(destino);
+        if (destino->getParent()) destino->removeFromParent();
+        destino->insertInto(builder.GetInsertBlock()->getParent());
+        builder.SetInsertPoint(destino);
         return;
     }
     if (auto* rt = dynamic_cast<Retornar*>(&s)) {
@@ -1716,6 +1752,8 @@ llvm::Function* GeneradorLLVM::declararFuncion(FuncionDef& f, llvm::Module& modu
 void GeneradorLLVM::genFuncion(FuncionDef& f, llvm::Module& modulo) {
     llvm::Function* fn = declararFuncion(f, modulo);
     if (!fn->empty()) return;  // ya se generó el cuerpo (llamada repetida).
+    etiquetasBloques_.clear();
+    funcionEtiquetas_ = fn;
 
     llvm::StructType* tipoLatValor = abi_->tipoLatValor();
     llvm::IRBuilder<> builder(*contexto_);
@@ -2553,6 +2591,8 @@ void GeneradorLLVM::genMetodo(const std::string& claseNombre, MetodoDef& metodo,
         return;
 
     llvm::Function* fn = declararMetodo(claseNombre, metodo, modulo);
+    etiquetasBloques_.clear();
+    funcionEtiquetas_ = fn;
     if (!fn->empty()) return;  // ya se generó el cuerpo (llamada repetida).
 
     llvm::StructType* tipoLatValor = abi_->tipoLatValor();
@@ -2724,6 +2764,8 @@ std::unique_ptr<llvm::Module> GeneradorLLVM::generar(Programa& programa) {
     argv->setName("argv");
 
     llvm::BasicBlock* entrada = llvm::BasicBlock::Create(*contexto_, "entrada", main);
+    etiquetasBloques_.clear();
+    funcionEtiquetas_ = main;
     builder.SetInsertPoint(entrada);
 
     // lat_set_args(argc, argv) -- paridad con GeneradorC::generarCuerpo.
@@ -2876,6 +2918,10 @@ std::unique_ptr<llvm::Module> GeneradorLLVM::generarCelda(
     auto itAns = globales_.find(opciones.nombreGlobalAns);
     globalAns_ = (itAns != globales_.end()) ? itAns->second : nullptr;
 
+    // Reset goto state for this cell main function.
+    etiquetasBloques_.clear();
+    funcionEtiquetas_ = nullptr;
+
     // (R3) Funciones anonimas: solo las de la celda nueva (las viejas viven en
     // sus modulos ya materializados) y con el prefijo de la celda para no
     // repetir `lat_fn_anon_0` en el JITDylib compartido. No se usa
@@ -2940,6 +2986,8 @@ std::unique_ptr<llvm::Module> GeneradorLLVM::generarCelda(
     llvm::BasicBlock* entrada =
         llvm::BasicBlock::Create(*contexto_, "entrada", celda);
     builder.SetInsertPoint(entrada);
+    etiquetasBloques_.clear();
+    funcionEtiquetas_ = celda;
 
     // La primera celda inicializa el entorno del runtime una sola vez:
     // argumentos vacios + verificacion del ABI (mismo calculo que generar()).

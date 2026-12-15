@@ -192,6 +192,8 @@ struct BloqueMacroExpr;
 struct FragmentoExpr;
 struct Lanzar;
 struct IntentarAtrapar;
+struct IrA;
+struct Etiqueta;
 
 // --- Interfaz del Visitante -----------------------------------------------
 struct Visitante {
@@ -261,6 +263,8 @@ struct Visitante {
     virtual void visitar(Mientras&) = 0;
     virtual void visitar(Repetir&) = 0;
     virtual void visitar(Romper&) = 0;
+    virtual void visitar(IrA&) = 0;
+    virtual void visitar(Etiqueta&) = 0;
     virtual void visitar(FuncionDef&) = 0;
     virtual void visitar(Retornar&) = 0;
     virtual void visitar(Lanzar&) {}
@@ -579,6 +583,18 @@ struct Repetir : Sentencia {
 
 // romper
 struct Romper : Sentencia {
+    LATINO_ACEPTAR
+};
+
+// ir_a nombre  (goto al estilo de C++)
+struct IrA : Sentencia {
+    std::string nombre;
+    LATINO_ACEPTAR
+};
+
+// nombre:  (etiqueta de destino para ir_a)
+struct Etiqueta : Sentencia {
+    std::string nombre;
     LATINO_ACEPTAR
 };
 

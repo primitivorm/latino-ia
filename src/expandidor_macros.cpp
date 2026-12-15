@@ -502,6 +502,8 @@ SentPtr SistemaMacros::copiarSent(const Sentencia* s, int modo, Entorno* entorno
         return c;
     }
     if (dynamic_cast<const Romper*>(s)) return std::make_unique<Romper>();
+    if (auto* n = dynamic_cast<const IrA*>(s)) { auto c = std::make_unique<IrA>(); copiaBase(c.get()); c->nombre=n->nombre; return c; }
+    if (auto* n = dynamic_cast<const Etiqueta*>(s)) { auto c = std::make_unique<Etiqueta>(); copiaBase(c.get()); c->nombre=n->nombre; return c; }
     if (auto* n = dynamic_cast<const FuncionDef*>(s)) {
         auto c = std::make_unique<FuncionDef>(); copiaBase(c.get());
         c->nombre = n->nombre; c->genericos = n->genericos; c->parametros = n->parametros;
@@ -1552,6 +1554,8 @@ SistemaMacros::Salida SistemaMacros::ejecutar(Sentencia& sentencia, Entorno& ent
         } while (!esVerdadero(evaluar(n->condicionHasta.get(), entorno)));
     } else if (dynamic_cast<Romper*>(&sentencia)) {
         salida.control = Salida::Control::Rompe;
+    } else if (dynamic_cast<IrA*>(&sentencia) || dynamic_cast<Etiqueta*>(&sentencia)) {
+        // goto/etiquetas no tienen semántica en ejecución de macros; se conservan como sentencias.
     } else if (auto* n = dynamic_cast<FuncionDef*>(&sentencia)) {
         SentPtr copia = copiarSent(n, M_COPIAR, nullptr);
         auto def = std::shared_ptr<FuncionDef>(static_cast<FuncionDef*>(copia.release()));

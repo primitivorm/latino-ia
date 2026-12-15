@@ -409,6 +409,18 @@ SentPtr Parser::parseSentencia() {
             r->linea = l;
             return r;
         }
+        if (p == "ir_a" || p == "ir") {
+            int l = actual.line;
+            avanzar(); // consume ir_a/ir
+            if (actual.type != TokenType::Identificador)
+                error("se esperaba el nombre de una etiqueta después de 'ir_a' (o 'ir')");
+            auto n = std::make_unique<IrA>();
+            n->linea = l;
+            n->nombre = actual.lexeme;
+            avanzar();
+            consumirFinDeSentencia();
+            return n;
+        }
         // nuevo: declaraciones de tipos POO
         if (p == "clase")    return parseClase();
         if (p == "estructura") return parseEstructura();
@@ -436,6 +448,35 @@ SentPtr Parser::parseSentencia() {
 
 SentPtr Parser::parseAsignacionOExpr() {
     int l = actual.line;
+
+    // Etiqueta de goto:  nombre:
+    // Solo se reconoce cuando ':' queda al final de la sentencia/línea
+    // (estilo C++: "inicio:"). Así no se confunde con anotaciones tipadas
+    // (x: numero = 5 / x: MiClase = ...) ni con otros usos de ':'.
+    if (actual.type == TokenType::Identificador) {
+        Token tk = actual;
+        Lexer::Posicion pos = lexer.guardar();
+        Token guardadoActual = actual;
+        bool guardadoTiene = tieneTokenDevuelto_;
+        Token guardadoDev = tokenDevuelto_;
+        avanzar(); // consume identificador
+        if (esOperador(":")) {
+            avanzar(); // consume ':'
+            if (esFinDeLinea() || esEOF() || esReservada("fin") ||
+                esReservada("sino") || esReservada("osi") || esReservada("caso") ||
+                esReservada("defecto") || esReservada("otro") || esReservada("hasta")) {
+                auto et = std::make_unique<Etiqueta>();
+                et->linea = tk.line;
+                et->nombre = tk.lexeme;
+                // fin de sentencia lo consume parseSentenciaSimple
+                return et;
+            }
+        }
+        lexer.restaurar(pos);
+        tieneTokenDevuelto_ = guardadoTiene;
+        tokenDevuelto_ = guardadoDev;
+        actual = guardadoActual;
+    }
 
     // Declaración C#-style: "tipo[] nombre = ..." / "Tipo[] nombre = ..."
     if (actual.type == TokenType::Identificador) {

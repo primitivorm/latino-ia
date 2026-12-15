@@ -67,6 +67,8 @@ public:
     void visitar(Mientras&) override;
     void visitar(Repetir&) override;
     void visitar(Romper&) override;
+    void visitar(IrA&) override;
+    void visitar(Etiqueta&) override;
     void visitar(FuncionDef&) override;
     void visitar(LlamadaBase&) override;
     void visitar(ClaseDef&) override;
@@ -221,6 +223,8 @@ private:
     bool estaEnumDefinida(const std::string& nombre) const;
     const EnumInfo* obtenerEnum(const std::string& nombre) const;
     void agregarError(int linea, const std::string& mensaje);
+    // Valida etiquetas/ir_a dentro de un mismo cuerpo (alcance de función/nivel superior).
+    void validarEtiquetasGotos(const ListaSent& cuerpo);
 
     // --- Genéricos (PLAN_GENERICOS.md) -------------------------------------
     // Empuja un nuevo ámbito de parámetros genéricos activos (declaración de

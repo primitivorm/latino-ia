@@ -558,6 +558,32 @@ static void prueba_ffi_colision_entre_externas() {
                "'abs' ya está declarada como función externa");
 }
 
+static void prueba_ir_a_etiqueta_ok() {
+  esperarOK("ir_a_ok", "ir_a fin\n"
+                       "escribir(1)\n"
+                       "fin:\n"
+                       "escribir(2)\n");
+}
+
+static void prueba_ir_alias_ok() {
+  esperarOK("ir_alias_ok", "ir fin\n"
+                           "fin:\n"
+                           "escribir(1)\n");
+}
+
+static void prueba_ir_a_etiqueta_no_definida() {
+  esperarError("ir_a_no_definida", "ir_a falta\n"
+                                   "escribir(1)\n",
+               "etiqueta no definida 'falta'");
+}
+
+static void prueba_ir_a_etiqueta_duplicada() {
+  esperarError("ir_a_duplicada", "inicio:\n"
+                                 "inicio:\n"
+                                 "escribir(1)\n",
+               "etiqueta duplicada 'inicio'");
+}
+
 int main() {
   prueba_programa_valido();
   prueba_variable_no_declarada();
@@ -603,6 +629,10 @@ int main() {
   prueba_ffi_colision_funcion_luego_externo();
   prueba_ffi_colision_externo_luego_funcion();
   prueba_ffi_colision_entre_externas();
+  prueba_ir_a_etiqueta_ok();
+  prueba_ir_alias_ok();
+  prueba_ir_a_etiqueta_no_definida();
+  prueba_ir_a_etiqueta_duplicada();
 
   std::cout << "\nComprobaciones: " << g_checks << "   Fallos: " << g_fallos
             << std::endl;
