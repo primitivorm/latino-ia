@@ -301,8 +301,12 @@ void ImpresorAST::visitar(FuncionDef& n) {
     for (size_t i = 0; i < n.parametros.size(); ++i) {
         if (i) firma += ", ";
         firma += n.parametros[i].nombre;
-        if (n.parametros[i].tipo != TipoAnotado::Ninguno)
-            firma += ":" + nombreTipoAst(n.parametros[i].tipo);
+        if (n.parametros[i].tipo != TipoAnotado::Ninguno) {
+            firma += ":";
+            if (n.parametros[i].esReferenciaConst) firma += " const";
+            firma += nombreTipoAst(n.parametros[i].tipo);
+        }
+        if (n.parametros[i].esReferencia) firma += "&";
     }
     if (n.variadico)
         firma += (n.parametros.empty() ? "..." : ", ...");
@@ -321,8 +325,12 @@ void ImpresorAST::visitar(FuncionAnonima& n) {
     for (size_t i = 0; i < n.parametros.size(); ++i) {
         if (i) firma += ", ";
         firma += n.parametros[i].nombre;
-        if (n.parametros[i].tipo != TipoAnotado::Ninguno)
-            firma += ":" + nombreTipoAst(n.parametros[i].tipo);
+        if (n.parametros[i].tipo != TipoAnotado::Ninguno) {
+            firma += ":";
+            if (n.parametros[i].esReferenciaConst) firma += " const";
+            firma += nombreTipoAst(n.parametros[i].tipo);
+        }
+        if (n.parametros[i].esReferencia) firma += "&";
     }
     if (n.variadico)
         firma += (n.parametros.empty() ? "..." : ", ...");
@@ -378,7 +386,12 @@ void ImpresorAST::metodo(MetodoDef& m) {
         firma += m.parametros[i].nombre;
         std::string tipoParam = tipoPooATexto(m.parametros[i].tipo, m.parametros[i].tipoClase,
                                                m.parametros[i].tipoElemento, m.parametros[i].tipoElementoClase);
-        if (!tipoParam.empty()) firma += ":" + tipoParam;
+        if (!tipoParam.empty()) {
+            firma += ":";
+            if (m.parametros[i].esReferenciaConst) firma += " const";
+            firma += tipoParam;
+        }
+        if (m.parametros[i].esReferencia) firma += "&";
     }
     firma += ")";
     std::string tipoRet = tipoPooATexto(m.tipoRetorno, m.tipoRetornoClase, m.tipoRetornoElemento, m.tipoRetornoElementoClase);

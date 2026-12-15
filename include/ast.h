@@ -49,6 +49,13 @@ struct ParamFuncion {
     TipoAnotado tipoElemento = TipoAnotado::Ninguno;  // tipo de elemento si tipo == Arreglo
     std::string tipoElementoClase;  // nombre de clase si tipoElemento == Objeto
     std::vector<long long> tamanosArreglo; // [5], [3,4] para multidimensional; vacío si no especificado
+    // Paso por referencia al estilo C++ (sólo parámetros de función/fun de nivel
+    // superior; se rechazan en métodos y funciones anónimas en el análisis
+    // semántico). esReferenciaConst implica esReferencia.
+    //   "Tipo&"      -> esReferencia = true,  esReferenciaConst = false (se puede modificar el original)
+    //   "const Tipo&"-> esReferencia = true,  esReferenciaConst = true  (sólo lectura)
+    bool esReferencia = false;
+    bool esReferenciaConst = false;
 };
 
 // --- FFI con C al estilo de Rust (PLAN_FFI.md) -----------------------------

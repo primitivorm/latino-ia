@@ -1741,9 +1741,16 @@ void GeneradorLLVM::genFuncion(FuncionDef& f, llvm::Module& modulo) {
     // exige con su pila de ámbitos.
     std::unordered_map<std::string, llvm::Value*> variables = globales_;
     for (size_t i = 0; i < f.parametros.size(); i++, ++argumento) {
-        llvm::Value* celda =
-            builder.CreateAlloca(tipoLatValor, nullptr, "v_" + f.parametros[i].nombre);
-        builder.CreateStore(builder.CreateLoad(tipoLatValor, &*argumento), celda);
+        llvm::Value* celda;
+        if (f.parametros[i].esReferencia) {
+            // Paso por referencia: la celda es directamente la del llamador
+            // (el puntero entrante), así lecturas/escrituras aliasan la
+            // variable original. No se alloca ni se copia.
+            celda = &*argumento;
+        } else {
+            celda = builder.CreateAlloca(tipoLatValor, nullptr, "v_" + f.parametros[i].nombre);
+            builder.CreateStore(builder.CreateLoad(tipoLatValor, &*argumento), celda);
+        }
         variables[f.parametros[i].nombre] = celda;
     }
     if (f.variadico) {

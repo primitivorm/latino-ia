@@ -77,8 +77,12 @@ void ImpresorFuente::imprimirParametros(const std::vector<ParamFuncion>& paramet
     for (size_t i = 0; i < parametros.size(); i++) {
         if (i) salida << ", ";
         salida << parametros[i].nombre;
-        if (parametros[i].tipo != TipoAnotado::Ninguno)
-            salida << ": " << nombreTipo(parametros[i].tipo);
+        if (parametros[i].tipo != TipoAnotado::Ninguno) {
+            salida << ": ";
+            if (parametros[i].esReferenciaConst) salida << "const ";
+            salida << nombreTipo(parametros[i].tipo);
+        }
+        if (parametros[i].esReferencia) salida << "&";
     }
     salida << ')';
 }

@@ -90,6 +90,7 @@ private:
         std::vector<ParametroGenerico> genericos;
         std::vector<TipoAnotado> parametrosTipo;
         std::vector<std::string> parametrosClase;  // tipoClase si Objeto (puede ser un nombre genérico)
+        std::vector<bool> parametrosEsReferencia;  // true si el parámetro se pasa por referencia
         TipoAnotado tipoRetorno = TipoAnotado::Ninguno;
         std::string tipoRetornoClase;
     };
@@ -192,6 +193,10 @@ private:
     // a un "si"/"mientras" normal). Toda Llamada resuelta contra
     // funcionesExternas se valida contra este contador.
     int profundidadInseguro;
+
+    // Pila de nombres de parámetros de solo lectura ("const Tipo&") de la
+    // función/método en curso; se usa para rechazar asignaciones a ellos.
+    std::vector<std::unordered_set<std::string>> pilaParametrosSoloLectura_;
 
     void entrarAmbito();
     void salirAmbito();

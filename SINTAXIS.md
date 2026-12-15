@@ -454,7 +454,35 @@ parametro 3: 3
 3
 ```
 
-### VII.A. Funciones anónimas
+### VII.A. Parámetros por referencia (estilo C++)
+
+Un parámetro puede declararse por referencia con `&` después del tipo (`numero&`).
+En ese caso el parámetro es un alias de la variable pasada: leerlo lee el valor
+original y asignarlo modifica la variable del llamador.
+
+`const Tipo&` (o `constante Tipo&`) declara una referencia de solo lectura: el
+cuerpo puede leerla, pero asignarla es un error de compilación.
+
+```python
+fun intercambio(x: numero&, y: numero&)
+    var temp = x
+    x = y
+    y = temp
+fin
+
+var a: numero = 2
+var b: numero = 3
+intercambio(a, b)
+escribir(a)   # 3
+escribir(b)   # 2
+```
+
+El argumento de un parámetro por referencia debe ser una variable (un lvalue),
+no un literal ni una expresión. Las referencias solo se admiten en funciones
+nombradas de nivel superior; en métodos y funciones anónimas son un error
+semántico porque su convención de llamada pasa los argumentos por valor.
+
+### VII.B. Funciones anónimas
 También se puede crear una función sin nombre (función anónima) con `fun` (o `funcion`) seguida de sus parámetros y cuerpo, y usarla como un valor cualquiera: asignarla a una variable, guardarla en una lista o un diccionario, o llamarla directamente.
 ```python
 #asignamos una funcion anonima a una variable
@@ -480,7 +508,7 @@ poner(x(1,2))        #divide
 ```
 Una función anónima acepta los mismos elementos que una función nombrada: parámetros (opcionalmente con anotación de tipo), el parámetro variádico `...`, sentencias de control de flujo y `retornar`. Al no tener nombre, su valor es un `funcion` que se invoca con `(argumentos)` sobre la variable o expresión que la contenga.
 
-### VII.B. Punto de entrada del programa
+### VII.C. Punto de entrada del programa
 
 Una función de nivel superior llamada `principal` se ejecuta después de las
 sentencias de nivel superior al compilar y ejecutar el programa. `inicio` es

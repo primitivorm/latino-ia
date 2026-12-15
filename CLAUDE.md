@@ -778,6 +778,21 @@ saltos según el ABI del target. Antes de `longjmp`, el runtime desenrolla los
 marcos de raíces de las funciones abandonadas para que el recolector no
 conserve punteros a celdas de pila ya inválidas.
 
+## Parámetros por referencia (estilo C++)
+
+`Tipo&` declara un parámetro por referencia (alias de la variable del
+llamador) y `const Tipo&` una referencia de solo lectura. Un parámetro por
+referencia se compila como `LatValor*` en la firma directa del backend C y
+como el puntero de celda entrante en el backend LLVM; lecturas y escrituras
+atraviesan el alias, así que las modificaciones se reflejan en el llamador.
+El argumento debe ser una variable (lvalue), no un literal ni una expresión.
+Solo se admiten en funciones nombradas de nivel superior: en métodos y
+funciones anónimas son un error semántico, porque su convención de llamada
+pasa los argumentos por valor y no pueden aliasar la celda original. `const`
+sin `&` es un error de sintaxis. Ejemplo: `ejemplos/referencias.lat`; pruebas:
+`tests/test_referencias.cpp` y las variantes E2E `e2e_referencias` /
+`e2e_referencias_llvm`.
+
 ## Manejador de paquetes (input/PLAN_MANEJADOR_PAQUETES.md)
 
 Plan completo en [input/PLAN_MANEJADOR_PAQUETES.md](input/PLAN_MANEJADOR_PAQUETES.md).

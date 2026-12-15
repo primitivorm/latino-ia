@@ -207,7 +207,7 @@ Token Lexer::getNextToken() {
             break;
         case '&':
             if (peekChar() == '&') { getNextChar(); return Token{TokenType::Operador, "&&", startLine}; }
-            break;
+            return Token{TokenType::Operador, "&", startLine};
         case '|':
             if (peekChar() == '|') { getNextChar(); return Token{TokenType::Operador, "||", startLine}; }
             break;

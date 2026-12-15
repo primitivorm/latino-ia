@@ -303,6 +303,7 @@ void AnalizadorSemantico::recolectarFunciones(Programa& programa) {
             for (const ParamFuncion& p : f->parametros) {
                 info.parametrosTipo.push_back(p.tipo);
                 info.parametrosClase.push_back(p.tipoClase);
+                info.parametrosEsReferencia.push_back(p.esReferencia);
             }
             funciones[f->nombre] = std::move(info);
         } else if (auto* ext = dynamic_cast<ExternoBloque*>(s.get())) {
@@ -352,6 +353,15 @@ void AnalizadorSemantico::analizarMetodo(MetodoDef& metodo) {
         // de acceso para "p.campo" sin necesitar ningún "nuevo" inline.
         if (p.tipo == TipoAnotado::Objeto) registrarClaseVariable(p.nombre, p.tipoClase);
     }
+
+    // Los métodos se invocan por valor (convención nargs/args); no admiten
+    // parámetros por referencia (no habría un alias real a la celda del
+    // llamador).
+    for (const ParamFuncion& p : metodo.parametros)
+        if (p.esReferencia)
+            agregarError(metodo.linea,
+                         "parámetro por referencia '" + p.nombre +
+                             "' no válido en un método");
 
     ++profundidadFuncion;
     analizarBloque(metodo.cuerpo);
@@ -821,6 +831,16 @@ void AnalizadorSemantico::visitar(Llamada& n) {
                                  " argumento(s), se pasaron " + std::to_string(nargs));
             }
 
+            // Parámetros por referencia: el argumento debe ser una variable
+            // simple (lvalue), no una expresión arbitraria, pues se pasa la
+            // dirección de su celda.
+            for (size_t i = 0; i < info.parametrosEsReferencia.size() && i < nargs; i++)
+                if (info.parametrosEsReferencia[i] &&
+                    !dynamic_cast<Identificador*>(n.argumentos[i].get()))
+                    agregarError(id->linea,
+                                 "el parámetro por referencia de '" + nombre +
+                                     "' requiere una variable como argumento");
+
             // PLAN_GENERICOS.md: inferencia + chequeo de bounds en el sitio de
             // llamada de una función genérica ("identidad(5)" / turbofish
             // "identidad::<numero>(5)"). No se intenta si la aridad ya falló.
@@ -1281,6 +1301,17 @@ void AnalizadorSemantico::visitar(Asignacion& n) {
                                : TipoAnotado::Ninguno;
 
         if (auto* id = dynamic_cast<Identificador*>(n.destinos[i].get())) {
+            // Una referencia de solo lectura ("const Tipo&") no se puede
+            // reasignar dentro del cuerpo de la función.
+            bool soloLectura = false;
+            for (auto it = pilaParametrosSoloLectura_.rbegin();
+                 it != pilaParametrosSoloLectura_.rend(); ++it)
+                if (it->count(id->nombre)) { soloLectura = true; break; }
+            if (soloLectura)
+                agregarError(id->linea,
+                             "no se puede asignar a la referencia de solo lectura '" +
+                                 id->nombre + "'");
+
             // Verificación estática: si hay anotación y el valor es un literal,
             // detectar la incompatibilidad en compilación.
             if (tipo != TipoAnotado::Ninguno && i < n.valores.size() && n.valores[i]) {
@@ -1478,6 +1509,13 @@ void AnalizadorSemantico::visitar(FuncionDef& n) {
         if (p.tipo == TipoAnotado::Objeto) registrarClaseVariable(p.nombre, p.tipoClase);  // PLAN_POO.md (Reto 6)
     }
 
+    // Parámetros de solo lectura ("const Tipo&"): el cuerpo no puede
+    // reasignarlos (se rastrean por pila para soportar funciones anidadas).
+    std::unordered_set<std::string> soloLectura;
+    for (const ParamFuncion& p : n.parametros)
+        if (p.esReferenciaConst) soloLectura.insert(p.nombre);
+    pilaParametrosSoloLectura_.push_back(std::move(soloLectura));
+
     ++profundidadFuncion;
     if (n.variadico) ++profundidadVariadica;
     if (n.inseguro) ++profundidadInseguro;  // PLAN_FFI.md (F4): "funcion inseguro nombre(...)"
@@ -1486,6 +1524,7 @@ void AnalizadorSemantico::visitar(FuncionDef& n) {
     if (n.variadico) --profundidadVariadica;
     --profundidadFuncion;
 
+    pilaParametrosSoloLectura_.pop_back();
     salirAmbito();
     salirGenericos();
 }
@@ -1501,6 +1540,15 @@ void AnalizadorSemantico::visitar(FuncionAnonima& n) {
         declararVariable(p.nombre, p.tipo, n.linea, false, p.tipoElemento, p.tipoElementoClase);
         if (p.tipo == TipoAnotado::Objeto) registrarClaseVariable(p.nombre, p.tipoClase);
     }
+
+    // Las funciones anónimas se invocan por valor (convención LatFnModulo);
+    // no admiten parámetros por referencia (no hay forma de aliasar la celda
+    // del llamador a través de un valor LatValor).
+    for (const ParamFuncion& p : n.parametros)
+        if (p.esReferencia)
+            agregarError(n.linea,
+                         "parámetro por referencia '" + p.nombre +
+                             "' no válido en una función anónima");
 
     ++profundidadFuncion;          // 'retorno' es válido dentro del cuerpo
     if (n.variadico) ++profundidadVariadica;
