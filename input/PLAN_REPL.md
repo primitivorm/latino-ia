@@ -34,7 +34,7 @@ modifica y no gana un REPL en v1.
 - [x] R5: Front-end interactivo y modo no interactivo (`getline`).
 - [x] R6: Editor de línea con historial y colores (solo TTY).
 - [x] R7: Comandos de sesión (`:guardar`, `:cargar`, `:reiniciar`, `]`, `?`).
-- [ ] R8: Pruebas, documentación y cierre.
+- [x] R8: Pruebas, documentación y cierre.
 
 ## Decisiones de diseño
 
@@ -891,10 +891,10 @@ dependen de la terminal ni de colores.
 
 ## Estado
 
-R0-R7 completas; R8 pendiente. R0 (barrera de recuperación del runtime) y
-R2 (`SesionJit`) son independientes del resto; R1 dejó la CLI y el andamiaje.
-La verificación final requiere LLVM 18 real (`build-llvm/`), además del build
-sin LLVM (`build/`), y `ctest` en serie.
+R0-R8 completas. R0 (barrera de recuperación del runtime) y R2 (`SesionJit`)
+son independientes del resto; R1 dejó la CLI y el andamiaje. La verificación
+final se hizo con LLVM 18 real (`build-llvm/`) y con el build sin LLVM
+(`build/`), con `ctest` en serie (nunca `-j`).
 
 **R3 (codegen LLVM de celdas):** `GeneradorLLVM::generarCelda` genera el
 módulo de una celda sobre el AST acumulado de la sesión y sin `main`:
@@ -1090,4 +1090,45 @@ el `cwd` del paquete con artefacto real, `] ejecutar`, y `--manifiesto "ruta
 con espacios"` entrecomillado. `test_repl`, `test_sesion_jit`,
 `test_runtime_repl`, `test_editor_linea` y `test_parser` siguen en verde. La
 corrida completa en serie y la documentación de usuario quedan para R8.
+
+**R8 (pruebas, documentación y cierre):** cierra el plan. Las suites del REPL
+ya estaban registradas en `tests/CMakeLists.txt` desde sus fases: `test_repl`,
+`test_sesion_jit` y `test_repl_e2e` dentro de `if(LATINO_LLVM_BACKEND)`;
+`test_runtime_repl` y `test_editor_linea` en ambos builds (no dependen de
+LLVM). Las ampliaciones de `test_parser` (celda incompleta) y
+`test_codegen_llvm` (codegen de celdas) viven en sus targets existentes.
+
+`tools/abi_probe.c` se revisó y **no necesitó cambios**: el código generado
+por las celdas no llama a `lat_repl_*` (las llama el host desde C++) y
+`lat_fatal`/`lat_repl_recuperar` son internos del runtime; la barrera no
+forma parte de la ABI que el backend LLVM importa desde
+`generated/runtime_abi.ll`.
+
+Documentación: `README.md` gana la sección
+[REPL interactivo](../README.md#repl-interactivo-estilo-julia) (uso, celdas,
+`ans`, errores, tabla de comandos, modo no interactivo, historial/editor y
+limitaciones) y actualiza la tabla de fases, la estructura y la lista de
+suites. `CLAUDE.md` documenta la arquitectura (`repl.cpp`, `sesion_repl.cpp`,
+`sesion_jit.cpp`, `editor_linea.cpp`, `cli_paquetes.cpp`), las decisiones
+D1-D12, los hallazgos, las limitaciones y la verificación. `SINTAXIS.md` no
+cambia: el REPL no agrega sintaxis al lenguaje.
+
+Medición de R8 (Windows x64, `build-llvm/`, Release, mediana de 10 corridas):
+arranque + `:salir` ~47 ms; arranque + celda `1 + 1` ~44 ms (la primera celda
+JIT no añade un coste apreciable al arranque); 100 celdas `v<i> = <i>` ~1,1 s,
+300 celdas ~8,4 s y 1000 celdas ~118 s — el coste por celda crece porque el
+análisis semántico y parte del codegen se rehacen sobre todo el AST acumulado
+(O(n²) documentado). Memoria máxima observada: ~6,4 MB solo con el arranque,
+~20 MB con 100 celdas y ~28 MB con 300; cada celda retiene su módulo LLVM en
+el `JITDylib` compartido hasta `:reiniciar`, que jubila el JIT anterior en
+Windows (D11) y libera el estado del runtime con `lat_liberar_todo()`. Una
+futura fase puede usar `ResourceTracker`/`JITDylib` por celda o análisis
+incremental.
+
+Verificación final: `ctest` completo **en serie** (nunca `ctest -j`) en
+`build-llvm/` (LLVM 18.1 real, 172/172 en verde en 4518.83 s, incluidas las
+variantes `_llvm`) y en `build/` (sin LLVM, 98/98 en verde en 1852.56 s). No
+hay regresiones en la CLI legada, `--jit`, AOT, paquetes, macros, POO,
+genéricos, FFI, hilos ni excepciones. Con esto el plan v1 (fases R0-R8) queda completo; los puntos de
+"Fuera de alcance" siguen fuera de v1.
 
