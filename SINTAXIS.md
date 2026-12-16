@@ -382,7 +382,7 @@ hasta i == 10
 #salida: 0 1 2 3 4 5 6 7 8 9
 ```
 
-Se puede salir de los bucles (`desde`, `mientras` y `repetir`) con la palabra reservada `romper`.
+Se puede salir de los bucles (`desde`, `mientras`, `para` y `repetir`) con la palabra reservada `romper`, y saltar a la siguiente iteración con `continuar` (al estilo de C++).
 ```python
 desde(i=0; i < 10; i++)
     si (i == 5)
@@ -391,6 +391,14 @@ desde(i=0; i < 10; i++)
     imprimir(i)
 fin
 #salida: 0 1 2 3 4   #se imprime solo hasta el 4
+
+desde(i=0; i < 5; i++)
+    si (i == 2)
+        continuar  #salta la iteración cuando i vale 2
+    fin
+    imprimir(i)
+fin
+#salida: 0 1 3 4
 ```
 
 <a name="ir_a"></a>

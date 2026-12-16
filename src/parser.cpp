@@ -409,6 +409,14 @@ SentPtr Parser::parseSentencia() {
             r->linea = l;
             return r;
         }
+        if (p == "continuar") {
+            int l = actual.line;
+            avanzar();
+            consumirFinDeSentencia();
+            auto r = std::make_unique<Continuar>();
+            r->linea = l;
+            return r;
+        }
         if (p == "ir_a" || p == "ir") {
             int l = actual.line;
             avanzar(); // consume ir_a/ir
