@@ -584,6 +584,50 @@ static void prueba_ir_a_etiqueta_duplicada() {
                "etiqueta duplicada 'inicio'");
 }
 
+static void prueba_argumentos_opcionales_y_defecto() {
+  esperarOK("defecto_y_opcional_ok",
+            "funcion f(a, b = 2, c?)\n"
+            "    retornar a\n"
+            "fin\n"
+            "f(1)\n"
+            "f(1, 3)\n"
+            "f(1, 3, 4)\n"
+            "funcion g(a, b = 2, ...)\n"
+            "    retornar a\n"
+            "fin\n"
+            "g(1)\n"
+            "g(1, 3, 4, 5)\n");
+}
+
+static void prueba_argumentos_opcionales_errores() {
+  esperarError("menos_de_los_requeridos",
+               "funcion f(a, b = 2)\n    retornar a\nfin\nf()\n",
+               "espera 1..2 argumento(s), se pasaron 0");
+  esperarError("mas_de_los_declarados",
+               "funcion f(a, b = 2)\n    retornar a\nfin\nf(1, 2, 3)\n",
+               "espera 1..2 argumento(s), se pasaron 3");
+  esperarError("requerido_despues_de_opcional",
+               "funcion f(a = 1, b)\n    retornar a\nfin\nf(1, 2)\n",
+               "no puede ir después de un parámetro opcional");
+  esperarError("opcional_por_referencia",
+               "funcion f(a, b: numero& = 1)\n    retornar a\nfin\n",
+               "no puede ser por referencia");
+  esperarError("defecto_no_puede_usar_parametro",
+               "funcion f(a, b = a)\n    retornar b\nfin\n",
+               "no puede referirse al parámetro 'a'");
+  esperarError("opcional_con_defecto",
+               "funcion f(a? = 1)\n    retornar a\nfin\n",
+               "no puede tener '?' y valor por defecto a la vez");
+  esperarError("constructor_con_defecto",
+               "clase C\n"
+               "    fun C(x = 1)\n"
+               "        este.x = x\n"
+               "    fin\n"
+               "fin\n"
+               "c = nuevo C(1, 2)\n",
+               "constructor de 'C' espera 0..1 argumento(s), se pasaron 2");
+}
+
 int main() {
   prueba_programa_valido();
   prueba_variable_no_declarada();
@@ -633,6 +677,8 @@ int main() {
   prueba_ir_alias_ok();
   prueba_ir_a_etiqueta_no_definida();
   prueba_ir_a_etiqueta_duplicada();
+  prueba_argumentos_opcionales_y_defecto();
+  prueba_argumentos_opcionales_errores();
 
   std::cout << "\nComprobaciones: " << g_checks << "   Fallos: " << g_fallos
             << std::endl;

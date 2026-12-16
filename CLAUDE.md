@@ -271,9 +271,13 @@ repetir / hasta cond
 elegir x / caso N: / defecto: / fin
 
 # Funciones
-funcion nombre(a, b)
-    retornar a + b
+funcion nombre(a, b = 2, c?)
+    retornar a + b      # c? se enlaza a nulo si se omite
 fin
+
+# Parámetros opcionales: los requeridos van antes que los opcionales/default
+# también funcionan en funciones anónimas, métodos, constructores y estáticos
+# el default no puede referirse a los parámetros de su propia firma
 
 # Múltiples valores de retorno (estilo Go): retornar varios y desempaquetar
 funcion dividir(a, b)

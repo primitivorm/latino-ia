@@ -757,6 +757,29 @@ static void prueba_tipo_calificado_con_alias_que_no_es_namespace() {
           "aunque resolverModuloUnico no aborte por el (limitacion preexistente, ver M3)");
 }
 
+static void prueba_expresion_defecto_reescrita_en_modulo() {
+    auto prog = parsear(
+        "exportar funcion f(a = normalizar(5))\n"
+        "    retornar a\n"
+        "fin\n"
+        "funcion normalizar(x)\n"
+        "    retornar x\n"
+        "fin\n");
+    ResolutorModulos::resolverModuloUnico(*prog, RUTA);
+
+    CHECK(prog->sentencias.size() == 2, "el módulo conserva las dos declaraciones");
+    auto* f = dynamic_cast<FuncionDef*>(prog->sentencias[0].get());
+    CHECK(f != nullptr && !f->parametros.empty(), "la función exportada conserva su parámetro");
+    if (!f || f->parametros.empty()) return;
+
+    auto* llamadaDefecto = dynamic_cast<Llamada*>(f->parametros[0].valorDefecto.get());
+    auto* destino = llamadaDefecto
+                        ? dynamic_cast<Identificador*>(llamadaDefecto->destino.get())
+                        : nullptr;
+    CHECK(destino != nullptr && destino->nombre == PREFIJO + "normalizar",
+          "la expresión por defecto se reescribe al nombre mangled del módulo");
+}
+
 int main() {
     prueba_slug_desde_ruta();
     prueba_participa_de_modulos();
@@ -767,6 +790,7 @@ int main() {
     prueba_clase_herencia_nuevo_y_es();
     prueba_tipo_por_nombre_en_campo_y_retorno();
     prueba_asignacion_multiple_top_level();
+    prueba_expresion_defecto_reescrita_en_modulo();
 
     prueba_import_nombrado_con_alias();
     prueba_import_nombre_no_exportado();

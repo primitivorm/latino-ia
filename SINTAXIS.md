@@ -483,6 +483,52 @@ parametro 3: 3
 3
 ```
 
+### Argumentos opcionales y valores por defecto (estilo TypeScript)
+
+Un parámetro puede declararse con un valor por defecto (`nombre = expresión`) o
+como opcional (`nombre?: tipo`, también `nombre?` sin anotación). Si el llamador
+omite el argumento, se usa la expresión por defecto; en el caso de `?` se enlaza
+`nulo`. Los parámetros obligatorios deben ir antes que los opcionales, y `?`
+no se combina con `= expresión` en el mismo parámetro.
+
+```python
+funcion etiqueta(nombre, prefijo = "Sr.", sufijo?)
+    escribir(prefijo)
+    escribir(nombre)
+    escribir(sufijo)
+fin
+
+etiqueta("Luz", "Buenas", "!")  # Buenas / Luz / !
+etiqueta("Luz")                 # Sr. / Luz / nulo
+```
+
+También funcionan en funciones anónimas, métodos, constructores y métodos
+estáticos:
+
+```python
+f = fun(a, b = 10) ret a + b fin
+escribir(f(1))        # 11
+
+clase Contador
+    fun Contador(inicial = 0)
+        este.n = inicial
+    fin
+    fun sumar(x, y = 3)
+        ret x + y
+    fin
+fin
+
+c = nuevo Contador()
+escribir(c.sumar(1))  # 4
+```
+
+Los parámetros por referencia (`Tipo&`) no pueden ser opcionales ni tener
+valor por defecto. Las expresiones por defecto se evalúan fuera del cuerpo, así
+que no pueden referirse a los parámetros de su propia firma (`funcion f(a, b = a)`
+es un error); sí pueden usar globales, funciones y tipos visibles en la
+declaración. Las funciones variádicas (`...`) siguen siendo el mecanismo para
+pasar un número arbitrario de argumentos.
+
 ### VII.A. Parámetros por referencia (estilo C++)
 
 Un parámetro puede declararse por referencia con `&` después del tipo (`numero&`).

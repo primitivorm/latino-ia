@@ -444,6 +444,7 @@ private:
                 renombrarTipo(p.tipoClase);
                 renombrarListaTipos(p.tipoArgs);  // PLAN_GENERICOS.md: "p: Pila<OtraClaseDelModulo>"
             }
+            visitarExpr(p.valorDefecto);
         }
         if (tipoRetorno == TipoAnotado::Objeto) renombrarTipo(tipoRetornoClase);
 
