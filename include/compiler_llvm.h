@@ -543,6 +543,8 @@ private:
     // interno, hacia donde salta un `romper` (ver genSentencia). Vacía
     // fuera de la traducción de un bucle.
     std::vector<llvm::BasicBlock*> pilaSalidasBucle_;
+    // Bloque destino de `continuar` por nivel de bucle (header/latch/condición según el tipo de bucle).
+    std::vector<llvm::BasicBlock*> pilaContinuacionesBucle_;
 
     // (Fase L6) Información de una función de usuario ya declarada --
     // equivalente a GeneradorC::InfoFuncion (compiler.h), con el
@@ -593,8 +595,8 @@ private:
     void emitirLiberarBloqueos(llvm::IRBuilder<>& builder, llvm::Module& modulo,
                               size_t desde = 0);
     // Registra la entrada/salida de un bucle junto con su bloque de salida:
-    // un `romper` libera solo los cerrojos tomados dentro del bucle actual.
-    void entrarBucle(llvm::BasicBlock* salida);
+    // `romper`/`continuar` liberan solo los cerrojos tomados dentro del bucle actual.
+    void entrarBucle(llvm::BasicBlock* salida, llvm::BasicBlock* continuacion);
     void salirBucle();
 
     // Nombre de variable de nivel superior -> celda global real (ver

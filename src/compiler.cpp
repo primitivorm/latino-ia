@@ -1205,9 +1205,13 @@ void GeneradorC::genSentenciaImpl(Sentencia* s) {
         genSentencia(de->inicio.get());
         emitir("while (lat_es_verdadero(" + genExpr(de->condicion.get()) + ")) {");
         ++indentacion;
+        std::string lblCont = "lat_cont_" + nuevoTemp();
         bloqueosPorBucle.push_back(bloqueosActivos.size());
+        etiquetasContinuarBucle.push_back(lblCont);
         genBloque(de->cuerpo);
+        etiquetasContinuarBucle.pop_back();
         bloqueosPorBucle.pop_back();
+        emitir(lblCont + ": ;");
         genSentencia(de->incremento.get());
         --indentacion;
         emitir("}");
@@ -1218,6 +1222,7 @@ void GeneradorC::genSentenciaImpl(Sentencia* s) {
         std::string idx = nuevoTemp();
         std::string len = nuevoTemp();
         std::string actual = nuevoTemp();
+        std::string lblCont = "lat_cont_" + nuevoTemp();
         emitir("LatValor " + iter + " = " + genExpr(pa->iterable.get()) + ";");
         emitir("lat_raices_empujar_temporal(&" + iter + ");");
         emitir("if (" + iter + ".tipo == LAT_ARREGLO) {");
@@ -1227,7 +1232,9 @@ void GeneradorC::genSentenciaImpl(Sentencia* s) {
         emitir("LatValor " + actual + " = " + iter + ".como.arreglo->datos[" + idx + "];");
         emitir(GeneradorC::varC(pa->variable) + " = " + actual + ";");
         bloqueosPorBucle.push_back(bloqueosActivos.size());
+        etiquetasContinuarBucle.push_back(""); // for-loop: continue nativo es correcto
         genBloque(pa->cuerpo);
+        etiquetasContinuarBucle.pop_back();
         bloqueosPorBucle.pop_back();
         --indentacion;
         emitir("}");
@@ -1239,7 +1246,9 @@ void GeneradorC::genSentenciaImpl(Sentencia* s) {
         emitir("LatValor " + actual + " = " + iter + ".como.lista->datos[" + idx + "];");
         emitir(GeneradorC::varC(pa->variable) + " = " + actual + ";");
         bloqueosPorBucle.push_back(bloqueosActivos.size());
+        etiquetasContinuarBucle.push_back("");
         genBloque(pa->cuerpo);
+        etiquetasContinuarBucle.pop_back();
         bloqueosPorBucle.pop_back();
         --indentacion;
         emitir("}");
@@ -1252,8 +1261,11 @@ void GeneradorC::genSentenciaImpl(Sentencia* s) {
         ++indentacion;
         emitir(GeneradorC::varC(pa->variable) + " = " + actual + ";");
         bloqueosPorBucle.push_back(bloqueosActivos.size());
+        etiquetasContinuarBucle.push_back(lblCont);
         genBloque(pa->cuerpo);
+        etiquetasContinuarBucle.pop_back();
         bloqueosPorBucle.pop_back();
+        emitir(lblCont + ": ;");
         emitir(actual + " = lat_rango_siguiente(" + iter + ", " + actual + ");");
         --indentacion;
         emitir("}");
@@ -1267,7 +1279,9 @@ void GeneradorC::genSentenciaImpl(Sentencia* s) {
         emitir("while (lat_es_verdadero(" + genExpr(mi->condicion.get()) + ")) {");
         ++indentacion;
         bloqueosPorBucle.push_back(bloqueosActivos.size());
+        etiquetasContinuarBucle.push_back(""); // while: continue nativo reevalúa condición
         genBloque(mi->cuerpo);
+        etiquetasContinuarBucle.pop_back();
         bloqueosPorBucle.pop_back();
         --indentacion;
         emitir("}");
@@ -1276,9 +1290,13 @@ void GeneradorC::genSentenciaImpl(Sentencia* s) {
     if (auto* re = dynamic_cast<Repetir*>(s)) {
         emitir("do {");
         ++indentacion;
+        std::string lblCont = "lat_cont_" + nuevoTemp();
         bloqueosPorBucle.push_back(bloqueosActivos.size());
+        etiquetasContinuarBucle.push_back(lblCont);
         genBloque(re->cuerpo);
+        etiquetasContinuarBucle.pop_back();
         bloqueosPorBucle.pop_back();
+        emitir(lblCont + ": ;");
         --indentacion;
         emitir("} while (!lat_es_verdadero(" + genExpr(re->condicionHasta.get()) + "));");
         return;
@@ -1319,6 +1337,19 @@ void GeneradorC::genSentenciaImpl(Sentencia* s) {
                                   : bloqueosPorBucle.back());
         emitir("lat_recoger(lat_nulo());");
         emitir("break;");
+        return;
+    }
+    if (dynamic_cast<Continuar*>(s)) {
+        // Igual que romper: liberar solo los cerrojos tomados dentro del bucle.
+        emitirLiberarBloqueos(bloqueosPorBucle.empty()
+                                  ? bloqueosActivos.size()
+                                  : bloqueosPorBucle.back());
+        emitir("lat_recoger(lat_nulo());");
+        if (!etiquetasContinuarBucle.empty() && !etiquetasContinuarBucle.back().empty()) {
+            emitir("goto " + etiquetasContinuarBucle.back() + ";");
+        } else {
+            emitir("continue;");
+        }
         return;
     }
     if (auto* g = dynamic_cast<IrA*>(s)) {

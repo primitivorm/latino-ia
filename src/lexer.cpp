@@ -242,7 +242,7 @@ bool Lexer::esPalabraReservada(const std::string& palabra) const {
         // Existentes
         "caso", "cierto", "verdadero", "defecto", "otro", "desde", "elegir", "falso", "fin",
         "funcion", "fun", "global", "hasta", "incluir", "ir", "ir_a", "mientras", "nulo", "para", "en", "repetir",
-        "regresar", "retornar", "ret", "retorno", "romper", "si", "sino", "osi",
+        "regresar", "retornar", "ret", "retorno", "romper", "continuar", "si", "sino", "osi",
         "var", "variable", "const", "constante",
         // Nuevas palabras reservadas para POO (PLAN_POO.md)
         "clase", "estructura", "interfaz",

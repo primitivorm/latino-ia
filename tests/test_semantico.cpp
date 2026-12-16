@@ -559,15 +559,15 @@ static void prueba_ffi_colision_entre_externas() {
 }
 
 static void prueba_ir_a_etiqueta_ok() {
-  esperarOK("ir_a_ok", "ir_a fin\n"
+  esperarOK("ir_a_ok", "ir_a salto\n"
                        "escribir(1)\n"
-                       "fin:\n"
+                       "salto:\n"
                        "escribir(2)\n");
 }
 
 static void prueba_ir_alias_ok() {
-  esperarOK("ir_alias_ok", "ir fin\n"
-                           "fin:\n"
+  esperarOK("ir_alias_ok", "ir salto\n"
+                           "salto:\n"
                            "escribir(1)\n");
 }
 

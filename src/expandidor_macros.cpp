@@ -141,7 +141,7 @@ public:
 
 private:
     struct Salida {
-        enum class Control { Normal, Retorno, Rompe };
+        enum class Control { Normal, Retorno, Rompe, Continua };
         Control control = Control::Normal;
         ValorMacro valor;
     };
@@ -502,6 +502,7 @@ SentPtr SistemaMacros::copiarSent(const Sentencia* s, int modo, Entorno* entorno
         return c;
     }
     if (dynamic_cast<const Romper*>(s)) return std::make_unique<Romper>();
+    if (dynamic_cast<const Continuar*>(s)) return std::make_unique<Continuar>();
     if (auto* n = dynamic_cast<const IrA*>(s)) { auto c = std::make_unique<IrA>(); copiaBase(c.get()); c->nombre=n->nombre; return c; }
     if (auto* n = dynamic_cast<const Etiqueta*>(s)) { auto c = std::make_unique<Etiqueta>(); copiaBase(c.get()); c->nombre=n->nombre; return c; }
     if (auto* n = dynamic_cast<const FuncionDef*>(s)) {
@@ -1198,6 +1199,8 @@ ValorMacro SistemaMacros::llamarFuncion(const ValorMacro& funcion,
     Salida salida = ejecutarLista(cuerpo, *entornoHijo);
     if (salida.control == Salida::Control::Rompe)
         fallar("'romper' fuera de un bucle dentro de una macro", linea);
+    if (salida.control == Salida::Control::Continua)
+        fallar("'continuar' fuera de un bucle dentro de una macro", linea);
     return salida.valor;
 }
 
@@ -1508,6 +1511,7 @@ SistemaMacros::Salida SistemaMacros::ejecutar(Sentencia& sentencia, Entorno& ent
             salida = ejecutarLista(n->cuerpo, entorno);
             if (salida.control == Salida::Control::Retorno) return salida;
             if (salida.control == Salida::Control::Rompe) { salida.control = Salida::Control::Normal; break; }
+            if (salida.control == Salida::Control::Continua) { salida.control = Salida::Control::Normal; continue; }
         }
     } else if (auto* n = dynamic_cast<Desde*>(&sentencia)) {
         if (n->inicio) ejecutar(*n->inicio, entorno);
@@ -1517,7 +1521,13 @@ SistemaMacros::Salida SistemaMacros::ejecutar(Sentencia& sentencia, Entorno& ent
             salida = ejecutarLista(n->cuerpo, entorno);
             if (salida.control == Salida::Control::Retorno) return salida;
             if (salida.control == Salida::Control::Rompe) { salida.control = Salida::Control::Normal; break; }
-            if (n->incremento) ejecutar(*n->incremento, entorno);
+            if (salida.control != Salida::Control::Continua) {
+                if (n->incremento) ejecutar(*n->incremento, entorno);
+            } else {
+                salida.control = Salida::Control::Normal;
+                if (n->incremento) ejecutar(*n->incremento, entorno);
+                continue;
+            }
         }
     } else if (auto* n = dynamic_cast<Para*>(&sentencia)) {
         ValorMacro iterable = evaluar(n->iterable.get(), entorno);
@@ -1543,6 +1553,7 @@ SistemaMacros::Salida SistemaMacros::ejecutar(Sentencia& sentencia, Entorno& ent
             salida = ejecutarLista(n->cuerpo, entorno);
             if (salida.control == Salida::Control::Retorno) return salida;
             if (salida.control == Salida::Control::Rompe) { salida.control = Salida::Control::Normal; break; }
+            if (salida.control == Salida::Control::Continua) { salida.control = Salida::Control::Normal; continue; }
         }
     } else if (auto* n = dynamic_cast<Repetir*>(&sentencia)) {
         int iteraciones = 0;
@@ -1551,9 +1562,12 @@ SistemaMacros::Salida SistemaMacros::ejecutar(Sentencia& sentencia, Entorno& ent
             salida = ejecutarLista(n->cuerpo, entorno);
             if (salida.control == Salida::Control::Retorno) return salida;
             if (salida.control == Salida::Control::Rompe) { salida.control = Salida::Control::Normal; break; }
+            if (salida.control == Salida::Control::Continua) { salida.control = Salida::Control::Normal; /* reevaluar condición */ }
         } while (!esVerdadero(evaluar(n->condicionHasta.get(), entorno)));
     } else if (dynamic_cast<Romper*>(&sentencia)) {
         salida.control = Salida::Control::Rompe;
+    } else if (dynamic_cast<Continuar*>(&sentencia)) {
+        salida.control = Salida::Control::Continua;
     } else if (dynamic_cast<IrA*>(&sentencia) || dynamic_cast<Etiqueta*>(&sentencia)) {
         // goto/etiquetas no tienen semántica en ejecución de macros; se conservan como sentencias.
     } else if (auto* n = dynamic_cast<FuncionDef*>(&sentencia)) {

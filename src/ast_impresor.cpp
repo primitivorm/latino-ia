@@ -262,6 +262,10 @@ void ImpresorAST::visitar(Romper&) {
     linea("Romper");
 }
 
+void ImpresorAST::visitar(Continuar&) {
+    linea("Continuar");
+}
+
 void ImpresorAST::visitar(IrA& n) {
     linea("IrA " + n.nombre);
 }

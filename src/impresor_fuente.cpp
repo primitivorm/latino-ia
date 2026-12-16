@@ -313,6 +313,8 @@ void ImpresorFuente::imprimirSentencia(const Sentencia* s) {
         salida << '\n';
     } else if (dynamic_cast<const Romper*>(s)) {
         linea("romper");
+    } else if (dynamic_cast<const Continuar*>(s)) {
+        linea("continuar");
     } else if (auto* n = dynamic_cast<const IrA*>(s)) {
         linea("ir_a " + n->nombre);
     } else if (auto* n = dynamic_cast<const Etiqueta*>(s)) {

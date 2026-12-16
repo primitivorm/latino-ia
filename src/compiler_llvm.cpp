@@ -1097,13 +1097,15 @@ void GeneradorLLVM::emitirLiberarBloqueos(llvm::IRBuilder<>& builder, llvm::Modu
         builder.CreateCall(fn, {bloqueosActivos_[i - 1]});
 }
 
-void GeneradorLLVM::entrarBucle(llvm::BasicBlock* salida) {
+void GeneradorLLVM::entrarBucle(llvm::BasicBlock* salida, llvm::BasicBlock* continuacion) {
     pilaSalidasBucle_.push_back(salida);
+    pilaContinuacionesBucle_.push_back(continuacion);
     bloqueosPorBucle_.push_back(bloqueosActivos_.size());
 }
 
 void GeneradorLLVM::salirBucle() {
     pilaSalidasBucle_.pop_back();
+    pilaContinuacionesBucle_.pop_back();
     bloqueosPorBucle_.pop_back();
 }
 
@@ -1290,7 +1292,7 @@ void GeneradorLLVM::genSentencia(Sentencia& s, llvm::IRBuilder<>& builder, llvm:
         builder.CreateCondBr(cond, bloqueCuerpo, bloqueSalida);
 
         builder.SetInsertPoint(bloqueCuerpo);
-        entrarBucle(bloqueSalida);
+        entrarBucle(bloqueSalida, bloqueHeader);
         genBloque(mi->cuerpo, builder, modulo, variables);
         salirBucle();
         if (!bloqueTerminado(builder)) builder.CreateBr(bloqueHeader);
@@ -1318,12 +1320,10 @@ void GeneradorLLVM::genSentencia(Sentencia& s, llvm::IRBuilder<>& builder, llvm:
         builder.CreateCondBr(cond, bloqueCuerpo, bloqueSalida);
 
         // El incremento vive en su propio bloque ("latch"), después del
-        // cuerpo -- un `romper` dentro del cuerpo salta directo a
-        // bloqueSalida (ver más abajo) y se salta el incremento, igual que
-        // `break;` dentro del `while (...) { cuerpo; incremento; }` que
-        // emite GeneradorC::genSentencia para Desde.
+        // cuerpo -- un `romper` salta a bloqueSalida y un `continuar` salta al
+        // latch (ejecuta el incremento y luego la condición), igual que el C.
         builder.SetInsertPoint(bloqueCuerpo);
-        entrarBucle(bloqueSalida);
+        entrarBucle(bloqueSalida, bloqueLatch);
         genBloque(de->cuerpo, builder, modulo, variables);
         salirBucle();
         if (!bloqueTerminado(builder)) builder.CreateBr(bloqueLatch);
@@ -1381,7 +1381,7 @@ void GeneradorLLVM::genSentencia(Sentencia& s, llvm::IRBuilder<>& builder, llvm:
             builder.CreateCondBr(builder.CreateICmpNE(dentro, builder.getInt32(0)), c, rFin);
             builder.SetInsertPoint(c);
             builder.CreateStore(builder.CreateLoad(tipoLatValor, actual), itVariable->second);
-            entrarBucle(rFin);
+            entrarBucle(rFin, l);
             genBloque(pa->cuerpo, builder, modulo, variables);
             salirBucle();
             if (!bloqueTerminado(builder)) builder.CreateBr(l);
@@ -1417,7 +1417,7 @@ void GeneradorLLVM::genSentencia(Sentencia& s, llvm::IRBuilder<>& builder, llvm:
             builder.CreateCall(fnNum, {idxNum, iDbl});
             builder.CreateCall(fnObtenerIndice, {actual, iterable, idxNum});
             builder.CreateStore(builder.CreateLoad(tipoLatValor, actual), itVariable->second);
-            entrarBucle(bbFin);
+            entrarBucle(bbFin, l);
             genBloque(pa->cuerpo, builder, modulo, variables);
             salirBucle();
             if (!bloqueTerminado(builder)) builder.CreateBr(l);
@@ -1442,7 +1442,7 @@ void GeneradorLLVM::genSentencia(Sentencia& s, llvm::IRBuilder<>& builder, llvm:
 
         builder.CreateBr(bloqueCuerpo);
         builder.SetInsertPoint(bloqueCuerpo);
-        entrarBucle(bloqueSalida);
+        entrarBucle(bloqueSalida, bloqueCondicion);
         genBloque(re->cuerpo, builder, modulo, variables);
         salirBucle();
         if (!bloqueTerminado(builder)) builder.CreateBr(bloqueCondicion);
@@ -1459,14 +1459,22 @@ void GeneradorLLVM::genSentencia(Sentencia& s, llvm::IRBuilder<>& builder, llvm:
     }
     if (dynamic_cast<Romper*>(&s)) {
         // PLAN_HILOS: suelta solo los cerrojos tomados dentro del bucle que
-        // se estǭ abandonando; los cerrojos exteriores siguen vigentes.
+        // se está abandonando; los cerrojos exteriores siguen vigentes.
         emitirLiberarBloqueos(builder, modulo,
                               bloqueosPorBucle_.empty() ? bloqueosActivos_.size()
                                                         : bloqueosPorBucle_.back());
         emitirRecogerNulo(builder, modulo);
         if (!pilaSalidasBucle_.empty()) builder.CreateBr(pilaSalidasBucle_.back());
-        // Sin bucle contenedor: no deber��a ocurrir (ver comentario en el
-        // header); no hay nada seguro que emitir aqu��.
+        // Sin bucle contenedor: no debería ocurrir (analizador semántico ya lo rechaza).
+        return;
+    }
+    if (dynamic_cast<Continuar*>(&s)) {
+        // Igual que romper: liberar solo los cerrojos tomados dentro del bucle actual.
+        emitirLiberarBloqueos(builder, modulo,
+                              bloqueosPorBucle_.empty() ? bloqueosActivos_.size()
+                                                        : bloqueosPorBucle_.back());
+        emitirRecogerNulo(builder, modulo);
+        if (!pilaContinuacionesBucle_.empty()) builder.CreateBr(pilaContinuacionesBucle_.back());
         return;
     }
     if (auto* g = dynamic_cast<IrA*>(&s)) {

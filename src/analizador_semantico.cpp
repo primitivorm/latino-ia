@@ -1550,6 +1550,11 @@ void AnalizadorSemantico::visitar(Romper& n) {
         agregarError(n.linea, "'romper' fuera de un bucle");
 }
 
+void AnalizadorSemantico::visitar(Continuar& n) {
+    if (profundidadBucle == 0)
+        agregarError(n.linea, "'continuar' fuera de un bucle");
+}
+
 void AnalizadorSemantico::visitar(IrA& /*n*/) {
     // ir_a (goto): la resolucion de la etiqueta la realiza el backend/enlazador.
 }

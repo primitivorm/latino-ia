@@ -88,7 +88,9 @@ private:
     // PLAN_HILOS: cerrojos tomados por `bloquear` en la función actual, para
     // liberarlos también si el cuerpo termina con `retornar`.
     std::vector<std::string> bloqueosActivos;
-    // Número de cerrojos activos al entrar en cada bucle: un `romper` debe
+    // Etiqueta de destino para `continuar` por nivel de bucle (vacía = usar `continue;` nativo).
+    std::vector<std::string> etiquetasContinuarBucle;
+    // Número de cerrojos activos al entrar en cada bucle: un `romper`/`continuar` debe
     // liberar solo los cerrojos tomados DENTRO del bucle, no los que lo
     // contienen (esos siguen vigentes hasta el final del `bloquear`).
     std::vector<size_t> bloqueosPorBucle;

@@ -48,6 +48,7 @@ public:
     void visitar(Mientras&) override;
     void visitar(Repetir&) override;
     void visitar(Romper&) override;
+    void visitar(Continuar&) override;
     void visitar(IrA&) override;
     void visitar(Etiqueta&) override;
     void visitar(FuncionDef&) override;

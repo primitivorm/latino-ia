@@ -160,6 +160,7 @@ struct Para;
 struct Mientras;
 struct Repetir;
 struct Romper;
+struct Continuar;
 struct FuncionDef;
 struct FuncionAnonima;
 struct Retornar;
@@ -263,6 +264,7 @@ struct Visitante {
     virtual void visitar(Mientras&) = 0;
     virtual void visitar(Repetir&) = 0;
     virtual void visitar(Romper&) = 0;
+    virtual void visitar(Continuar&) = 0;
     virtual void visitar(IrA&) = 0;
     virtual void visitar(Etiqueta&) = 0;
     virtual void visitar(FuncionDef&) = 0;
@@ -583,6 +585,11 @@ struct Repetir : Sentencia {
 
 // romper
 struct Romper : Sentencia {
+    LATINO_ACEPTAR
+};
+
+// continuar
+struct Continuar : Sentencia {
     LATINO_ACEPTAR
 };
 
