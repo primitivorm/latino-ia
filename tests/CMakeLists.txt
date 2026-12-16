@@ -633,6 +633,7 @@ macro(add_suite20 TARGET)
 endmacro()
 
 add_suite20(test_funciones_base)
+add_suite20(test_argumentos_opcionales_e2e)
 add_suite20(test_funciones_anonimas_e2e)
 add_suite20(test_macros_e2e)
 add_suite20(test_hilos_e2e)

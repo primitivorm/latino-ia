@@ -87,6 +87,8 @@ public:
 private:
     struct InfoFuncion {
         size_t numParametros;
+        // Opcionales: nº mínimo de argumentos que el llamador debe pasar.
+        size_t numMinParametros = 0;
         bool variadico;
         int linea;
         // PLAN_GENERICOS.md: vacío si la función no es genérica.
@@ -147,6 +149,7 @@ private:
 
     struct InfoMetodo {
         std::string nombre;
+        size_t numMinParametros = 0;
         std::vector<TipoAnotado> parametros;
         std::vector<std::string> parametrosClase;
         TipoAnotado tipoRetorno = TipoAnotado::Ninguno;
@@ -201,6 +204,12 @@ private:
     // función/método en curso; se usa para rechazar asignaciones a ellos.
     std::vector<std::unordered_set<std::string>> pilaParametrosSoloLectura_;
 
+    // Argumentos por defecto: nombres de los parámetros de la declaración
+    // cuyo default se está validando. Las expresiones por defecto se evalúan
+    // fuera del cuerpo (en el llamador, salvo en anónimas/métodos), así que
+    // no pueden referirse a los parámetros de su propia firma.
+    std::vector<std::unordered_set<std::string>> parametrosEnDefecto_;
+
     void entrarAmbito();
     void salirAmbito();
     void declararVariable(const std::string& nombre, TipoAnotado tipo, int linea, bool esConst = false,
@@ -208,6 +217,7 @@ private:
                           const std::string& claseElemento = "");
     bool estaDeclarada(const std::string& nombre) const;
     void usarIdentificador(const std::string& nombre, int linea);
+    void validarExpresionesDefecto(const std::vector<ParamFuncion>& params);
     bool esIncorporada(const std::string& nombre) const;
     bool esLibreria(const std::string& nombre) const;
     void recolectarFunciones(Programa& programa);

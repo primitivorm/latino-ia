@@ -816,12 +816,20 @@ SentPtr Parser::parseFuncion() {
             ParamFuncion param;
             param.nombre = actual.lexeme;
             avanzar();
+            if (esOperador("?")) {
+                param.opcional = true;
+                avanzar();
+            }
             if (esOperador(":")) {
                 avanzar();
                 parseTipoAnotado(param.tipo, param.tipoClase, param.tipoArgs,
                                  param.tipoElemento, param.tipoElementoClase,
                                  param.tamanosArreglo,
                                  &param.esReferencia, &param.esReferenciaConst);
+            }
+            if (esOperador("=")) {
+                avanzar();
+                param.valorDefecto = parseExpresion();
             }
             nodo->parametros.push_back(std::move(param));
             if (esDelimitador(",")) { avanzar(); continue; }
@@ -866,11 +874,21 @@ ExprPtr Parser::parseFuncionAnonima() {
             ParamFuncion param;
             param.nombre = actual.lexeme;
             avanzar();
+            // Parámetro opcional estilo TypeScript: `nombre?: tipo`. Se
+            // enlaza a `nulo` cuando el llamador omite el argumento.
+            if (esOperador("?")) {
+                param.opcional = true;
+                avanzar();
+            }
             if (esOperador(":")) {
                 avanzar();
                 parseTipoAnotado(param.tipo, param.tipoClase, param.tipoArgs,
                                  param.tipoElemento, param.tipoElementoClase, param.tamanosArreglo,
                                  &param.esReferencia, &param.esReferenciaConst);
+            }
+            if (esOperador("=")) {
+                avanzar();
+                param.valorDefecto = parseExpresion();
             }
             nodo->parametros.push_back(std::move(param));
             if (esDelimitador(",")) { avanzar(); continue; }
@@ -2018,11 +2036,19 @@ MetodoDef Parser::parseMetodoDef(const std::string& nombreClase, bool fuerzaAbst
             ParamFuncion param;
             param.nombre = actual.lexeme;
             avanzar();
+            if (esOperador("?")) {
+                param.opcional = true;
+                avanzar();
+            }
             if (esOperador(":")) {
                 avanzar();
                 parseTipoAnotado(param.tipo, param.tipoClase, param.tipoArgs,
                                  param.tipoElemento, param.tipoElementoClase, param.tamanosArreglo,
                                  &param.esReferencia, &param.esReferenciaConst);
+            }
+            if (esOperador("=")) {
+                avanzar();
+                param.valorDefecto = parseExpresion();
             }
             m.parametros.push_back(std::move(param));
             if (esDelimitador(",")) { avanzar(); continue; }

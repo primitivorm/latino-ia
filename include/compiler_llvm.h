@@ -555,6 +555,7 @@ private:
         llvm::Function* fn;
         size_t numParametros;
         bool variadico;
+        std::vector<std::shared_ptr<Expresion>> valoresDefecto;
     };
     std::unordered_map<std::string, InfoFuncionUsuario> funciones_;
 

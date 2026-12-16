@@ -448,6 +448,9 @@ llvm::Value* GeneradorLLVM::genExpr(Expresion& expr, llvm::IRBuilder<>& builder,
                     if (i < nargs) {
                         arg = genExpr(*n->argumentos[i], builder, modulo, variables);
                         if (!arg) return nullptr;
+                    } else if (i < info.valoresDefecto.size() && info.valoresDefecto[i]) {
+                        arg = genExpr(*info.valoresDefecto[i], builder, modulo, variables);
+                        if (!arg) return nullptr;
                     } else {
                         arg = builder.CreateAlloca(tipoLatValor, nullptr, "llamada_arg_nulo");
                         builder.CreateCall(fnNulo, {arg});
@@ -614,12 +617,25 @@ llvm::Value* GeneradorLLVM::genExpr(Expresion& expr, llvm::IRBuilder<>& builder,
                 if (metodoEstatico) {
                     llvm::Function* fnMetodo = declararMetodo(tipoDeclarante, *metodoEstatico, modulo);
                     size_t nargs = n->argumentos.size();
+                    size_t nParams = metodoEstatico->parametros.size();
+                    if (nParams < nargs) nParams = nargs;
                     llvm::Value* argsArr;
-                    if (nargs > 0) {
-                        argsArr = builder.CreateAlloca(tipoLatValor, builder.getInt64(nargs),
+                    if (nParams > 0) {
+                        argsArr = builder.CreateAlloca(tipoLatValor, builder.getInt64(nParams),
                                                         "estatico_args");
-                        for (size_t i = 0; i < nargs; i++) {
-                            llvm::Value* v = genExpr(*n->argumentos[i], builder, modulo, variables);
+                        for (size_t i = 0; i < nParams; i++) {
+                            llvm::Value* v;
+                            if (i < nargs) {
+                                v = genExpr(*n->argumentos[i], builder, modulo, variables);
+                            } else if (metodoEstatico->parametros[i].valorDefecto) {
+                                v = genExpr(*metodoEstatico->parametros[i].valorDefecto,
+                                            builder, modulo, variables);
+                            } else {
+                                v = builder.CreateAlloca(tipoLatValor, nullptr, "estatico_arg_nulo");
+                                llvm::Function* fnNulo = abi_->declarar(modulo, "lat_nulo");
+                                if (!fnNulo) return nullptr;
+                                builder.CreateCall(fnNulo, {v});
+                            }
                             if (!v) return nullptr;
                             llvm::Value* slot =
                                 builder.CreateGEP(tipoLatValor, argsArr, builder.getInt64(i), "estatico_arg");
@@ -629,7 +645,7 @@ llvm::Value* GeneradorLLVM::genExpr(Expresion& expr, llvm::IRBuilder<>& builder,
                         argsArr = llvm::ConstantPointerNull::get(llvm::PointerType::get(*contexto_, 0));
                     }
                     llvm::Value* celdaRet = builder.CreateAlloca(tipoLatValor, nullptr, "estatico_ret");
-                    builder.CreateCall(fnMetodo, {celdaRet, builder.getInt32((int)nargs), argsArr});
+                    builder.CreateCall(fnMetodo, {celdaRet, builder.getInt32((int)nParams), argsArr});
                     return celdaRet;
                 }
             }
@@ -794,13 +810,25 @@ llvm::Value* GeneradorLLVM::genExpr(Expresion& expr, llvm::IRBuilder<>& builder,
             }
             if (ctor) {
                 llvm::Function* fnCtor = declararMetodo(c->nombre, *ctor, modulo);
-                size_t nargsTotal = n->argumentos.size() + 1;
+                size_t nParams = ctor->parametros.size();
+                if (nParams < n->argumentos.size()) nParams = n->argumentos.size();
+                size_t nargsTotal = nParams + 1;
                 llvm::Value* argsArr =
                     builder.CreateAlloca(tipoLatValor, builder.getInt64(nargsTotal), "ctor_args");
                 llvm::Value* slot0 = builder.CreateGEP(tipoLatValor, argsArr, builder.getInt64(0), "ctor_arg0");
                 builder.CreateStore(builder.CreateLoad(tipoLatValor, obj), slot0);
-                for (size_t i = 0; i < n->argumentos.size(); i++) {
-                    llvm::Value* v = genExpr(*n->argumentos[i], builder, modulo, variables);
+                for (size_t i = 0; i < nParams; i++) {
+                    llvm::Value* v;
+                    if (i < n->argumentos.size()) {
+                        v = genExpr(*n->argumentos[i], builder, modulo, variables);
+                    } else if (ctor->parametros[i].valorDefecto) {
+                        v = genExpr(*ctor->parametros[i].valorDefecto, builder, modulo, variables);
+                    } else {
+                        v = builder.CreateAlloca(tipoLatValor, nullptr, "ctor_arg_nulo");
+                        llvm::Function* fnNulo = abi_->declarar(modulo, "lat_nulo");
+                        if (!fnNulo) return nullptr;
+                        builder.CreateCall(fnNulo, {v});
+                    }
                     if (!v) return nullptr;
                     llvm::Value* slot =
                         builder.CreateGEP(tipoLatValor, argsArr, builder.getInt64(i + 1), "ctor_arg");
@@ -844,14 +872,26 @@ llvm::Value* GeneradorLLVM::genExpr(Expresion& expr, llvm::IRBuilder<>& builder,
                 }
                 if (ctor) {
                     llvm::Function* fnCtor = declararMetodo(e->nombre, *ctor, modulo);
-                    size_t nargsTotal = n->argumentos.size() + 1;
+                    size_t nParams = ctor->parametros.size();
+                    if (nParams < n->argumentos.size()) nParams = n->argumentos.size();
+                    size_t nargsTotal = nParams + 1;
                     llvm::Value* argsArr =
                         builder.CreateAlloca(tipoLatValor, builder.getInt64(nargsTotal), "ctor_args");
                     llvm::Value* slot0 =
                         builder.CreateGEP(tipoLatValor, argsArr, builder.getInt64(0), "ctor_arg0");
                     builder.CreateStore(builder.CreateLoad(tipoLatValor, obj), slot0);
-                    for (size_t i = 0; i < n->argumentos.size(); i++) {
-                        llvm::Value* v = genExpr(*n->argumentos[i], builder, modulo, variables);
+                    for (size_t i = 0; i < nParams; i++) {
+                        llvm::Value* v;
+                        if (i < n->argumentos.size()) {
+                            v = genExpr(*n->argumentos[i], builder, modulo, variables);
+                        } else if (ctor->parametros[i].valorDefecto) {
+                            v = genExpr(*ctor->parametros[i].valorDefecto, builder, modulo, variables);
+                        } else {
+                            v = builder.CreateAlloca(tipoLatValor, nullptr, "ctor_arg_nulo");
+                            llvm::Function* fnNulo = abi_->declarar(modulo, "lat_nulo");
+                            if (!fnNulo) return nullptr;
+                            builder.CreateCall(fnNulo, {v});
+                        }
                         if (!v) return nullptr;
                         llvm::Value* slot =
                             builder.CreateGEP(tipoLatValor, argsArr, builder.getInt64(i + 1), "ctor_arg");
@@ -1686,22 +1726,6 @@ void GeneradorLLVM::genSentencia(Sentencia& s, llvm::IRBuilder<>& builder, llvm:
         auto itEste = variables.find("este");
         llvm::Value* celdaEste = itEste != variables.end() ? itEste->second : nullptr;
 
-        size_t nargsTotal = b->argumentos.size() + 1;
-        llvm::Value* argsArr = builder.CreateAlloca(tipoLatValor, builder.getInt64(nargsTotal), "base_args");
-        llvm::Value* slot0 = builder.CreateGEP(tipoLatValor, argsArr, builder.getInt64(0), "base_arg0");
-        if (celdaEste) {
-            builder.CreateStore(builder.CreateLoad(tipoLatValor, celdaEste), slot0);
-        } else {
-            llvm::Function* fnNulo = abi_->declarar(modulo, "lat_nulo");
-            builder.CreateCall(fnNulo, {slot0});
-        }
-        for (size_t i = 0; i < b->argumentos.size(); i++) {
-            llvm::Value* v = genExpr(*b->argumentos[i], builder, modulo, variables);
-            if (!v) return;
-            llvm::Value* slot = builder.CreateGEP(tipoLatValor, argsArr, builder.getInt64(i + 1), "base_arg");
-            builder.CreateStore(builder.CreateLoad(tipoLatValor, v), slot);
-        }
-
         MetodoDef* padreCtor = nullptr;
         if (!actualPadre_.empty()) {
             auto itPadre = clases_.find(actualPadre_);
@@ -1714,6 +1738,34 @@ void GeneradorLLVM::genSentencia(Sentencia& s, llvm::IRBuilder<>& builder, llvm:
                 }
             }
         }
+        size_t nParams = padreCtor ? padreCtor->parametros.size() : b->argumentos.size();
+        if (nParams < b->argumentos.size()) nParams = b->argumentos.size();
+        size_t nargsTotal = nParams + 1;
+        llvm::Value* argsArr = builder.CreateAlloca(tipoLatValor, builder.getInt64(nargsTotal), "base_args");
+        llvm::Value* slot0 = builder.CreateGEP(tipoLatValor, argsArr, builder.getInt64(0), "base_arg0");
+        if (celdaEste) {
+            builder.CreateStore(builder.CreateLoad(tipoLatValor, celdaEste), slot0);
+        } else {
+            llvm::Function* fnNulo = abi_->declarar(modulo, "lat_nulo");
+            builder.CreateCall(fnNulo, {slot0});
+        }
+        for (size_t i = 0; i < nParams; i++) {
+            llvm::Value* v;
+            if (i < b->argumentos.size()) {
+                v = genExpr(*b->argumentos[i], builder, modulo, variables);
+            } else if (padreCtor && padreCtor->parametros[i].valorDefecto) {
+                v = genExpr(*padreCtor->parametros[i].valorDefecto, builder, modulo, variables);
+            } else {
+                v = builder.CreateAlloca(tipoLatValor, nullptr, "base_arg_nulo");
+                llvm::Function* fnNulo = abi_->declarar(modulo, "lat_nulo");
+                if (!fnNulo) return;
+                builder.CreateCall(fnNulo, {v});
+            }
+            if (!v) return;
+            llvm::Value* slot = builder.CreateGEP(tipoLatValor, argsArr, builder.getInt64(i + 1), "base_arg");
+            builder.CreateStore(builder.CreateLoad(tipoLatValor, v), slot);
+        }
+
         if (padreCtor) {
             llvm::Function* fnPadreCtor = declararMetodo(actualPadre_, *padreCtor, modulo);
             llvm::Value* celdaRet = builder.CreateAlloca(tipoLatValor, nullptr, "base_ret");
@@ -1753,7 +1805,12 @@ llvm::Function* GeneradorLLVM::declararFuncion(FuncionDef& f, llvm::Module& modu
         tipoFn, enlace, "lat_fn_" + f.nombre, &modulo);
     fn->addParamAttr(0, llvm::Attribute::getWithStructRetType(*contexto_, abi_->tipoLatValor()));
 
-    funciones_[f.nombre] = InfoFuncionUsuario{fn, f.parametros.size(), f.variadico};
+    InfoFuncionUsuario info;
+    info.fn = fn;
+    info.numParametros = f.parametros.size();
+    info.variadico = f.variadico;
+    for (const auto& p : f.parametros) info.valoresDefecto.push_back(p.valorDefecto);
+    funciones_[f.nombre] = std::move(info);
     return fn;
 }
 
@@ -2089,6 +2146,33 @@ void GeneradorLLVM::genFuncionAnonima(FuncionAnonima& f, llvm::Module& modulo) {
     for (auto& [nombre, celda] : variables) raices.push_back(celda);
     emitirMarcoRaices(builder, modulo, raices);
 
+    // Los defaults de una anónima se evalúan en el callee (convención
+    // nargs/args), ya con el marco de raíces activo.
+    for (size_t i = 0; i < f.parametros.size(); ++i) {
+        const ParamFuncion& p = f.parametros[i];
+        if (!p.valorDefecto) continue;
+        llvm::Value* celda = variables[p.nombre];
+        llvm::BasicBlock* bloquePresente =
+            llvm::BasicBlock::Create(*contexto_, "anon_defecto_presente", fn);
+        llvm::BasicBlock* bloqueAusente =
+            llvm::BasicBlock::Create(*contexto_, "anon_defecto_ausente", fn);
+        llvm::BasicBlock* bloqueFin =
+            llvm::BasicBlock::Create(*contexto_, "anon_defecto_fin", fn);
+        llvm::Value* cond = builder.CreateICmpSGT(nargs, builder.getInt32((int)i),
+                                                  "hay_argumento");
+        builder.CreateCondBr(cond, bloquePresente, bloqueAusente);
+
+        builder.SetInsertPoint(bloqueAusente);
+        llvm::Value* defecto = genExpr(*p.valorDefecto, builder, modulo, variables);
+        if (!defecto) return;
+        builder.CreateStore(builder.CreateLoad(tipoLatValor, defecto), celda);
+        builder.CreateBr(bloqueFin);
+
+        builder.SetInsertPoint(bloquePresente);
+        builder.CreateBr(bloqueFin);
+        builder.SetInsertPoint(bloqueFin);
+    }
+
     for (const auto& p : f.parametros) {
         if (p.tipo == TipoAnotado::Ninguno) continue;
         llvm::Function* fnVerificar = abi_->declarar(modulo, "lat_verificar_tipo");
@@ -2276,11 +2360,40 @@ llvm::Function* GeneradorLLVM::obtenerWrapperFuncion(const std::string& nombre,
     } else {
         // Pasar cada parámetro fijo como puntero a celda (ptr), no como struct
         // por valor. La función de usuario espera (ptr sret, ptr param0, ...).
+        // La celda se llena con el argumento recibido o con `nulo`; los
+        // valores por defecto se aplican aquí también para que una llamada
+        // a través de un valor función (wrapper) sea equivalente a la llamada
+        // directa por nombre, que completa los defaults en el callsite.
         for (size_t i = 0; i < info.numParametros; i++) {
-            llvm::Value* slot = builderWrapper.CreateGEP(tipoLatValor, args,
-                                                         builderWrapper.getInt64(static_cast<int>(i)),
-                                                         "arg_slot");
-            argsUsuario.push_back(slot);
+            llvm::Value* celda = genArgumentoDeArray(
+                args, nargs, i, builderWrapper, modulo,
+                "wrapper_arg_" + std::to_string(i));
+            if (i < info.valoresDefecto.size() && info.valoresDefecto[i]) {
+                llvm::Function* fnWrapper = builderWrapper.GetInsertBlock()->getParent();
+                llvm::BasicBlock* bloquePresente =
+                    llvm::BasicBlock::Create(*contexto_, "wrapper_defecto_presente", fnWrapper);
+                llvm::BasicBlock* bloqueAusente =
+                    llvm::BasicBlock::Create(*contexto_, "wrapper_defecto_ausente", fnWrapper);
+                llvm::BasicBlock* bloqueFin =
+                    llvm::BasicBlock::Create(*contexto_, "wrapper_defecto_fin", fnWrapper);
+                llvm::Value* hayArgumento =
+                    builderWrapper.CreateICmpSGT(nargs, builderWrapper.getInt32((int)i),
+                                                 "wrapper_hay_argumento");
+                builderWrapper.CreateCondBr(hayArgumento, bloquePresente, bloqueAusente);
+
+                builderWrapper.SetInsertPoint(bloqueAusente);
+                llvm::Value* defecto =
+                    genExpr(*info.valoresDefecto[i], builderWrapper, modulo, globales_);
+                if (defecto)
+                    builderWrapper.CreateStore(
+                        builderWrapper.CreateLoad(tipoLatValor, defecto), celda);
+                builderWrapper.CreateBr(bloqueFin);
+
+                builderWrapper.SetInsertPoint(bloquePresente);
+                builderWrapper.CreateBr(bloqueFin);
+                builderWrapper.SetInsertPoint(bloqueFin);
+            }
+            argsUsuario.push_back(celda);
         }
     }
 
@@ -2298,11 +2411,11 @@ void GeneradorLLVM::recolectarTipos(Programa& programa) {
     estructuras_.clear();
     interfaces_.clear();
     for (auto& s : programa.sentencias) {
-        if (auto* c = dynamic_cast<ClaseDef*>(s.get()))
+        if (auto* c = dynamic_cast<ClaseDef*>(s.get())) {
             clases_[c->nombre] = c;
-        else if (auto* e = dynamic_cast<EstructuraDef*>(s.get()))
+        } else if (auto* e = dynamic_cast<EstructuraDef*>(s.get())) {
             estructuras_[e->nombre] = e;
-        else if (auto* i = dynamic_cast<InterfazDef*>(s.get()))
+        } else if (auto* i = dynamic_cast<InterfazDef*>(s.get()))
             interfaces_[i->nombre] = i;
         else if (auto* e = dynamic_cast<EnumDef*>(s.get()))
             enumeradores_[e->nombre] = e;
@@ -2640,6 +2753,36 @@ void GeneradorLLVM::genMetodo(const std::string& claseNombre, MetodoDef& metodo,
     for (auto& [nombre, celda] : globales_) raices.push_back(celda);
     for (auto& [nombre, celda] : variables) raices.push_back(celda);  // incluye "este"
     emitirMarcoRaices(builder, modulo, raices);
+
+    // Completar los argumentos omitidos dentro del método (nargs/args), con
+    // el marco de raíces ya activo. Así el despacho dinámico usa siempre los
+    // valores por defecto de la clase concreta, no los de un método con el
+    // mismo nombre en otra clase.
+    llvm::Function* fnActual = builder.GetInsertBlock()->getParent();
+    for (size_t i = 0; i < metodo.parametros.size(); ++i) {
+        const ParamFuncion& p = metodo.parametros[i];
+        if (!p.valorDefecto) continue;
+        llvm::Value* celda = variables[p.nombre];
+        llvm::BasicBlock* bloquePresente =
+            llvm::BasicBlock::Create(*contexto_, "defecto_presente", fnActual);
+        llvm::BasicBlock* bloqueAusente =
+            llvm::BasicBlock::Create(*contexto_, "defecto_ausente", fnActual);
+        llvm::BasicBlock* bloqueFin =
+            llvm::BasicBlock::Create(*contexto_, "defecto_fin", fnActual);
+        llvm::Value* cond = builder.CreateICmpSGT(nargs, builder.getInt32((int)(i + offset)),
+                                                  "hay_argumento");
+        builder.CreateCondBr(cond, bloquePresente, bloqueAusente);
+
+        builder.SetInsertPoint(bloqueAusente);
+        llvm::Value* defecto = genExpr(*p.valorDefecto, builder, modulo, variables);
+        if (!defecto) return;
+        builder.CreateStore(builder.CreateLoad(tipoLatValor, defecto), celda);
+        builder.CreateBr(bloqueFin);
+
+        builder.SetInsertPoint(bloquePresente);
+        builder.CreateBr(bloqueFin);
+        builder.SetInsertPoint(bloqueFin);
+    }
 
     // Chequeos de tipo de parámetros anotados -- paridad con
     // GeneradorC::genMetodo/genFuncion. PLAN_GENERICOS.md: erasure -- ver

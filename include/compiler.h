@@ -38,6 +38,8 @@ private:
         // Paralelo a los parámetros: true si el i-ésimo se pasa por referencia
         // (LatValor* en la firma directa C), false si se pasa por valor.
         std::vector<bool> parametrosEsReferencia = {};
+        // Valores por defecto (nullptr si el parámetro es obligatorio o `?`).
+        std::vector<std::shared_ptr<Expresion>> valoresDefecto;
     };
 
     // PLAN_FFI.md (F5): firma de una función "externo" ya recolectada, para
@@ -57,6 +59,8 @@ private:
     std::unordered_map<std::string, EstructuraDef*> estructuras;
     std::unordered_map<std::string, InterfazDef*> interfaces;
     std::unordered_map<std::string, EnumDef*> enumeradores;
+    // Valores por defecto de métodos, indexados por "Clase_metodo".
+    std::unordered_map<std::string, std::vector<std::shared_ptr<Expresion>>> valoresDefectoMetodos;
     std::string actualClase;
     std::string actualPadre;
     bool enConstructor = false;

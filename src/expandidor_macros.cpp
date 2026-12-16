@@ -373,6 +373,9 @@ ExprPtr SistemaMacros::copiarExpr(const Expresion* e, int modo, Entorno* entorno
     if (auto* n = dynamic_cast<const FuncionAnonima*>(e)) {
         auto c = std::make_unique<FuncionAnonima>(); copiaBase(c.get());
         c->parametros = n->parametros;
+        for (size_t i = 0; i < c->parametros.size(); ++i)
+            c->parametros[i].valorDefecto =
+                copiarExpr(n->parametros[i].valorDefecto.get(), modo, entorno);
         c->variadico = n->variadico;
         c->cuerpo = copiarLista(n->cuerpo, modo, entorno);
         return c;
@@ -505,9 +508,16 @@ SentPtr SistemaMacros::copiarSent(const Sentencia* s, int modo, Entorno* entorno
     if (dynamic_cast<const Continuar*>(s)) return std::make_unique<Continuar>();
     if (auto* n = dynamic_cast<const IrA*>(s)) { auto c = std::make_unique<IrA>(); copiaBase(c.get()); c->nombre=n->nombre; return c; }
     if (auto* n = dynamic_cast<const Etiqueta*>(s)) { auto c = std::make_unique<Etiqueta>(); copiaBase(c.get()); c->nombre=n->nombre; return c; }
+    auto copiarParametros = [&](const std::vector<ParamFuncion>& params) {
+        auto resultado = params;
+        for (size_t i = 0; i < resultado.size(); ++i)
+            resultado[i].valorDefecto =
+                copiarExpr(params[i].valorDefecto.get(), modo, entorno);
+        return resultado;
+    };
     if (auto* n = dynamic_cast<const FuncionDef*>(s)) {
         auto c = std::make_unique<FuncionDef>(); copiaBase(c.get());
-        c->nombre = n->nombre; c->genericos = n->genericos; c->parametros = n->parametros;
+        c->nombre = n->nombre; c->genericos = n->genericos; c->parametros = copiarParametros(n->parametros);
         c->tipoRetorno = n->tipoRetorno; c->tipoRetornoClase = n->tipoRetornoClase;
         c->tipoRetornoArgs = n->tipoRetornoArgs;
         c->tipoRetornoElemento = n->tipoRetornoElemento;
@@ -537,7 +547,7 @@ SentPtr SistemaMacros::copiarSent(const Sentencia* s, int modo, Entorno* entorno
             fn->linea = n->cuerpo->linea;
             fn->variadico = n->cuerpo->variadico;
             fn->cuerpo = copiarLista(n->cuerpo->cuerpo, modo, entorno);
-            fn->parametros = n->cuerpo->parametros;
+            fn->parametros = copiarParametros(n->cuerpo->parametros);
             for (size_t i = 0; i < fn->parametros.size(); ++i)
                 fn->parametros[i].valorInicial =
                     copiarExpr(n->cuerpo->parametros[i].valorInicial.get(), modo, entorno);
@@ -585,7 +595,7 @@ SentPtr SistemaMacros::copiarSent(const Sentencia* s, int modo, Entorno* entorno
             // MetodoDef contiene una ListaSent: no es copizable por valor.
             MetodoDef copia;
             copia.nombre = metodo.nombre;
-            copia.parametros = metodo.parametros;
+            copia.parametros = copiarParametros(metodo.parametros);
             copia.tipoRetorno = metodo.tipoRetorno;
             copia.tipoRetornoClase = metodo.tipoRetornoClase;
             copia.tipoRetornoArgs = metodo.tipoRetornoArgs;

@@ -43,6 +43,12 @@ struct ParamFuncion {
     // PLAN_HILOS.md: expresión evaluada en el hilo creador para inicializar el
     // parámetro (captura por valor). Vacío en parámetros de función/método.
     std::shared_ptr<Expresion> valorInicial;
+    // Valor por defecto (estilo TypeScript): si el llamador omite el argumento,
+    // se evalúa esta expresión en el sitio de llamada. Vacío == requerido,
+    // salvo que `opcional` sea true (entonces se enlaza `nulo`).
+    std::shared_ptr<Expresion> valorDefecto;
+    // Parámetro opcional (`x?: tipo`): equivale a un valor por defecto `nulo`.
+    bool opcional = false;
     TipoAnotado tipo = TipoAnotado::Ninguno;
     std::string tipoClase;        // nombre de clase si tipo == Objeto
     std::vector<std::string> tipoArgs;  // PLAN_GENERICOS.md: argumentos entre <> de tipoClase (p.ej. "Pila<numero>")

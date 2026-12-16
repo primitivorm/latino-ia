@@ -2248,6 +2248,85 @@ static void prueba_r3_anonimas_prefijadas_por_celda() {
     verificarModulo("r3_anonima_celda_1", *modulo1);
 }
 
+static void prueba_argumentos_opcionales_y_defecto() {
+    // Cada bloque usa un generador propio: las pruebas directas comparten
+    // contexto con módulos ya destruidos si se reutiliza el mismo objeto.
+
+    // Una función nombrada recibe los defaults completados en el callsite.
+    {
+        GeneradorLLVM gen;
+        llvm::Module modulo("defecto_llamada_nombrada", gen.contexto());
+        FuncionDef f;
+        f.nombre = "con_defecto";
+        f.parametros.push_back(ParamFuncion{"a"});
+        ParamFuncion b{"b"};
+        b.valorDefecto = litNumero(7);
+        f.parametros.push_back(b);
+        f.cuerpo.push_back(retornar(identificador("a")));
+        gen.genFuncion(f, modulo);
+
+        llvm::IRBuilder<> builder(gen.contexto());
+        prepararFuncionDePrueba(gen.contexto(), modulo, builder, "llamador");
+        std::vector<ExprPtr> args;
+        args.push_back(litNumero(1));
+        CHECK(gen.genExpr(*llamada("con_defecto", std::move(args)), builder, modulo) != nullptr,
+              "la llamada con un argumento ausente debe generar un valor\n");
+        builder.CreateRetVoid();
+
+        std::string ir = irComoTexto(modulo);
+        CHECK(contiene(ir, "7.000000e+00"),
+              "el default de la función nombrada se emite en el sitio de llamada\n" << ir);
+        CHECK(contiene(ir, "call void @lat_fn_con_defecto("),
+              "debe llamarse la función de usuario\n" << ir);
+        verificarModulo("defecto_llamada_nombrada", modulo);
+    }
+
+    // Una anónima completando sus defaults dentro del callee (nargs/args).
+    // Se genera vía `generar()` para que se registre su índice interno, igual
+    // que en un programa real.
+    {
+        GeneradorLLVM gen;
+        Programa programa;
+        auto anon = std::make_unique<FuncionAnonima>();
+        ParamFuncion x{"x"};
+        x.valorDefecto = litNumero(10);
+        anon->parametros.push_back(x);
+        anon->cuerpo.push_back(retornar(identificador("x")));
+        programa.sentencias.push_back(asignacionSimple("f", std::move(anon)));
+
+        std::unique_ptr<llvm::Module> modulo = gen.generar(programa);
+        CHECK(modulo != nullptr, "el programa con una anónima debe generar un módulo");
+        if (!modulo) return;
+
+        std::string ir = irComoTexto(*modulo);
+        CHECK(contiene(ir, "anon_defecto_ausente"),
+              "la anónima debe tener un bloque para el argumento ausente\n" << ir);
+        CHECK(contiene(ir, "1.000000e+01"),
+              "el default de la anónima se evalúa dentro del callee\n" << ir);
+        verificarModulo("defecto_anonima", *modulo);
+    }
+
+    // El despacho dinámico usa el default del método concreto, dentro del
+    // propio método (no se interpola en el llamador).
+    {
+        GeneradorLLVM gen;
+        llvm::Module modulo("defecto_metodo", gen.contexto());
+        MetodoDef m = metodoDefBase("suma");
+        ParamFuncion b{"b"};
+        b.valorDefecto = litNumero(3);
+        m.parametros.push_back(b);
+        m.cuerpo.push_back(retornar(identificador("b")));
+        gen.genMetodo("C", m, "", modulo);
+
+        std::string ir = irComoTexto(modulo);
+        CHECK(contiene(ir, "defecto_ausente"),
+              "el método debe completar el argumento ausente en su cuerpo\n" << ir);
+        CHECK(contiene(ir, "3.000000e+00"),
+              "el default del método se emite dentro del callee\n" << ir);
+        verificarModulo("defecto_metodo", modulo);
+    }
+}
+
 int main() {
     CHECK(std::string(LATINO_RUNTIME_ABI_LL) != "",
           "config.h debe traer una ruta a runtime_abi.ll cuando LATINO_LLVM_BACKEND esta ON");
@@ -2334,6 +2413,7 @@ int main() {
     prueba_local_con_mismo_nombre_que_global_no_colisiona(gen);
     prueba_global_mutable_no_crea_alloca_local(gen);
     prueba_funcion_anonima_se_genera_y_se_invoca();
+    prueba_argumentos_opcionales_y_defecto();
 
     prueba_r3_primera_celda();
     prueba_r3_celda_incremental_declara_externos();
