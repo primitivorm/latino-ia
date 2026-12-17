@@ -27,9 +27,9 @@ static void error_materializar_rango(const char *mensaje) {
     lat_repl_recuperar();
 }
 
-LatValor lat_lista_a_lista(LatValor valor) {
+LatValor lat_lista_alista(LatValor valor) {
     if (valor.tipo != LAT_RANGO)
-        error_materializar_rango("lista.a_lista espera un valor rango");
+        error_materializar_rango("lista.alista espera un valor rango");
 
     LatRango rango = valor.como.rango;
     if (!isfinite(rango.inicio) || !isfinite(rango.fin) ||
@@ -37,7 +37,7 @@ LatValor lat_lista_a_lista(LatValor valor) {
         trunc(rango.inicio) != rango.inicio ||
         trunc(rango.fin) != rango.fin ||
         trunc(rango.paso) != rango.paso)
-        error_materializar_rango("lista.a_lista recibió un rango inválido");
+        error_materializar_rango("lista.alista recibió un rango inválido");
     long double distancia = rango.paso > 0
                                 ? (long double)rango.fin - rango.inicio
                                 : (long double)rango.inicio - rango.fin;

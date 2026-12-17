@@ -165,7 +165,7 @@ que el analizador semántico la vea declarada.
 Hoy el runtime termina el proceso con `exit(1)` en muchos caminos:
 `abortar`, `lat_error`, `lat_lanzar` sin `intentar`, `lat_verificar_tipo`,
 `lat_ffi_verificar_tipo`, errores de índices/arreglos, `lat_hilo_error`,
-`lista.a_lista` sobre un rango inválido, etc. Un REPL no puede sobrevivir así.
+`lista.alista` sobre un rango inválido, etc. Un REPL no puede sobrevivir así.
 
 Se agrega al runtime una **barrera de recuperación**:
 
