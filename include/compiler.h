@@ -11,6 +11,7 @@
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "ast.h"
@@ -34,6 +35,11 @@ private:
     struct InfoFuncion {
         size_t numParametros;
         bool variadico;
+        // Paralelo a los parámetros: true si el i-ésimo se pasa por referencia
+        // (LatValor* en la firma directa C), false si se pasa por valor.
+        std::vector<bool> parametrosEsReferencia = {};
+        // Valores por defecto (nullptr si el parámetro es obligatorio o `?`).
+        std::vector<std::shared_ptr<Expresion>> valoresDefecto;
     };
 
     // PLAN_FFI.md (F5): firma de una función "externo" ya recolectada, para
@@ -53,6 +59,8 @@ private:
     std::unordered_map<std::string, EstructuraDef*> estructuras;
     std::unordered_map<std::string, InterfazDef*> interfaces;
     std::unordered_map<std::string, EnumDef*> enumeradores;
+    // Valores por defecto de métodos, indexados por "Clase_metodo".
+    std::unordered_map<std::string, std::vector<std::shared_ptr<Expresion>>> valoresDefectoMetodos;
     std::string actualClase;
     std::string actualPadre;
     bool enConstructor = false;
@@ -62,6 +70,10 @@ private:
     // asignación a ese nombre dentro del cuerpo mute la celda de nivel
     // superior en vez de sombrearla.
     std::set<std::string> globalesExplicitos;
+    // Nombres de parámetros por referencia de la función que se está generando.
+    // genExpr y genAsignacionDestino los desreferencian/escriben a través del
+    // puntero (semántica de alias al llamador).
+    std::unordered_set<std::string> parametrosReferenciaActual_;
 
     // Funciones anónimas (expresiones  fun (...) ... fin  ): se numeran en
     // orden de aparición y sus definiciones C se emiten a nivel superior,
@@ -80,7 +92,9 @@ private:
     // PLAN_HILOS: cerrojos tomados por `bloquear` en la función actual, para
     // liberarlos también si el cuerpo termina con `retornar`.
     std::vector<std::string> bloqueosActivos;
-    // Número de cerrojos activos al entrar en cada bucle: un `romper` debe
+    // Etiqueta de destino para `continuar` por nivel de bucle (vacía = usar `continue;` nativo).
+    std::vector<std::string> etiquetasContinuarBucle;
+    // Número de cerrojos activos al entrar en cada bucle: un `romper`/`continuar` debe
     // liberar solo los cerrojos tomados DENTRO del bucle, no los que lo
     // contienen (esos siguen vigentes hasta el final del `bloquear`).
     std::vector<size_t> bloqueosPorBucle;
@@ -134,6 +148,11 @@ private:
     void genMetodo(const std::string& claseNombre, MetodoDef* metodo,
                    const std::string& padreNombre);
     void generarCuerpo(Programa& programa);  // genera funciones + main (sin preámbulo)
+
+    // Marca como "por referencia" los parámetros de la función que se está
+    // generando, para que genExpr/genAsignacionDestino sepan cuándo operar a
+    // través del puntero (LatValor*) en vez del valor (LatValor).
+    void establecerParametrosReferencia(const std::vector<ParamFuncion>& params);
 
     // Utilidades
     static std::string escaparCadena(const std::string& s);

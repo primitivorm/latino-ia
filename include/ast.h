@@ -43,12 +43,25 @@ struct ParamFuncion {
     // PLAN_HILOS.md: expresión evaluada en el hilo creador para inicializar el
     // parámetro (captura por valor). Vacío en parámetros de función/método.
     std::shared_ptr<Expresion> valorInicial;
+    // Valor por defecto (estilo TypeScript): si el llamador omite el argumento,
+    // se evalúa esta expresión en el sitio de llamada. Vacío == requerido,
+    // salvo que `opcional` sea true (entonces se enlaza `nulo`).
+    std::shared_ptr<Expresion> valorDefecto;
+    // Parámetro opcional (`x?: tipo`): equivale a un valor por defecto `nulo`.
+    bool opcional = false;
     TipoAnotado tipo = TipoAnotado::Ninguno;
     std::string tipoClase;        // nombre de clase si tipo == Objeto
     std::vector<std::string> tipoArgs;  // PLAN_GENERICOS.md: argumentos entre <> de tipoClase (p.ej. "Pila<numero>")
     TipoAnotado tipoElemento = TipoAnotado::Ninguno;  // tipo de elemento si tipo == Arreglo
     std::string tipoElementoClase;  // nombre de clase si tipoElemento == Objeto
     std::vector<long long> tamanosArreglo; // [5], [3,4] para multidimensional; vacío si no especificado
+    // Paso por referencia al estilo C++ (sólo parámetros de función/fun de nivel
+    // superior; se rechazan en métodos y funciones anónimas en el análisis
+    // semántico). esReferenciaConst implica esReferencia.
+    //   "Tipo&"      -> esReferencia = true,  esReferenciaConst = false (se puede modificar el original)
+    //   "const Tipo&"-> esReferencia = true,  esReferenciaConst = true  (sólo lectura)
+    bool esReferencia = false;
+    bool esReferenciaConst = false;
 };
 
 // --- FFI con C al estilo de Rust (PLAN_FFI.md) -----------------------------
@@ -153,6 +166,7 @@ struct Para;
 struct Mientras;
 struct Repetir;
 struct Romper;
+struct Continuar;
 struct FuncionDef;
 struct FuncionAnonima;
 struct Retornar;
@@ -185,6 +199,8 @@ struct BloqueMacroExpr;
 struct FragmentoExpr;
 struct Lanzar;
 struct IntentarAtrapar;
+struct IrA;
+struct Etiqueta;
 
 // --- Interfaz del Visitante -----------------------------------------------
 struct Visitante {
@@ -254,6 +270,9 @@ struct Visitante {
     virtual void visitar(Mientras&) = 0;
     virtual void visitar(Repetir&) = 0;
     virtual void visitar(Romper&) = 0;
+    virtual void visitar(Continuar&) = 0;
+    virtual void visitar(IrA&) = 0;
+    virtual void visitar(Etiqueta&) = 0;
     virtual void visitar(FuncionDef&) = 0;
     virtual void visitar(Retornar&) = 0;
     virtual void visitar(Lanzar&) {}
@@ -572,6 +591,23 @@ struct Repetir : Sentencia {
 
 // romper
 struct Romper : Sentencia {
+    LATINO_ACEPTAR
+};
+
+// continuar
+struct Continuar : Sentencia {
+    LATINO_ACEPTAR
+};
+
+// ir_a nombre  (goto al estilo de C++)
+struct IrA : Sentencia {
+    std::string nombre;
+    LATINO_ACEPTAR
+};
+
+// nombre:  (etiqueta de destino para ir_a)
+struct Etiqueta : Sentencia {
+    std::string nombre;
     LATINO_ACEPTAR
 };
 

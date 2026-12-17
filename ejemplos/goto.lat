@@ -1,0 +1,17 @@
+x = 0
+ir_a salto
+x = 99
+salto:
+escribir(x)
+
+i = 0
+inicio:
+i = i + 1
+si i < 3
+    ir inicio
+fin
+escribir(i)
+
+#salida:
+#0
+#3

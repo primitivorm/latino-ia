@@ -93,7 +93,7 @@ Suites de prueba disponibles:
 
 | Suite | Qué cubre |
 |---|---|
-| `test_runtime_rango` | Valor runtime lazy `rango`, conversión `lista.a_lista` y errores de entrada/materialización |
+| `test_runtime_rango` | Valor runtime lazy `rango`, conversión `lista.alista` y errores de entrada/materialización |
 | `test_runtime_memoria` | Contrato de memoria del runtime (PLAN_PERF): registro de bloques, raíces, temporales, ciclos y `lat_liberar_todo` |
 | `test_lexer` | Tokenización |
 | `test_parser` | Árbol AST |
@@ -271,9 +271,13 @@ repetir / hasta cond
 elegir x / caso N: / defecto: / fin
 
 # Funciones
-funcion nombre(a, b)
-    retornar a + b
+funcion nombre(a, b = 2, c?)
+    retornar a + b      # c? se enlaza a nulo si se omite
 fin
+
+# Parámetros opcionales: los requeridos van antes que los opcionales/default
+# también funcionan en funciones anónimas, métodos, constructores y estáticos
+# el default no puede referirse a los parámetros de su propia firma
 
 # Múltiples valores de retorno (estilo Go): retornar varios y desempaquetar
 funcion dividir(a, b)
@@ -287,7 +291,7 @@ u, v = uno()                         # un solo retorno: u=valor, v=nulo
 # Librerías
 incluir "cadena"
 cadena.mayusculas("hola")   # "HOLA"
-lista.a_lista(rango(5))     # [0, 1, 2, 3, 4]
+lista.alista(rango(5))     # [0, 1, 2, 3, 4]
 
 l = [1, 2, 3]
 l.longitud()                # 3  (acceso miembro a la longitud)
@@ -777,6 +781,21 @@ desde `generated/runtime_abi.ll` el símbolo nativo `setjmp` y el buffer de
 saltos según el ABI del target. Antes de `longjmp`, el runtime desenrolla los
 marcos de raíces de las funciones abandonadas para que el recolector no
 conserve punteros a celdas de pila ya inválidas.
+
+## Parámetros por referencia (estilo C++)
+
+`Tipo&` declara un parámetro por referencia (alias de la variable del
+llamador) y `const Tipo&` una referencia de solo lectura. Un parámetro por
+referencia se compila como `LatValor*` en la firma directa del backend C y
+como el puntero de celda entrante en el backend LLVM; lecturas y escrituras
+atraviesan el alias, así que las modificaciones se reflejan en el llamador.
+El argumento debe ser una variable (lvalue), no un literal ni una expresión.
+Solo se admiten en funciones nombradas de nivel superior: en métodos y
+funciones anónimas son un error semántico, porque su convención de llamada
+pasa los argumentos por valor y no pueden aliasar la celda original. `const`
+sin `&` es un error de sintaxis. Ejemplo: `ejemplos/referencias.lat`; pruebas:
+`tests/test_referencias.cpp` y las variantes E2E `e2e_referencias` /
+`e2e_referencias_llvm`.
 
 ## Manejador de paquetes (input/PLAN_MANEJADOR_PAQUETES.md)
 

@@ -1,0 +1,56 @@
+# Prueba de continuar en ciclos
+
+# desde
+desde(i=0; i < 6; i++)
+    si (i == 3)
+        continuar
+    fin
+    escribir(i)
+fin
+
+# mientras
+j = 0
+mientras j < 5
+    j++
+    si (j == 2)
+        continuar
+    fin
+    escribir(j)
+fin
+
+# repetir
+k = 0
+repetir
+    k++
+    si (k == 3)
+        continuar
+    fin
+    escribir(k)
+hasta k == 5
+
+# para rango
+para n en rango(5)
+    si (n == 1)
+        continuar
+    fin
+    escribir(n)
+fin
+
+#salida:
+#0
+#1
+#2
+#4
+#5
+#1
+#3
+#4
+#5
+#1
+#2
+#4
+#5
+#0
+#2
+#3
+#4

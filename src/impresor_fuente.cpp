@@ -77,8 +77,17 @@ void ImpresorFuente::imprimirParametros(const std::vector<ParamFuncion>& paramet
     for (size_t i = 0; i < parametros.size(); i++) {
         if (i) salida << ", ";
         salida << parametros[i].nombre;
-        if (parametros[i].tipo != TipoAnotado::Ninguno)
-            salida << ": " << nombreTipo(parametros[i].tipo);
+        if (parametros[i].opcional) salida << "?";
+        if (parametros[i].tipo != TipoAnotado::Ninguno) {
+            salida << ": ";
+            if (parametros[i].esReferenciaConst) salida << "const ";
+            salida << nombreTipo(parametros[i].tipo);
+        }
+        if (parametros[i].esReferencia) salida << "&";
+        if (parametros[i].valorDefecto) {
+            salida << " = ";
+            imprimirExpresion(parametros[i].valorDefecto.get());
+        }
     }
     salida << ')';
 }
@@ -309,6 +318,12 @@ void ImpresorFuente::imprimirSentencia(const Sentencia* s) {
         salida << '\n';
     } else if (dynamic_cast<const Romper*>(s)) {
         linea("romper");
+    } else if (dynamic_cast<const Continuar*>(s)) {
+        linea("continuar");
+    } else if (auto* n = dynamic_cast<const IrA*>(s)) {
+        linea("ir_a " + n->nombre);
+    } else if (auto* n = dynamic_cast<const Etiqueta*>(s)) {
+        salida << n->nombre << ":\n";
     } else if (auto* n = dynamic_cast<const FuncionDef*>(s)) {
         salida << "funcion " << n->nombre;
         imprimirParametros(n->parametros);

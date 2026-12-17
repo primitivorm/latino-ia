@@ -67,6 +67,9 @@ public:
     void visitar(Mientras&) override;
     void visitar(Repetir&) override;
     void visitar(Romper&) override;
+    void visitar(Continuar&) override;
+    void visitar(IrA&) override;
+    void visitar(Etiqueta&) override;
     void visitar(FuncionDef&) override;
     void visitar(LlamadaBase&) override;
     void visitar(ClaseDef&) override;
@@ -84,12 +87,15 @@ public:
 private:
     struct InfoFuncion {
         size_t numParametros;
+        // Opcionales: nº mínimo de argumentos que el llamador debe pasar.
+        size_t numMinParametros = 0;
         bool variadico;
         int linea;
         // PLAN_GENERICOS.md: vacío si la función no es genérica.
         std::vector<ParametroGenerico> genericos;
         std::vector<TipoAnotado> parametrosTipo;
         std::vector<std::string> parametrosClase;  // tipoClase si Objeto (puede ser un nombre genérico)
+        std::vector<bool> parametrosEsReferencia;  // true si el parámetro se pasa por referencia
         TipoAnotado tipoRetorno = TipoAnotado::Ninguno;
         std::string tipoRetornoClase;
     };
@@ -143,6 +149,7 @@ private:
 
     struct InfoMetodo {
         std::string nombre;
+        size_t numMinParametros = 0;
         std::vector<TipoAnotado> parametros;
         std::vector<std::string> parametrosClase;
         TipoAnotado tipoRetorno = TipoAnotado::Ninguno;
@@ -193,6 +200,16 @@ private:
     // funcionesExternas se valida contra este contador.
     int profundidadInseguro;
 
+    // Pila de nombres de parámetros de solo lectura ("const Tipo&") de la
+    // función/método en curso; se usa para rechazar asignaciones a ellos.
+    std::vector<std::unordered_set<std::string>> pilaParametrosSoloLectura_;
+
+    // Argumentos por defecto: nombres de los parámetros de la declaración
+    // cuyo default se está validando. Las expresiones por defecto se evalúan
+    // fuera del cuerpo (en el llamador, salvo en anónimas/métodos), así que
+    // no pueden referirse a los parámetros de su propia firma.
+    std::vector<std::unordered_set<std::string>> parametrosEnDefecto_;
+
     void entrarAmbito();
     void salirAmbito();
     void declararVariable(const std::string& nombre, TipoAnotado tipo, int linea, bool esConst = false,
@@ -200,6 +217,7 @@ private:
                           const std::string& claseElemento = "");
     bool estaDeclarada(const std::string& nombre) const;
     void usarIdentificador(const std::string& nombre, int linea);
+    void validarExpresionesDefecto(const std::vector<ParamFuncion>& params);
     bool esIncorporada(const std::string& nombre) const;
     bool esLibreria(const std::string& nombre) const;
     void recolectarFunciones(Programa& programa);
@@ -216,6 +234,8 @@ private:
     bool estaEnumDefinida(const std::string& nombre) const;
     const EnumInfo* obtenerEnum(const std::string& nombre) const;
     void agregarError(int linea, const std::string& mensaje);
+    // Valida etiquetas/ir_a dentro de un mismo cuerpo (alcance de función/nivel superior).
+    void validarEtiquetasGotos(const ListaSent& cuerpo);
 
     // --- Genéricos (PLAN_GENERICOS.md) -------------------------------------
     // Empuja un nuevo ámbito de parámetros genéricos activos (declaración de

@@ -262,6 +262,18 @@ void ImpresorAST::visitar(Romper&) {
     linea("Romper");
 }
 
+void ImpresorAST::visitar(Continuar&) {
+    linea("Continuar");
+}
+
+void ImpresorAST::visitar(IrA& n) {
+    linea("IrA " + n.nombre);
+}
+
+void ImpresorAST::visitar(Etiqueta& n) {
+    linea("Etiqueta " + n.nombre + ":");
+}
+
 static std::string nombreTipoAst(TipoAnotado t) {
     switch (t) {
         case TipoAnotado::Numero:  return "numero";
@@ -301,8 +313,14 @@ void ImpresorAST::visitar(FuncionDef& n) {
     for (size_t i = 0; i < n.parametros.size(); ++i) {
         if (i) firma += ", ";
         firma += n.parametros[i].nombre;
-        if (n.parametros[i].tipo != TipoAnotado::Ninguno)
-            firma += ":" + nombreTipoAst(n.parametros[i].tipo);
+        if (n.parametros[i].opcional) firma += "?";
+        if (n.parametros[i].tipo != TipoAnotado::Ninguno) {
+            firma += ":";
+            if (n.parametros[i].esReferenciaConst) firma += " const";
+            firma += nombreTipoAst(n.parametros[i].tipo);
+        }
+        if (n.parametros[i].esReferencia) firma += "&";
+        if (n.parametros[i].valorDefecto) firma += " [defecto]";
     }
     if (n.variadico)
         firma += (n.parametros.empty() ? "..." : ", ...");
@@ -321,8 +339,14 @@ void ImpresorAST::visitar(FuncionAnonima& n) {
     for (size_t i = 0; i < n.parametros.size(); ++i) {
         if (i) firma += ", ";
         firma += n.parametros[i].nombre;
-        if (n.parametros[i].tipo != TipoAnotado::Ninguno)
-            firma += ":" + nombreTipoAst(n.parametros[i].tipo);
+        if (n.parametros[i].opcional) firma += "?";
+        if (n.parametros[i].tipo != TipoAnotado::Ninguno) {
+            firma += ":";
+            if (n.parametros[i].esReferenciaConst) firma += " const";
+            firma += nombreTipoAst(n.parametros[i].tipo);
+        }
+        if (n.parametros[i].esReferencia) firma += "&";
+        if (n.parametros[i].valorDefecto) firma += " [defecto]";
     }
     if (n.variadico)
         firma += (n.parametros.empty() ? "..." : ", ...");
@@ -376,9 +400,16 @@ void ImpresorAST::metodo(MetodoDef& m) {
     for (size_t i = 0; i < m.parametros.size(); ++i) {
         if (i) firma += ", ";
         firma += m.parametros[i].nombre;
+        if (m.parametros[i].opcional) firma += "?";
         std::string tipoParam = tipoPooATexto(m.parametros[i].tipo, m.parametros[i].tipoClase,
                                                m.parametros[i].tipoElemento, m.parametros[i].tipoElementoClase);
-        if (!tipoParam.empty()) firma += ":" + tipoParam;
+        if (!tipoParam.empty()) {
+            firma += ":";
+            if (m.parametros[i].esReferenciaConst) firma += " const";
+            firma += tipoParam;
+        }
+        if (m.parametros[i].esReferencia) firma += "&";
+        if (m.parametros[i].valorDefecto) firma += " [defecto]";
     }
     firma += ")";
     std::string tipoRet = tipoPooATexto(m.tipoRetorno, m.tipoRetornoClase, m.tipoRetornoElemento, m.tipoRetornoElementoClase);

@@ -69,12 +69,20 @@ std::string GeneradorC::funC(const std::string& nombre) { return "lat_fn_" + nom
 
 static std::string funModuloC(const std::string& nombre) { return "lat_fn_modulo_" + nombre; }
 
-static std::string firmaDirectaFuncion(const std::vector<ParamFuncion>& params, bool variadico) {
+static std::string firmaParametrosC(const std::vector<ParamFuncion>& params) {
     std::string firma;
     for (size_t i = 0; i < params.size(); ++i) {
         if (i) firma += ", ";
-        firma += "LatValor " + GeneradorC::varC(params[i].nombre);
+        if (params[i].esReferencia)
+            firma += "LatValor* " + GeneradorC::varC(params[i].nombre);
+        else
+            firma += "LatValor " + GeneradorC::varC(params[i].nombre);
     }
+    return firma;
+}
+
+static std::string firmaDirectaFuncion(const std::vector<ParamFuncion>& params, bool variadico) {
+    std::string firma = firmaParametrosC(params);
     if (variadico) {
         if (!params.empty()) firma += ", ";
         firma += "LatValor lat_resto";
@@ -86,7 +94,7 @@ static std::string firmaPrototipoFuncion(const std::vector<ParamFuncion>& params
     std::string firma;
     for (size_t i = 0; i < params.size(); ++i) {
         if (i) firma += ", ";
-        firma += "LatValor";
+        firma += params[i].esReferencia ? "LatValor*" : "LatValor";
     }
     if (variadico) {
         if (!params.empty()) firma += ", ";
@@ -102,7 +110,7 @@ static std::string firmaDirectaMetodo(bool instancia, const std::vector<ParamFun
         if (!params.empty()) firma += ", ";
     }
     if (!params.empty()) {
-        firma += firmaDirectaFuncion(params, false);
+        firma += firmaParametrosC(params);
     }
     return firma;
 }
@@ -181,6 +189,12 @@ void GeneradorC::emitirRetornoNulo() {
     emitirRetorno("lat_nulo()");
 }
 
+void GeneradorC::establecerParametrosReferencia(const std::vector<ParamFuncion>& params) {
+    parametrosReferenciaActual_.clear();
+    for (const auto& p : params)
+        if (p.esReferencia) parametrosReferenciaActual_.insert(p.nombre);
+}
+
 void GeneradorC::genSentencia(Sentencia* s) {
     genSentenciaImpl(s);
     /* Un 'retornar' ya cerró su marco y emitió el return; cualquier otra
@@ -191,8 +205,16 @@ void GeneradorC::genSentencia(Sentencia* s) {
 
 void GeneradorC::recolectarFunciones(Programa& programa) {
     for (auto& s : programa.sentencias)
-        if (auto* f = dynamic_cast<FuncionDef*>(s.get()))
-            funciones[f->nombre] = InfoFuncion{f->parametros.size(), f->variadico};
+        if (auto* f = dynamic_cast<FuncionDef*>(s.get())) {
+            InfoFuncion info;
+            info.numParametros = f->parametros.size();
+            info.variadico = f->variadico;
+            for (const auto& p : f->parametros) {
+                info.parametrosEsReferencia.push_back(p.esReferencia);
+                info.valoresDefecto.push_back(p.valorDefecto);
+            }
+            funciones[f->nombre] = std::move(info);
+        }
 }
 
 // PLAN_FFI.md (F5): registra cada firma de un bloque "externo" de nivel
@@ -219,12 +241,22 @@ void GeneradorC::recolectarTipos(Programa& programa) {
     estructuras.clear();
     interfaces.clear();
     enumeradores.clear();
+    valoresDefectoMetodos.clear();
+    auto registrarMetodos = [this](const std::string& tipo, const std::vector<MetodoDef>& metodos) {
+        for (const MetodoDef& m : metodos) {
+            std::vector<std::shared_ptr<Expresion>> defectos;
+            for (const ParamFuncion& p : m.parametros) defectos.push_back(p.valorDefecto);
+            valoresDefectoMetodos[tipo + "_" + m.nombre] = std::move(defectos);
+        }
+    };
     for (auto& s : programa.sentencias) {
-        if (auto* c = dynamic_cast<ClaseDef*>(s.get()))
+        if (auto* c = dynamic_cast<ClaseDef*>(s.get())) {
             clases[c->nombre] = c;
-        else if (auto* e = dynamic_cast<EstructuraDef*>(s.get()))
+            registrarMetodos(c->nombre, c->metodos);
+        } else if (auto* e = dynamic_cast<EstructuraDef*>(s.get())) {
             estructuras[e->nombre] = e;
-        else if (auto* i = dynamic_cast<InterfazDef*>(s.get()))
+            registrarMetodos(e->nombre, e->metodos);
+        } else if (auto* i = dynamic_cast<InterfazDef*>(s.get()))
             interfaces[i->nombre] = i;
         else if (auto* e = dynamic_cast<EnumDef*>(s.get()))
             enumeradores[e->nombre] = e;
@@ -421,14 +453,12 @@ void GeneradorC::registrarAnonima(FuncionAnonima* f) {
 void GeneradorC::genFuncionAnonima(FuncionAnonima* f, const std::string& nombreC) {
     emitir("static LatValor " + nombreC + "(int nargs, LatValor* args) {");
     ++indentacion;
+    establecerParametrosReferencia(f->parametros);
 
-    // Cargar parámetros desde el array de argumentos (convención LatFnModulo:
-    // igual que los métodos, ver genMetodo).
-    for (size_t i = 0; i < f->parametros.size(); i++) {
-        std::string expr = "(nargs > " + std::to_string(i) + ") ? args[" +
-                           std::to_string(i) + "] : lat_nulo()";
-        emitir("LatValor " + GeneradorC::varC(f->parametros[i].nombre) + " = " + expr + ";");
-    }
+    // Declarar primero todas las celdas: el marco de raíces debe estar activo
+    // antes de evaluar cualquier expresión por defecto.
+    for (const auto& p : f->parametros)
+        emitir("LatValor " + GeneradorC::varC(p.nombre) + " = lat_nulo();");
     if (f->variadico) {
         size_t nfix = f->parametros.size();
         std::string expr = "lat_lista_de_args((nargs > " + std::to_string(nfix) +
@@ -452,6 +482,31 @@ void GeneradorC::genFuncionAnonima(FuncionAnonima* f, const std::string& nombreC
     for (const std::string& v : vars) raices.insert(GeneradorC::varC(v));
     for (const std::string& g : variablesGlobalesC) raices.insert(GeneradorC::varC(g));
     emitirMarcoRaices(raices);
+
+    // Asignar argumentos/valores por defecto con el marco de raíces activo.
+    {
+        auto refs = parametrosReferenciaActual_;
+        parametrosReferenciaActual_.clear();
+        for (size_t i = 0; i < f->parametros.size(); ++i) {
+            const auto& p = f->parametros[i];
+            const std::string celda = GeneradorC::varC(p.nombre);
+            if (p.valorDefecto) {
+                emitir("if (nargs > " + std::to_string(i) + ") {");
+                ++indentacion;
+                emitir(celda + " = args[" + std::to_string(i) + "];");
+                --indentacion;
+                emitir("} else {");
+                ++indentacion;
+                emitir(celda + " = " + genExpr(p.valorDefecto.get()) + ";");
+                --indentacion;
+                emitir("}");
+            } else if (!p.opcional) {
+                emitir(celda + " = (nargs > " + std::to_string(i) + ") ? args[" +
+                       std::to_string(i) + "] : lat_nulo();");
+            }
+        }
+        parametrosReferenciaActual_ = refs;
+    }
 
     // Chequeos de tipo de parámetros anotados.
     for (const auto& p : f->parametros) {
@@ -478,6 +533,7 @@ void GeneradorC::genFuncionAnonima(FuncionAnonima* f, const std::string& nombreC
 void GeneradorC::genTrampolinHilo(FuncionAnonima* f, const std::string& nombreC) {
     emitir("static void* " + nombreC + "_hilo(void* ptr) {");
     ++indentacion;
+    establecerParametrosReferencia(f->parametros);
     emitir("LatHiloArgs* argsHilo = (LatHiloArgs*)ptr;");
     for (size_t i = 0; i < f->parametros.size(); i++) {
         emitir("LatValor " + GeneradorC::varC(f->parametros[i].nombre) +
@@ -538,7 +594,10 @@ std::string GeneradorC::genExpr(Expresion* e) {
         auto it = funciones.find(n->nombre);
         if (it != funciones.end())
             return "lat_funcion_nueva(" + funModuloC(n->nombre) + ")";
-        return GeneradorC::varC(n->nombre);
+        std::string nombreC = GeneradorC::varC(n->nombre);
+        if (parametrosReferenciaActual_.count(n->nombre))
+            return "*" + nombreC;  // parámetro por referencia: lee a través del alias
+        return nombreC;
     }
     if (dynamic_cast<VarArgs*>(e)) {
         return "lat_resto";
@@ -651,9 +710,17 @@ std::string GeneradorC::genExpr(Expresion* e) {
                     emitir(argsArr + "[" + std::to_string(i + 1) + "] = " + arg + ";");
                 }
                 std::string ctorArgs;
-                for (size_t i = 0; i < n->argumentos.size(); ++i) {
+                auto itDef = valoresDefectoMetodos.find(n->clase + "_" + n->clase);
+                size_t nParams = (itDef != valoresDefectoMetodos.end())
+                                     ? itDef->second.size() : n->argumentos.size();
+                if (nParams < n->argumentos.size()) nParams = n->argumentos.size();
+                for (size_t i = 0; i < nParams; ++i) {
                     if (!ctorArgs.empty()) ctorArgs += ", ";
-                    ctorArgs += genExpr(n->argumentos[i].get());
+                    if (i < n->argumentos.size())
+                        ctorArgs += genExpr(n->argumentos[i].get());
+                    else
+                        ctorArgs += (itDef != valoresDefectoMetodos.end() && itDef->second[i])
+                            ? genExpr(itDef->second[i].get()) : "lat_nulo()";
                 }
                 emitir(funC(n->clase + "_" + n->clase) + "(" + obj + (ctorArgs.empty() ? "" : ", " + ctorArgs) + ");");
             }
@@ -689,12 +756,20 @@ std::string GeneradorC::genExpr(Expresion* e) {
                         std::string arg = genExpr(n->argumentos[i].get());
                         emitir(argsArr + "[" + std::to_string(i + 1) + "] = " + arg + ";");
                     }
-                    std::string ctorArgs;
-                    for (size_t i = 0; i < n->argumentos.size(); ++i) {
-                        if (!ctorArgs.empty()) ctorArgs += ", ";
+                std::string ctorArgs;
+                auto itDef = valoresDefectoMetodos.find(n->clase + "_" + n->clase);
+                size_t nParams = (itDef != valoresDefectoMetodos.end())
+                                     ? itDef->second.size() : n->argumentos.size();
+                if (nParams < n->argumentos.size()) nParams = n->argumentos.size();
+                for (size_t i = 0; i < nParams; ++i) {
+                    if (!ctorArgs.empty()) ctorArgs += ", ";
+                    if (i < n->argumentos.size())
                         ctorArgs += genExpr(n->argumentos[i].get());
-                    }
-                    emitir(funC(e->nombre + "_" + e->nombre) + "(" + obj + (ctorArgs.empty() ? "" : ", " + ctorArgs) + ");");
+                    else
+                        ctorArgs += (itDef != valoresDefectoMetodos.end() && itDef->second[i])
+                            ? genExpr(itDef->second[i].get()) : "lat_nulo()";
+                }
+                emitir(funC(n->clase + "_" + n->clase) + "(" + obj + (ctorArgs.empty() ? "" : ", " + ctorArgs) + ");");
                 }
             }
         }
@@ -775,7 +850,34 @@ std::string GeneradorC::genLlamada(Llamada* ll) {
             size_t total = ll->argumentos.size();
             for (size_t i = 0; i < total && i < fixed; ++i) {
                 if (!args.empty()) args += ", ";
-                args += genExpr(ll->argumentos[i].get());
+                bool esRef = i < it->second.parametrosEsReferencia.size() &&
+                             it->second.parametrosEsReferencia[i];
+                if (esRef) {
+                    // Parámetro por referencia: se pasa la dirección de la
+                    // celda del argumento (debe ser una variable/lvalue,
+                    // validado en el análisis semántico). Si el argumento es a
+                    // su vez un parámetro por referencia (su celda ya es un
+                    // LatValor*), se pasa el puntero directamente para evitar
+                    // un LatValor** y mantener el alias a la celda original.
+                    if (auto* id = dynamic_cast<Identificador*>(ll->argumentos[i].get())) {
+                        if (parametrosReferenciaActual_.count(id->nombre))
+                            args += GeneradorC::varC(id->nombre);
+                        else
+                            args += "&" + GeneradorC::varC(id->nombre);
+                    } else {
+                        args += genExpr(ll->argumentos[i].get());
+                    }
+                } else {
+                    args += genExpr(ll->argumentos[i].get());
+                }
+            }
+            // Argumentos omitidos: se evalúan en el sitio de llamada. `?` se
+            // enlaza a `nulo`; `= expr` genera esa expresión.
+            for (size_t i = total; i < fixed; ++i) {
+                if (!args.empty()) args += ", ";
+                const auto& def = (i < it->second.valoresDefecto.size())
+                                      ? it->second.valoresDefecto[i] : nullptr;
+                args += def ? genExpr(def.get()) : "lat_nulo()";
             }
             if (it->second.variadico) {
                 if (total > fixed) {
@@ -909,18 +1011,30 @@ std::string GeneradorC::genLlamada(Llamada* ll) {
             }
             if (!tipoDeclarante.empty()) {
                 size_t nargs = ll->argumentos.size();
+                const std::string clave = tipoDeclarante + "_" + am->miembro;
+                auto itDef = valoresDefectoMetodos.find(clave);
+                size_t nParams = (itDef != valoresDefectoMetodos.end()) ? itDef->second.size() : nargs;
+                if (nParams < nargs) nParams = nargs;
                 std::string argsArr = "NULL";
-                if (nargs > 0) {
+                if (nParams > 0) {
                     argsArr = nuevoTemp();
-                    emitir("LatValor " + argsArr + "[" + std::to_string(nargs) + "]; ");
-                    for (size_t i = 0; i < nargs; i++)
-                        emitir(argsArr + "[" + std::to_string(i) + "] = " + genExpr(ll->argumentos[i].get()) + ";");
+                    emitir("LatValor " + argsArr + "[" + std::to_string(nParams) + "]; ");
+                    for (size_t i = 0; i < nParams; i++) {
+                        std::string valor = (i < nargs)
+                            ? genExpr(ll->argumentos[i].get())
+                            : ((itDef != valoresDefectoMetodos.end() && itDef->second[i])
+                                   ? genExpr(itDef->second[i].get()) : "lat_nulo()");
+                        emitir(argsArr + "[" + std::to_string(i) + "] = " + valor + ";");
+                    }
                 }
-                return funC(tipoDeclarante + "_" + am->miembro) + "(" + std::to_string(nargs) + ", " + argsArr + ")";
+                return funC(clave) + "(" + std::to_string(nParams) + ", " + argsArr + ")";
             }
         }
 
-        // Llamada a método de objeto, módulo dinámico o valor invocable.
+        // Llamada a método de objeto, módulo dinámico o valor invocable. Los
+        // argumentos omitidos se completan dentro del wrapper del método, que
+        // sí conoce la clase concreta (evita elegir un defaultValue de otra
+        // clase con el mismo nombre de método).
         {
             std::string s = "lat_obj_llamar_metodo(" + genExpr(am->objeto.get()) +
                             ", \"" + escaparCadena(am->miembro) + "\", " +
@@ -1019,7 +1133,10 @@ std::string GeneradorC::genLlamadaExterna(const std::string& nombre,
 std::string GeneradorC::genAsignacionDestino(Expresion* destino,
                                              const std::string& valorC) {
     if (auto* id = dynamic_cast<Identificador*>(destino)) {
-        return GeneradorC::varC(id->nombre) + " = " + valorC + ";";
+        std::string lhs = GeneradorC::varC(id->nombre);
+        if (parametrosReferenciaActual_.count(id->nombre))
+            lhs = "*" + lhs;  // parámetro por referencia: escribe a través del alias
+        return lhs + " = " + valorC + ";";
     }
     if (auto* ai = dynamic_cast<AccesoIndice*>(destino)) {
         return "lat_asignar_indice(" + genExpr(ai->objeto.get()) + ", " +
@@ -1158,9 +1275,13 @@ void GeneradorC::genSentenciaImpl(Sentencia* s) {
         genSentencia(de->inicio.get());
         emitir("while (lat_es_verdadero(" + genExpr(de->condicion.get()) + ")) {");
         ++indentacion;
+        std::string lblCont = "lat_cont_" + nuevoTemp();
         bloqueosPorBucle.push_back(bloqueosActivos.size());
+        etiquetasContinuarBucle.push_back(lblCont);
         genBloque(de->cuerpo);
+        etiquetasContinuarBucle.pop_back();
         bloqueosPorBucle.pop_back();
+        emitir(lblCont + ": ;");
         genSentencia(de->incremento.get());
         --indentacion;
         emitir("}");
@@ -1171,6 +1292,7 @@ void GeneradorC::genSentenciaImpl(Sentencia* s) {
         std::string idx = nuevoTemp();
         std::string len = nuevoTemp();
         std::string actual = nuevoTemp();
+        std::string lblCont = "lat_cont_" + nuevoTemp();
         emitir("LatValor " + iter + " = " + genExpr(pa->iterable.get()) + ";");
         emitir("lat_raices_empujar_temporal(&" + iter + ");");
         emitir("if (" + iter + ".tipo == LAT_ARREGLO) {");
@@ -1180,7 +1302,9 @@ void GeneradorC::genSentenciaImpl(Sentencia* s) {
         emitir("LatValor " + actual + " = " + iter + ".como.arreglo->datos[" + idx + "];");
         emitir(GeneradorC::varC(pa->variable) + " = " + actual + ";");
         bloqueosPorBucle.push_back(bloqueosActivos.size());
+        etiquetasContinuarBucle.push_back(""); // for-loop: continue nativo es correcto
         genBloque(pa->cuerpo);
+        etiquetasContinuarBucle.pop_back();
         bloqueosPorBucle.pop_back();
         --indentacion;
         emitir("}");
@@ -1192,7 +1316,9 @@ void GeneradorC::genSentenciaImpl(Sentencia* s) {
         emitir("LatValor " + actual + " = " + iter + ".como.lista->datos[" + idx + "];");
         emitir(GeneradorC::varC(pa->variable) + " = " + actual + ";");
         bloqueosPorBucle.push_back(bloqueosActivos.size());
+        etiquetasContinuarBucle.push_back("");
         genBloque(pa->cuerpo);
+        etiquetasContinuarBucle.pop_back();
         bloqueosPorBucle.pop_back();
         --indentacion;
         emitir("}");
@@ -1205,8 +1331,11 @@ void GeneradorC::genSentenciaImpl(Sentencia* s) {
         ++indentacion;
         emitir(GeneradorC::varC(pa->variable) + " = " + actual + ";");
         bloqueosPorBucle.push_back(bloqueosActivos.size());
+        etiquetasContinuarBucle.push_back(lblCont);
         genBloque(pa->cuerpo);
+        etiquetasContinuarBucle.pop_back();
         bloqueosPorBucle.pop_back();
+        emitir(lblCont + ": ;");
         emitir(actual + " = lat_rango_siguiente(" + iter + ", " + actual + ");");
         --indentacion;
         emitir("}");
@@ -1220,7 +1349,9 @@ void GeneradorC::genSentenciaImpl(Sentencia* s) {
         emitir("while (lat_es_verdadero(" + genExpr(mi->condicion.get()) + ")) {");
         ++indentacion;
         bloqueosPorBucle.push_back(bloqueosActivos.size());
+        etiquetasContinuarBucle.push_back(""); // while: continue nativo reevalúa condición
         genBloque(mi->cuerpo);
+        etiquetasContinuarBucle.pop_back();
         bloqueosPorBucle.pop_back();
         --indentacion;
         emitir("}");
@@ -1229,9 +1360,13 @@ void GeneradorC::genSentenciaImpl(Sentencia* s) {
     if (auto* re = dynamic_cast<Repetir*>(s)) {
         emitir("do {");
         ++indentacion;
+        std::string lblCont = "lat_cont_" + nuevoTemp();
         bloqueosPorBucle.push_back(bloqueosActivos.size());
+        etiquetasContinuarBucle.push_back(lblCont);
         genBloque(re->cuerpo);
+        etiquetasContinuarBucle.pop_back();
         bloqueosPorBucle.pop_back();
+        emitir(lblCont + ": ;");
         --indentacion;
         emitir("} while (!lat_es_verdadero(" + genExpr(re->condicionHasta.get()) + "));");
         return;
@@ -1256,8 +1391,17 @@ void GeneradorC::genSentenciaImpl(Sentencia* s) {
         } else {
             std::string args;
             args += "este";
-            for (size_t i = 0; i < b->argumentos.size(); ++i) {
-                args += ", " + genExpr(b->argumentos[i].get());
+            auto itDef = valoresDefectoMetodos.find(actualPadre + "_" + actualPadre);
+            size_t nParams = (itDef != valoresDefectoMetodos.end())
+                                 ? itDef->second.size() : b->argumentos.size();
+            if (nParams < b->argumentos.size()) nParams = b->argumentos.size();
+            for (size_t i = 0; i < nParams; ++i) {
+                args += ", ";
+                if (i < b->argumentos.size())
+                    args += genExpr(b->argumentos[i].get());
+                else
+                    args += (itDef != valoresDefectoMetodos.end() && itDef->second[i])
+                        ? genExpr(itDef->second[i].get()) : "lat_nulo()";
             }
             emitir(funC(actualPadre + "_" + actualPadre) + "(" + args + ");");
         }
@@ -1272,6 +1416,27 @@ void GeneradorC::genSentenciaImpl(Sentencia* s) {
                                   : bloqueosPorBucle.back());
         emitir("lat_recoger(lat_nulo());");
         emitir("break;");
+        return;
+    }
+    if (dynamic_cast<Continuar*>(s)) {
+        // Igual que romper: liberar solo los cerrojos tomados dentro del bucle.
+        emitirLiberarBloqueos(bloqueosPorBucle.empty()
+                                  ? bloqueosActivos.size()
+                                  : bloqueosPorBucle.back());
+        emitir("lat_recoger(lat_nulo());");
+        if (!etiquetasContinuarBucle.empty() && !etiquetasContinuarBucle.back().empty()) {
+            emitir("goto " + etiquetasContinuarBucle.back() + ";");
+        } else {
+            emitir("continue;");
+        }
+        return;
+    }
+    if (auto* g = dynamic_cast<IrA*>(s)) {
+        emitir("goto lat_lbl_" + g->nombre + ";");
+        return;
+    }
+    if (auto* et = dynamic_cast<Etiqueta*>(s)) {
+        emitir("lat_lbl_" + et->nombre + ": ;");
         return;
     }
     if (auto* rt = dynamic_cast<Retornar*>(s)) {
@@ -1447,6 +1612,7 @@ void GeneradorC::genFuncion(FuncionDef* f) {
     std::string moduloName = funModuloC(f->nombre);
     emitir("static LatValor " + directName + "(" + firma + ") {");
     ++indentacion;
+    establecerParametrosReferencia(f->parametros);
 
     std::set<std::string> excluir;
     for (const auto& p : f->parametros) excluir.insert(p.nombre);
@@ -1459,7 +1625,11 @@ void GeneradorC::genFuncion(FuncionDef* f) {
         emitir("LatValor " + GeneradorC::varC(v) + " = lat_nulo();");
 
     std::set<std::string> raices;
-    for (const auto& p : f->parametros) raices.insert(GeneradorC::varC(p.nombre));
+    // Un parámetro por referencia es un puntero (LatValor*) a la celda del
+    // llamador, que ya es raíz en el marco del llamador; no se registra como
+    // raíz propia (evitaría "&v_x" con tipo LatValor**).
+    for (const auto& p : f->parametros)
+        if (!p.esReferencia) raices.insert(GeneradorC::varC(p.nombre));
     if (f->variadico) raices.insert("lat_resto");
     for (const std::string& v : vars) raices.insert(GeneradorC::varC(v));
     for (const std::string& g : variablesGlobalesC) raices.insert(GeneradorC::varC(g));
@@ -1472,7 +1642,9 @@ void GeneradorC::genFuncion(FuncionDef* f) {
         if (p.tipo == TipoAnotado::Objeto && genericosFn.count(p.tipoClase)) continue;
         if (p.tipo != TipoAnotado::Ninguno) {
             const char* ct = tipoALatTipo(p.tipo);
-            emitir("lat_verificar_tipo(" + GeneradorC::varC(p.nombre) + ", " + ct +
+            std::string argVerificar = p.esReferencia ? "*" + GeneradorC::varC(p.nombre)
+                                                      : GeneradorC::varC(p.nombre);
+            emitir("lat_verificar_tipo(" + argVerificar + ", " + ct +
                    ", \"" + p.nombre + "\", " + std::to_string(f->linea) + ");");
         }
     }
@@ -1489,8 +1661,15 @@ void GeneradorC::genFuncion(FuncionDef* f) {
     if (!f->parametros.empty()) {
         for (size_t i = 0; i < f->parametros.size(); ++i) {
             const auto& p = f->parametros[i];
-            std::string expr = "(nargs > " + std::to_string(i) + ") ? args[" + std::to_string(i) + "] : lat_nulo()";
-            emitir("LatValor " + GeneradorC::varC(p.nombre) + " = " + expr + ";");
+            if (p.valorDefecto) {
+                // Se completa después de abrir el marco de raíces, porque la
+                // expresión por defecto puede asignar temporales.
+                emitir("LatValor " + GeneradorC::varC(p.nombre) + " = lat_nulo();");
+            } else {
+                std::string expr = "(nargs > " + std::to_string(i) + ") ? args[" +
+                                   std::to_string(i) + "] : lat_nulo()";
+                emitir("LatValor " + GeneradorC::varC(p.nombre) + " = " + expr + ";");
+            }
         }
     }
     if (f->variadico) {
@@ -1507,10 +1686,39 @@ void GeneradorC::genFuncion(FuncionDef* f) {
     for (const std::string& g : variablesGlobalesC) raicesWrapper.insert(GeneradorC::varC(g));
     emitirMarcoRaices(raicesWrapper);
 
+    // El wrapper es la convención usada cuando la función se pasa como valor.
+    // Debe aplicar los mismos defaults que una llamada directa por nombre; si
+    // no, `g = f; g(1)` recibiría `nulo` donde `f(1)` recibe el default.
+    {
+        auto refs = parametrosReferenciaActual_;
+        parametrosReferenciaActual_.clear();
+        for (size_t i = 0; i < f->parametros.size(); ++i) {
+            const auto& p = f->parametros[i];
+            if (!p.valorDefecto) continue;
+            const std::string celda = GeneradorC::varC(p.nombre);
+            emitir("if (nargs > " + std::to_string(i) + ") {");
+            ++indentacion;
+            emitir(celda + " = args[" + std::to_string(i) + "];");
+            --indentacion;
+            emitir("} else {");
+            ++indentacion;
+            emitir(celda + " = " + genExpr(p.valorDefecto.get()) + ";");
+            --indentacion;
+            emitir("}");
+        }
+        parametrosReferenciaActual_ = refs;
+    }
+
     std::string callArgs;
     for (size_t i = 0; i < f->parametros.size(); ++i) {
         if (!callArgs.empty()) callArgs += ", ";
-        callArgs += GeneradorC::varC(f->parametros[i].nombre);
+        const auto& p = f->parametros[i];
+        // La envoltura recibe valores (LatValor); al reenviar a la firma
+        // directa (LatValor* para referencias) se pasa la dirección de la
+        // copia local. Las llamadas directas desde el usuario (genLlamada)
+        // pasan el "&" de la celda real del llamador, que sí aliasa.
+        callArgs += p.esReferencia ? "&" + GeneradorC::varC(p.nombre)
+                                   : GeneradorC::varC(p.nombre);
     }
     if (f->variadico) {
         if (!callArgs.empty()) callArgs += ", ";
@@ -1532,12 +1740,35 @@ void GeneradorC::genMetodo(const std::string& claseNombre, MetodoDef* metodo,
                                            : firmaDirectaMetodo(!metodo->esEstatico, metodo->parametros);
     emitir("static LatValor " + directName + "(" + firma + ") {");
     ++indentacion;
+    establecerParametrosReferencia(metodo->parametros);
 
-    if (metodo->esEstatico) {
+    // Los métodos empaquetados (estático directo y wrapper de instancia)
+    // pueden recibir menos argumentos de los declarados: las celdas se
+    // crean primero y se completan con el marco de raíces ya activo.
+    auto asignarParametros = [&](size_t base) {
         for (size_t i = 0; i < metodo->parametros.size(); ++i) {
             const auto& p = metodo->parametros[i];
-            emitir("LatValor " + GeneradorC::varC(p.nombre) + " = (nargs > " + std::to_string(i) + ") ? args[" + std::to_string(i) + "] : lat_nulo();");
+            const std::string idx = std::to_string(i + base);
+            const std::string celda = GeneradorC::varC(p.nombre);
+            if (p.valorDefecto) {
+                emitir("if (nargs > " + idx + ") {");
+                ++indentacion;
+                emitir(celda + " = args[" + idx + "];");
+                --indentacion;
+                emitir("} else {");
+                ++indentacion;
+                emitir(celda + " = " + genExpr(p.valorDefecto.get()) + ";");
+                --indentacion;
+                emitir("}");
+            } else {
+                emitir(celda + " = (nargs > " + idx + ") ? args[" + idx + "] : lat_nulo();");
+            }
         }
+    };
+
+    if (metodo->esEstatico) {
+        for (const auto& p : metodo->parametros)
+            emitir("LatValor " + GeneradorC::varC(p.nombre) + " = lat_nulo();");
     }
 
     std::set<std::string> excluir;
@@ -1555,6 +1786,8 @@ void GeneradorC::genMetodo(const std::string& claseNombre, MetodoDef* metodo,
     for (const std::string& v : vars) raices.insert(GeneradorC::varC(v));
     for (const std::string& g : variablesGlobalesC) raices.insert(GeneradorC::varC(g));
     emitirMarcoRaices(raices, !metodo->esEstatico);
+
+    if (metodo->esEstatico) asignarParametros(0);
 
     std::set<std::string> genericosMetodo;
     for (const auto& g : metodo->genericos) genericosMetodo.insert(g.nombre);
@@ -1596,16 +1829,13 @@ void GeneradorC::genMetodo(const std::string& claseNombre, MetodoDef* metodo,
         emitirRetorno(directName + "(nargs, args)");
     } else {
         emitir("LatValor este = (nargs > 0) ? args[0] : lat_nulo();");
-        for (size_t i = 0; i < metodo->parametros.size(); ++i) {
-            const auto& p = metodo->parametros[i];
-            std::string idx = std::to_string(i + 1);
-            std::string expr = "(nargs > " + idx + ") ? args[" + idx + "] : lat_nulo()";
-            emitir("LatValor " + GeneradorC::varC(p.nombre) + " = " + expr + ";");
-        }
+        for (const auto& p : metodo->parametros)
+            emitir("LatValor " + GeneradorC::varC(p.nombre) + " = lat_nulo();");
         std::set<std::string> raicesWrapper;
         for (const auto& p : metodo->parametros) raicesWrapper.insert(GeneradorC::varC(p.nombre));
         for (const std::string& g : variablesGlobalesC) raicesWrapper.insert(GeneradorC::varC(g));
         emitirMarcoRaices(raicesWrapper, true);
+        asignarParametros(1);
         std::string callArgs = "este";
         for (size_t i = 0; i < metodo->parametros.size(); ++i) {
             callArgs += ", " + GeneradorC::varC(metodo->parametros[i].nombre);

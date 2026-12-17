@@ -309,7 +309,7 @@ fin
 `rango(inicio, fin, paso)` permite indicar un paso entero. El límite final
 siempre es exclusivo y un paso negativo recorre hacia atrás. El valor
 `rango` es lazy; para crear una lista explícita se usa
-`lista.a_lista(rango(...))`. El paso no puede ser cero y los argumentos deben
+`lista.alista(rango(...))`. El paso no puede ser cero y los argumentos deben
 ser números enteros finitos.
 
 ```latino
@@ -333,7 +333,7 @@ para i en rango(5, 0, -1)
 fin
 #salida: 5 4 3 2 1
 
-escribir(lista.a_lista(rango(0, 10, 2)))
+escribir(lista.alista(rango(0, 10, 2)))
 #salida: [0, 2, 4, 6, 8]
 escribir(tipo(rango(3)))
 #salida: rango
@@ -382,7 +382,7 @@ hasta i == 10
 #salida: 0 1 2 3 4 5 6 7 8 9
 ```
 
-Se puede salir de los bucles (`desde`, `mientras` y `repetir`) con la palabra reservada `romper`.
+Se puede salir de los bucles (`desde`, `mientras`, `para` y `repetir`) con la palabra reservada `romper`, y saltar a la siguiente iteración con `continuar` (al estilo de C++).
 ```python
 desde(i=0; i < 10; i++)
     si (i == 5)
@@ -391,7 +391,36 @@ desde(i=0; i < 10; i++)
     imprimir(i)
 fin
 #salida: 0 1 2 3 4   #se imprime solo hasta el 4
+
+desde(i=0; i < 5; i++)
+    si (i == 2)
+        continuar  #salta la iteración cuando i vale 2
+    fin
+    imprimir(i)
+fin
+#salida: 0 1 3 4
 ```
+
+<a name="ir_a"></a>
+### ir_a (goto)
+Salta la ejecución a una etiqueta definida en el mismo alcance (al estilo de C++).
+
+- `nombre:` define una etiqueta.
+- `ir_a nombre` salta a esa etiqueta.
+- `ir` es un alias de `ir_a`.
+
+```latino
+i = 0
+inicio:
+i = i + 1
+si i < 3
+    ir_a inicio
+fin
+escribir(i)
+#salida: 3
+```
+
+La etiqueta debe existir dentro de la misma función (o al nivel superior del módulo) y no puede estar duplicada.
 <a name="fun"></a>
 ## VII. Funciones
 Una función consiste generalmente de una lista de sentencias a ejecutar, una lista de parámetros de entrada que regularán dicha acción.
@@ -454,7 +483,81 @@ parametro 3: 3
 3
 ```
 
-### VII.A. Funciones anónimas
+### Argumentos opcionales y valores por defecto (estilo TypeScript)
+
+Un parámetro puede declararse con un valor por defecto (`nombre = expresión`) o
+como opcional (`nombre?: tipo`, también `nombre?` sin anotación). Si el llamador
+omite el argumento, se usa la expresión por defecto; en el caso de `?` se enlaza
+`nulo`. Los parámetros obligatorios deben ir antes que los opcionales, y `?`
+no se combina con `= expresión` en el mismo parámetro.
+
+```python
+funcion etiqueta(nombre, prefijo = "Sr.", sufijo?)
+    escribir(prefijo)
+    escribir(nombre)
+    escribir(sufijo)
+fin
+
+etiqueta("Luz", "Buenas", "!")  # Buenas / Luz / !
+etiqueta("Luz")                 # Sr. / Luz / nulo
+```
+
+También funcionan en funciones anónimas, métodos, constructores y métodos
+estáticos:
+
+```python
+f = fun(a, b = 10) ret a + b fin
+escribir(f(1))        # 11
+
+clase Contador
+    fun Contador(inicial = 0)
+        este.n = inicial
+    fin
+    fun sumar(x, y = 3)
+        ret x + y
+    fin
+fin
+
+c = nuevo Contador()
+escribir(c.sumar(1))  # 4
+```
+
+Los parámetros por referencia (`Tipo&`) no pueden ser opcionales ni tener
+valor por defecto. Las expresiones por defecto se evalúan fuera del cuerpo, así
+que no pueden referirse a los parámetros de su propia firma (`funcion f(a, b = a)`
+es un error); sí pueden usar globales, funciones y tipos visibles en la
+declaración. Las funciones variádicas (`...`) siguen siendo el mecanismo para
+pasar un número arbitrario de argumentos.
+
+### VII.A. Parámetros por referencia (estilo C++)
+
+Un parámetro puede declararse por referencia con `&` después del tipo (`numero&`).
+En ese caso el parámetro es un alias de la variable pasada: leerlo lee el valor
+original y asignarlo modifica la variable del llamador.
+
+`const Tipo&` (o `constante Tipo&`) declara una referencia de solo lectura: el
+cuerpo puede leerla, pero asignarla es un error de compilación.
+
+```python
+fun intercambio(x: numero&, y: numero&)
+    var temp = x
+    x = y
+    y = temp
+fin
+
+var a: numero = 2
+var b: numero = 3
+intercambio(a, b)
+escribir(a)   # 3
+escribir(b)   # 2
+```
+
+El argumento de un parámetro por referencia debe ser una variable (un lvalue),
+no un literal ni una expresión. Las referencias solo se admiten en funciones
+nombradas de nivel superior; en métodos y funciones anónimas son un error
+semántico porque su convención de llamada pasa los argumentos por valor.
+
+### VII.B. Funciones anónimas
 También se puede crear una función sin nombre (función anónima) con `fun` (o `funcion`) seguida de sus parámetros y cuerpo, y usarla como un valor cualquiera: asignarla a una variable, guardarla en una lista o un diccionario, o llamarla directamente.
 ```python
 #asignamos una funcion anonima a una variable
@@ -480,7 +583,7 @@ poner(x(1,2))        #divide
 ```
 Una función anónima acepta los mismos elementos que una función nombrada: parámetros (opcionalmente con anotación de tipo), el parámetro variádico `...`, sentencias de control de flujo y `retornar`. Al no tener nombre, su valor es un `funcion` que se invoca con `(argumentos)` sobre la variable o expresión que la contenga.
 
-### VII.B. Punto de entrada del programa
+### VII.C. Punto de entrada del programa
 
 Una función de nivel superior llamada `principal` se ejecuta después de las
 sentencias de nivel superior al compilar y ejecutar el programa. `inicio` es
@@ -1290,6 +1393,8 @@ repetir
 regresar | retornar | retorno | ret
 quote
 romper
+ir
+ir_a
 si
 sino
 osi

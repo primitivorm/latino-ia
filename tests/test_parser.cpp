@@ -444,6 +444,40 @@ static void prueba_repl_celda_incompleta() {
     }
 }
 
+static void prueba_parametros_opcionales_y_defecto() {
+    const std::string src =
+        "funcion f(a, b = 7, c?: numero)\n"
+        "    retornar a\n"
+        "fin\n"
+        "g = fun(x, y = 2) retornar x fin\n"
+        "clase K\n"
+        "    fun m(a, b = 3, c?)\n"
+        "    fin\n"
+        "fin\n";
+    std::string t = volcar(src);
+    CHECK(contiene(t, "Funcion 'f' (a, b [defecto], c?:numero)"),
+          "la firma muestra el valor por defecto y el '?'");
+    CHECK(contiene(t, "FuncionAnonima (x, y [defecto])"),
+          "la anónima conserva el valor por defecto");
+    CHECK(contiene(t, "Metodo 'm' [publico] (a, b [defecto], c?)"),
+          "el método conserva '?' y el valor por defecto");
+
+    auto prog = parsear(src);
+    CHECK(prog && prog->sentencias.size() == 3, "tres declaraciones de nivel superior");
+    if (prog && !prog->sentencias.empty()) {
+        auto* f = dynamic_cast<FuncionDef*>(prog->sentencias[0].get());
+        CHECK(f != nullptr && f->parametros.size() == 3, "f tiene tres parámetros");
+        if (f && f->parametros.size() == 3) {
+            CHECK(!f->parametros[0].opcional && !f->parametros[0].valorDefecto,
+                  "a es obligatorio");
+            CHECK(f->parametros[1].valorDefecto != nullptr,
+                  "b guarda la expresión por defecto");
+            CHECK(f->parametros[2].opcional && !f->parametros[2].valorDefecto,
+                  "c? es opcional sin expresión");
+        }
+    }
+}
+
 int main() {
     prueba_precedencia_aritmetica();
     prueba_precedencia_concatenacion();
@@ -474,6 +508,7 @@ int main() {
     prueba_ffi_funcion_inseguro();
     prueba_ffi_tipo_desconocido_falla();
     prueba_ffi_parametro_sin_tipo_falla();
+    prueba_parametros_opcionales_y_defecto();
     prueba_repl_celda_incompleta();
 
     std::cout << "\nComprobaciones: " << g_checks

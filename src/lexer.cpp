@@ -207,7 +207,7 @@ Token Lexer::getNextToken() {
             break;
         case '&':
             if (peekChar() == '&') { getNextChar(); return Token{TokenType::Operador, "&&", startLine}; }
-            break;
+            return Token{TokenType::Operador, "&", startLine};
         case '|':
             if (peekChar() == '|') { getNextChar(); return Token{TokenType::Operador, "||", startLine}; }
             break;
@@ -241,8 +241,8 @@ bool Lexer::esPalabraReservada(const std::string& palabra) const {
     static const std::set<std::string> palabrasReservadas = {
         // Existentes
         "caso", "cierto", "verdadero", "defecto", "otro", "desde", "elegir", "falso", "fin",
-        "funcion", "fun", "global", "hasta", "incluir", "mientras", "nulo", "para", "en", "repetir",
-        "regresar", "retornar", "ret", "retorno", "romper", "si", "sino", "osi",
+        "funcion", "fun", "global", "hasta", "incluir", "ir", "ir_a", "mientras", "nulo", "para", "en", "repetir",
+        "regresar", "retornar", "ret", "retorno", "romper", "continuar", "si", "sino", "osi",
         "var", "variable", "const", "constante",
         // Nuevas palabras reservadas para POO (PLAN_POO.md)
         "clase", "estructura", "interfaz",

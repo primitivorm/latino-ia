@@ -141,7 +141,7 @@ public:
 
 private:
     struct Salida {
-        enum class Control { Normal, Retorno, Rompe };
+        enum class Control { Normal, Retorno, Rompe, Continua };
         Control control = Control::Normal;
         ValorMacro valor;
     };
@@ -150,8 +150,11 @@ private:
     RegistroMacros* registro = nullptr;
     std::map<std::string, MacroDef*> definiciones;
     std::vector<std::shared_ptr<MacroDef>> definicionesPropias;
+    std::vector<std::shared_ptr<Entorno>> entornosActivos;
     int contadorGensym = 0;
     int profundidad = 0;
+
+    std::shared_ptr<Entorno> crearEntorno(std::shared_ptr<Entorno> padre = nullptr);
 
     // --- intérprete del cuerpo de macro ---
     ValorMacro invocarMacro(const std::string& nombre, std::vector<ValorMacro> argumentos, int linea);
@@ -186,6 +189,12 @@ private:
 // ---------------------------------------------------------------------------
 // Entorno: asignar también actualiza un ámbito padre si la variable existe ahí.
 // ---------------------------------------------------------------------------
+
+std::shared_ptr<Entorno> SistemaMacros::crearEntorno(std::shared_ptr<Entorno> padre) {
+    auto entorno = std::make_shared<Entorno>(std::move(padre));
+    entornosActivos.push_back(entorno);
+    return entorno;
+}
 
 void asignarEnEntorno(Entorno& entorno, const std::string& nombre, ValorMacro valor) {
     if (entorno.buscar(nombre)) {
@@ -373,6 +382,9 @@ ExprPtr SistemaMacros::copiarExpr(const Expresion* e, int modo, Entorno* entorno
     if (auto* n = dynamic_cast<const FuncionAnonima*>(e)) {
         auto c = std::make_unique<FuncionAnonima>(); copiaBase(c.get());
         c->parametros = n->parametros;
+        for (size_t i = 0; i < c->parametros.size(); ++i)
+            c->parametros[i].valorDefecto =
+                copiarExpr(n->parametros[i].valorDefecto.get(), modo, entorno);
         c->variadico = n->variadico;
         c->cuerpo = copiarLista(n->cuerpo, modo, entorno);
         return c;
@@ -502,9 +514,19 @@ SentPtr SistemaMacros::copiarSent(const Sentencia* s, int modo, Entorno* entorno
         return c;
     }
     if (dynamic_cast<const Romper*>(s)) return std::make_unique<Romper>();
+    if (dynamic_cast<const Continuar*>(s)) return std::make_unique<Continuar>();
+    if (auto* n = dynamic_cast<const IrA*>(s)) { auto c = std::make_unique<IrA>(); copiaBase(c.get()); c->nombre=n->nombre; return c; }
+    if (auto* n = dynamic_cast<const Etiqueta*>(s)) { auto c = std::make_unique<Etiqueta>(); copiaBase(c.get()); c->nombre=n->nombre; return c; }
+    auto copiarParametros = [&](const std::vector<ParamFuncion>& params) {
+        auto resultado = params;
+        for (size_t i = 0; i < resultado.size(); ++i)
+            resultado[i].valorDefecto =
+                copiarExpr(params[i].valorDefecto.get(), modo, entorno);
+        return resultado;
+    };
     if (auto* n = dynamic_cast<const FuncionDef*>(s)) {
         auto c = std::make_unique<FuncionDef>(); copiaBase(c.get());
-        c->nombre = n->nombre; c->genericos = n->genericos; c->parametros = n->parametros;
+        c->nombre = n->nombre; c->genericos = n->genericos; c->parametros = copiarParametros(n->parametros);
         c->tipoRetorno = n->tipoRetorno; c->tipoRetornoClase = n->tipoRetornoClase;
         c->tipoRetornoArgs = n->tipoRetornoArgs;
         c->tipoRetornoElemento = n->tipoRetornoElemento;
@@ -534,7 +556,7 @@ SentPtr SistemaMacros::copiarSent(const Sentencia* s, int modo, Entorno* entorno
             fn->linea = n->cuerpo->linea;
             fn->variadico = n->cuerpo->variadico;
             fn->cuerpo = copiarLista(n->cuerpo->cuerpo, modo, entorno);
-            fn->parametros = n->cuerpo->parametros;
+            fn->parametros = copiarParametros(n->cuerpo->parametros);
             for (size_t i = 0; i < fn->parametros.size(); ++i)
                 fn->parametros[i].valorInicial =
                     copiarExpr(n->cuerpo->parametros[i].valorInicial.get(), modo, entorno);
@@ -582,7 +604,7 @@ SentPtr SistemaMacros::copiarSent(const Sentencia* s, int modo, Entorno* entorno
             // MetodoDef contiene una ListaSent: no es copizable por valor.
             MetodoDef copia;
             copia.nombre = metodo.nombre;
-            copia.parametros = metodo.parametros;
+            copia.parametros = copiarParametros(metodo.parametros);
             copia.tipoRetorno = metodo.tipoRetorno;
             copia.tipoRetornoClase = metodo.tipoRetornoClase;
             copia.tipoRetornoArgs = metodo.tipoRetornoArgs;
@@ -1189,13 +1211,15 @@ ValorMacro SistemaMacros::llamarFuncion(const ValorMacro& funcion,
     if (argumentos.size() != def.parametros.size())
         fallar("la función de macro '" + def.nombre + "' espera " +
                std::to_string(def.parametros.size()) + " argumentos", linea);
-    auto entornoHijo = std::make_shared<Entorno>(funcion.funcion->cierre);
+    auto entornoHijo = crearEntorno(funcion.funcion->cierre);
     for (size_t i = 0; i < argumentos.size(); i++)
         entornoHijo->definir(def.parametros[i].nombre, argumentos[i]);
     ListaSent cuerpo = copiarLista(def.cuerpo, M_COPIAR, nullptr);
     Salida salida = ejecutarLista(cuerpo, *entornoHijo);
     if (salida.control == Salida::Control::Rompe)
         fallar("'romper' fuera de un bucle dentro de una macro", linea);
+    if (salida.control == Salida::Control::Continua)
+        fallar("'continuar' fuera de un bucle dentro de una macro", linea);
     return salida.valor;
 }
 
@@ -1506,6 +1530,7 @@ SistemaMacros::Salida SistemaMacros::ejecutar(Sentencia& sentencia, Entorno& ent
             salida = ejecutarLista(n->cuerpo, entorno);
             if (salida.control == Salida::Control::Retorno) return salida;
             if (salida.control == Salida::Control::Rompe) { salida.control = Salida::Control::Normal; break; }
+            if (salida.control == Salida::Control::Continua) { salida.control = Salida::Control::Normal; continue; }
         }
     } else if (auto* n = dynamic_cast<Desde*>(&sentencia)) {
         if (n->inicio) ejecutar(*n->inicio, entorno);
@@ -1515,7 +1540,13 @@ SistemaMacros::Salida SistemaMacros::ejecutar(Sentencia& sentencia, Entorno& ent
             salida = ejecutarLista(n->cuerpo, entorno);
             if (salida.control == Salida::Control::Retorno) return salida;
             if (salida.control == Salida::Control::Rompe) { salida.control = Salida::Control::Normal; break; }
-            if (n->incremento) ejecutar(*n->incremento, entorno);
+            if (salida.control != Salida::Control::Continua) {
+                if (n->incremento) ejecutar(*n->incremento, entorno);
+            } else {
+                salida.control = Salida::Control::Normal;
+                if (n->incremento) ejecutar(*n->incremento, entorno);
+                continue;
+            }
         }
     } else if (auto* n = dynamic_cast<Para*>(&sentencia)) {
         ValorMacro iterable = evaluar(n->iterable.get(), entorno);
@@ -1541,6 +1572,7 @@ SistemaMacros::Salida SistemaMacros::ejecutar(Sentencia& sentencia, Entorno& ent
             salida = ejecutarLista(n->cuerpo, entorno);
             if (salida.control == Salida::Control::Retorno) return salida;
             if (salida.control == Salida::Control::Rompe) { salida.control = Salida::Control::Normal; break; }
+            if (salida.control == Salida::Control::Continua) { salida.control = Salida::Control::Normal; continue; }
         }
     } else if (auto* n = dynamic_cast<Repetir*>(&sentencia)) {
         int iteraciones = 0;
@@ -1549,9 +1581,14 @@ SistemaMacros::Salida SistemaMacros::ejecutar(Sentencia& sentencia, Entorno& ent
             salida = ejecutarLista(n->cuerpo, entorno);
             if (salida.control == Salida::Control::Retorno) return salida;
             if (salida.control == Salida::Control::Rompe) { salida.control = Salida::Control::Normal; break; }
+            if (salida.control == Salida::Control::Continua) { salida.control = Salida::Control::Normal; /* reevaluar condición */ }
         } while (!esVerdadero(evaluar(n->condicionHasta.get(), entorno)));
     } else if (dynamic_cast<Romper*>(&sentencia)) {
         salida.control = Salida::Control::Rompe;
+    } else if (dynamic_cast<Continuar*>(&sentencia)) {
+        salida.control = Salida::Control::Continua;
+    } else if (dynamic_cast<IrA*>(&sentencia) || dynamic_cast<Etiqueta*>(&sentencia)) {
+        // goto/etiquetas no tienen semántica en ejecución de macros; se conservan como sentencias.
     } else if (auto* n = dynamic_cast<FuncionDef*>(&sentencia)) {
         SentPtr copia = copiarSent(n, M_COPIAR, nullptr);
         auto def = std::shared_ptr<FuncionDef>(static_cast<FuncionDef*>(copia.release()));
@@ -1673,7 +1710,7 @@ ValorMacro SistemaMacros::ejecutarCuerpo(MacroDef& def, const std::vector<ValorM
     if (argumentos.size() != def.parametros.size())
         fallar("la macro '@" + def.nombre + "' espera " + std::to_string(def.parametros.size()) +
                " argumentos, se dieron " + std::to_string(argumentos.size()), def.linea);
-    auto entorno = std::make_shared<Entorno>();
+    auto entorno = crearEntorno();
     for (size_t i = 0; i < argumentos.size(); i++)
         entorno->definir(def.parametros[i], argumentos[i]);
     Salida salida = ejecutarLista(def.cuerpo, *entorno);
@@ -1685,11 +1722,29 @@ ValorMacro SistemaMacros::ejecutarCuerpo(MacroDef& def, const std::vector<ValorM
 ValorMacro SistemaMacros::invocarMacro(const std::string& nombre,
                                        std::vector<ValorMacro> argumentos, int linea) {
     if (profundidad > 64) fallar("expansión de macros demasiado profunda", linea);
+    const bool invocacionRaiz = (profundidad == 0);
     profundidad++;
     struct GuardarProfundidad {
-        int& profundidad;
-        ~GuardarProfundidad() { profundidad--; }
-    } guard{profundidad};
+        SistemaMacros& sistema;
+        bool raiz;
+        ~GuardarProfundidad() {
+            sistema.profundidad--;
+            if (raiz) {
+                // Rompe ciclos Entorno <-> función definida dentro de él: el
+                // entorno guarda la función y ésta guarda shared_ptr<Entorno>
+                // como cierre. Al terminar la invocación raíz ya no hacen
+                // falta esos entornos (las expresiones resultantes no pueden
+                // contener funciones), así que se desconectan para liberarlos.
+                for (auto& entorno : sistema.entornosActivos) {
+                    if (entorno) {
+                        entorno->valores.clear();
+                        entorno->padre.reset();
+                    }
+                }
+                sistema.entornosActivos.clear();
+            }
+        }
+    } guard{*this, invocacionRaiz};
 
     if (nombre == "expandir_macro" || nombre == "macroexpand") {
         if (argumentos.size() != 1) fallar("@expandir_macro espera una expresión", linea);

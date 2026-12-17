@@ -337,6 +337,52 @@ static void prueba_enumeradores() {
           "valor personalizado debe registrar el valor dado\n--- generado ---\n" << c);
 }
 
+static void prueba_argumentos_opcionales_y_defecto() {
+    std::string src =
+        "funcion f(a, b = 7, c?)\n"
+        "    retornar a\n"
+        "fin\n"
+        "escribir(f(1))\n"
+        "h = f\n"
+        "escribir(h(1))\n"
+        "g = fun(x, y = 10) retornar x fin\n"
+        "escribir(g(1))\n"
+        "clase K\n"
+        "    fun K(x = 4)\n"
+        "        este.x = x\n"
+        "    fin\n"
+        "    fun suma(a, b = 3)\n"
+        "        retornar a\n"
+        "    fin\n"
+        "    estatico funcion crear(x = 9)\n"
+        "        retornar x\n"
+        "    fin\n"
+        "fin\n"
+        "k = nuevo K()\n"
+        "escribir(k.suma(1))\n"
+        "escribir(K.crear())\n";
+    std::string c = generar(src);
+
+    CHECK(contiene(c, "lat_fn_f(lat_numero(1), lat_numero(7), lat_nulo())"),
+          "los argumentos ausentes de una funcion nombrada se completan en el sitio "
+          "de llamada (`?` -> nulo)\n--- generado ---\n" << c);
+    CHECK(contiene(c, "lat_fn_modulo_f(int nargs") &&
+              contiene(c, "v_b = lat_numero(7);"),
+          "el wrapper de una funcion usada como valor aplica el mismo default "
+          "que la llamada directa\n--- generado ---\n" << c);
+    CHECK(contiene(c, "if (nargs > 1) {") && contiene(c, "v_y = lat_numero(10);"),
+          "el default de una funcion anonima se evalua dentro del callee\n"
+          "--- generado ---\n" << c);
+    CHECK(contiene(c, "lat_obj_llamar_metodo(v_k, \"suma\", 1, lat_numero(1))"),
+          "la llamada dinamica a metodo no interpola defaults: los aplica el wrapper "
+          "de la clase concreta\n--- generado ---\n" << c);
+    CHECK(contiene(c, "lat_fn_K_crear(1, _t"),
+          "la llamada a metodo estatico empaqueta el default en el sitio de llamada\n"
+          "--- generado ---\n" << c);
+    CHECK(contiene(c, "lat_fn_K_K(") && contiene(c, "lat_numero(4)"),
+          "el constructor recibe el default del parametro omitido\n--- generado ---\n" << c);
+}
+
 int main() {
     prueba_estructura_basica();
     prueba_aritmetica_precedencia();
@@ -358,6 +404,7 @@ int main() {
     prueba_variable_de_nivel_superior_visible_en_funcion();
     prueba_global_mutable_dentro_de_funcion();
     prueba_enumeradores();
+    prueba_argumentos_opcionales_y_defecto();
 
     std::cout << "\nComprobaciones: " << g_checks
               << "   Fallos: " << g_fallos << std::endl;

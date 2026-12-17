@@ -543,6 +543,8 @@ private:
     // interno, hacia donde salta un `romper` (ver genSentencia). Vacía
     // fuera de la traducción de un bucle.
     std::vector<llvm::BasicBlock*> pilaSalidasBucle_;
+    // Bloque destino de `continuar` por nivel de bucle (header/latch/condición según el tipo de bucle).
+    std::vector<llvm::BasicBlock*> pilaContinuacionesBucle_;
 
     // (Fase L6) Información de una función de usuario ya declarada --
     // equivalente a GeneradorC::InfoFuncion (compiler.h), con el
@@ -553,6 +555,7 @@ private:
         llvm::Function* fn;
         size_t numParametros;
         bool variadico;
+        std::vector<std::shared_ptr<Expresion>> valoresDefecto;
     };
     std::unordered_map<std::string, InfoFuncionUsuario> funciones_;
 
@@ -593,8 +596,8 @@ private:
     void emitirLiberarBloqueos(llvm::IRBuilder<>& builder, llvm::Module& modulo,
                               size_t desde = 0);
     // Registra la entrada/salida de un bucle junto con su bloque de salida:
-    // un `romper` libera solo los cerrojos tomados dentro del bucle actual.
-    void entrarBucle(llvm::BasicBlock* salida);
+    // `romper`/`continuar` liberan solo los cerrojos tomados dentro del bucle actual.
+    void entrarBucle(llvm::BasicBlock* salida, llvm::BasicBlock* continuacion);
     void salirBucle();
 
     // Nombre de variable de nivel superior -> celda global real (ver
@@ -647,6 +650,13 @@ private:
     // genFuncion esté traduciendo en este momento; nullptr fuera de la
     // traducción de una función -- ver genSentencia(Retornar).
     llvm::Value* celdaRetorno_ = nullptr;
+
+    // ir_a / etiquetas (goto al estilo de C++): bloques LLVM por nombre dentro
+    // de la función/método en curso. Se crean de forma perezosa (para soportar
+    // saltos hacia adelante) y se reutilizan cuando aparece la etiqueta.
+    std::unordered_map<std::string, llvm::BasicBlock*> etiquetasBloques_;
+    llvm::Function* funcionEtiquetas_ = nullptr;
+    llvm::BasicBlock* bloqueEtiqueta(const std::string& nombre);
 
     // (Fase L8) Tablas de tipos POO de nivel superior -- equivalentes a
     // GeneradorC::clases/estructuras/interfaces -- pobladas por

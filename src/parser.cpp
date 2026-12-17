@@ -77,21 +77,37 @@ std::string Parser::parseNombreTipoCalificado() {
 
 void Parser::parseTipoAnotado(TipoAnotado& tipo, std::string& tipoClase,
                               std::vector<std::string>& tipoArgs,
-                              TipoAnotado& tipoElemento, std::string& tipoElementoClase) {
+                              TipoAnotado& tipoElemento, std::string& tipoElementoClase,
+                              bool* esReferencia, bool* esReferenciaConst) {
     std::vector<long long> tamanos;
-    parseTipoAnotado(tipo, tipoClase, tipoArgs, tipoElemento, tipoElementoClase, tamanos);
+    parseTipoAnotado(tipo, tipoClase, tipoArgs, tipoElemento, tipoElementoClase, tamanos,
+                     esReferencia, esReferenciaConst);
 }
 
 void Parser::parseTipoAnotado(TipoAnotado& tipo, std::string& tipoClase,
                               std::vector<std::string>& tipoArgs,
                               TipoAnotado& tipoElemento, std::string& tipoElementoClase,
-                              std::vector<long long>& tamanosArreglo) {
+                              std::vector<long long>& tamanosArreglo,
+                              bool* esReferencia, bool* esReferenciaConst) {
     tipo = TipoAnotado::Ninguno;
     tipoClase.clear();
     tipoArgs.clear();
     tipoElemento = TipoAnotado::Ninguno;
     tipoElementoClase.clear();
     tamanosArreglo.clear();
+    if (esReferencia) *esReferencia = false;
+    if (esReferenciaConst) *esReferenciaConst = false;
+
+    // "const Tipo&" / "constante Tipo&": referencia de solo lectura.
+    // "const" sin "&" no tiene sentido como anotación de tipo (const es para
+    // declaraciones "const x = ..."), así que se exige '&'.
+    bool esConst = false;
+    if (actual.type == TokenType::PalabraReservada &&
+        (actual.lexeme == "const" || actual.lexeme == "constante")) {
+        esConst = true;
+        if (esReferenciaConst) *esReferenciaConst = true;
+        avanzar();
+    }
 
     if (actual.type != TokenType::Identificador)
         error("se esperaba un tipo válido");
@@ -106,6 +122,19 @@ void Parser::parseTipoAnotado(TipoAnotado& tipo, std::string& tipoClase,
         avanzar();
     }
     tipoArgs = parseArgsTipoGenericos();
+
+    // "tipo&" o "const tipo&": paso por referencia al estilo C++. Sólo los
+    // parámetros de función/fun lo admiten (por eso esReferencia es nulo en
+    // variables, campos y tipos de retorno).
+    if (esOperador("&")) {
+        if (!esReferencia)
+            error("el paso por referencia '&' solo se admite en parámetros de función");
+        avanzar();
+        *esReferencia = true;
+    }
+
+    if (esConst && (esReferencia == nullptr || !*esReferencia))
+        error("se esperaba '&' tras 'const' en la anotación de tipo");
 
     if (esDelimitador("[")) {
         std::vector<long long> dims;
@@ -380,6 +409,26 @@ SentPtr Parser::parseSentencia() {
             r->linea = l;
             return r;
         }
+        if (p == "continuar") {
+            int l = actual.line;
+            avanzar();
+            consumirFinDeSentencia();
+            auto r = std::make_unique<Continuar>();
+            r->linea = l;
+            return r;
+        }
+        if (p == "ir_a" || p == "ir") {
+            int l = actual.line;
+            avanzar(); // consume ir_a/ir
+            if (actual.type != TokenType::Identificador)
+                error("se esperaba el nombre de una etiqueta después de 'ir_a' (o 'ir')");
+            auto n = std::make_unique<IrA>();
+            n->linea = l;
+            n->nombre = actual.lexeme;
+            avanzar();
+            consumirFinDeSentencia();
+            return n;
+        }
         // nuevo: declaraciones de tipos POO
         if (p == "clase")    return parseClase();
         if (p == "estructura") return parseEstructura();
@@ -407,6 +456,35 @@ SentPtr Parser::parseSentencia() {
 
 SentPtr Parser::parseAsignacionOExpr() {
     int l = actual.line;
+
+    // Etiqueta de goto:  nombre:
+    // Solo se reconoce cuando ':' queda al final de la sentencia/línea
+    // (estilo C++: "inicio:"). Así no se confunde con anotaciones tipadas
+    // (x: numero = 5 / x: MiClase = ...) ni con otros usos de ':'.
+    if (actual.type == TokenType::Identificador) {
+        Token tk = actual;
+        Lexer::Posicion pos = lexer.guardar();
+        Token guardadoActual = actual;
+        bool guardadoTiene = tieneTokenDevuelto_;
+        Token guardadoDev = tokenDevuelto_;
+        avanzar(); // consume identificador
+        if (esOperador(":")) {
+            avanzar(); // consume ':'
+            if (esFinDeLinea() || esEOF() || esReservada("fin") ||
+                esReservada("sino") || esReservada("osi") || esReservada("caso") ||
+                esReservada("defecto") || esReservada("otro") || esReservada("hasta")) {
+                auto et = std::make_unique<Etiqueta>();
+                et->linea = tk.line;
+                et->nombre = tk.lexeme;
+                // fin de sentencia lo consume parseSentenciaSimple
+                return et;
+            }
+        }
+        lexer.restaurar(pos);
+        tieneTokenDevuelto_ = guardadoTiene;
+        tokenDevuelto_ = guardadoDev;
+        actual = guardadoActual;
+    }
 
     // Declaración C#-style: "tipo[] nombre = ..." / "Tipo[] nombre = ..."
     if (actual.type == TokenType::Identificador) {
@@ -738,19 +816,20 @@ SentPtr Parser::parseFuncion() {
             ParamFuncion param;
             param.nombre = actual.lexeme;
             avanzar();
+            if (esOperador("?")) {
+                param.opcional = true;
+                avanzar();
+            }
             if (esOperador(":")) {
                 avanzar();
-                if (actual.type != TokenType::Identificador)
-                    error("se esperaba un tipo válido después de ':'");
-                param.tipo = mapearNombreTipo(actual.lexeme);
-                if (param.tipo == TipoAnotado::Ninguno)
-                    error("tipo no reconocido '" + actual.lexeme + "'");
-                if (param.tipo == TipoAnotado::Objeto)
-                    param.tipoClase = parseNombreTipoCalificado();
-                else
-                    avanzar();
-                // PLAN_GENERICOS.md: azúcar "lista<T>"/"dic<K, V>" además de "Clase<T>".
-                param.tipoArgs = parseArgsTipoGenericos();
+                parseTipoAnotado(param.tipo, param.tipoClase, param.tipoArgs,
+                                 param.tipoElemento, param.tipoElementoClase,
+                                 param.tamanosArreglo,
+                                 &param.esReferencia, &param.esReferenciaConst);
+            }
+            if (esOperador("=")) {
+                avanzar();
+                param.valorDefecto = parseExpresion();
             }
             nodo->parametros.push_back(std::move(param));
             if (esDelimitador(",")) { avanzar(); continue; }
@@ -795,12 +874,21 @@ ExprPtr Parser::parseFuncionAnonima() {
             ParamFuncion param;
             param.nombre = actual.lexeme;
             avanzar();
+            // Parámetro opcional estilo TypeScript: `nombre?: tipo`. Se
+            // enlaza a `nulo` cuando el llamador omite el argumento.
+            if (esOperador("?")) {
+                param.opcional = true;
+                avanzar();
+            }
             if (esOperador(":")) {
                 avanzar();
-                if (actual.type != TokenType::Identificador)
-                    error("se esperaba un tipo válido después de ':'");
                 parseTipoAnotado(param.tipo, param.tipoClase, param.tipoArgs,
-                                 param.tipoElemento, param.tipoElementoClase, param.tamanosArreglo);
+                                 param.tipoElemento, param.tipoElementoClase, param.tamanosArreglo,
+                                 &param.esReferencia, &param.esReferenciaConst);
+            }
+            if (esOperador("=")) {
+                avanzar();
+                param.valorDefecto = parseExpresion();
             }
             nodo->parametros.push_back(std::move(param));
             if (esDelimitador(",")) { avanzar(); continue; }
@@ -1948,12 +2036,19 @@ MetodoDef Parser::parseMetodoDef(const std::string& nombreClase, bool fuerzaAbst
             ParamFuncion param;
             param.nombre = actual.lexeme;
             avanzar();
+            if (esOperador("?")) {
+                param.opcional = true;
+                avanzar();
+            }
             if (esOperador(":")) {
                 avanzar();
-                if (actual.type != TokenType::Identificador)
-                    error("se esperaba un tipo de parámetro válido");
                 parseTipoAnotado(param.tipo, param.tipoClase, param.tipoArgs,
-                                 param.tipoElemento, param.tipoElementoClase, param.tamanosArreglo);
+                                 param.tipoElemento, param.tipoElementoClase, param.tamanosArreglo,
+                                 &param.esReferencia, &param.esReferenciaConst);
+            }
+            if (esOperador("=")) {
+                avanzar();
+                param.valorDefecto = parseExpresion();
             }
             m.parametros.push_back(std::move(param));
             if (esDelimitador(",")) { avanzar(); continue; }

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <functional>
 #include <iostream>
 
 namespace {
@@ -18,6 +19,37 @@ bool esMayusculas(const std::string& nombre) {
         }
     }
     return hayMayuscula;
+}
+
+// Un parámetro es opcional si se declaró con `?` o con `= valor`.
+bool esParametroOpcional(const ParamFuncion& p) {
+    return p.opcional || static_cast<bool>(p.valorDefecto);
+}
+
+// Cuenta los parámetros obligatorios y avisa si aparece uno después de un
+// opcional (misma regla que TypeScript: los opcionales van al final).
+size_t contarParametrosRequeridos(const std::vector<ParamFuncion>& params,
+                                  int linea, const std::string&dueno,
+                                  std::function<void(int, const std::string&)> reportar) {
+    size_t requeridos = 0;
+    bool vioOpcional = false;
+    for (const auto& p : params) {
+        if (esParametroOpcional(p)) {
+            if (p.esReferencia)
+                reportar(linea, "el parámetro opcional '" + p.nombre + "' de " + dueno +
+                                " no puede ser por referencia");
+            if (p.opcional && p.valorDefecto)
+                reportar(linea, "el parámetro '" + p.nombre + "' de " + dueno +
+                                " no puede tener '?' y valor por defecto a la vez");
+            vioOpcional = true;
+        } else {
+            ++requeridos;
+            if (vioOpcional)
+                reportar(linea, "el parámetro requerido '" + p.nombre + "' de " + dueno +
+                                " no puede ir después de un parámetro opcional");
+        }
+    }
+    return requeridos;
 }
 }  // namespace
 
@@ -262,6 +294,16 @@ void AnalizadorSemantico::usarIdentificador(const std::string& nombre, int linea
     agregarError(linea, "variable no declarada '" + nombre + "'");
 }
 
+void AnalizadorSemantico::validarExpresionesDefecto(
+    const std::vector<ParamFuncion>& params) {
+    std::unordered_set<std::string> nombres;
+    for (const ParamFuncion& p : params) nombres.insert(p.nombre);
+    parametrosEnDefecto_.push_back(std::move(nombres));
+    for (const ParamFuncion& p : params)
+        if (p.valorDefecto) p.valorDefecto->aceptar(*this);
+    parametrosEnDefecto_.pop_back();
+}
+
 bool AnalizadorSemantico::esIncorporada(const std::string& nombre) const {
     return nombre == "escribir" || nombre == "imprimir" || nombre == "escribe" || nombre == "poner" ||
            nombre == "acadena" || nombre == "alogico" || nombre == "anumero" ||
@@ -295,6 +337,9 @@ void AnalizadorSemantico::recolectarFunciones(Programa& programa) {
             }
             InfoFuncion info;
             info.numParametros = f->parametros.size();
+            info.numMinParametros = contarParametrosRequeridos(
+                f->parametros, f->linea, "la función '" + f->nombre + "'",
+                [this](int linea, const std::string& mensaje) { agregarError(linea, mensaje); });
             info.variadico = f->variadico;
             info.linea = f->linea;
             info.genericos = f->genericos;
@@ -303,6 +348,7 @@ void AnalizadorSemantico::recolectarFunciones(Programa& programa) {
             for (const ParamFuncion& p : f->parametros) {
                 info.parametrosTipo.push_back(p.tipo);
                 info.parametrosClase.push_back(p.tipoClase);
+                info.parametrosEsReferencia.push_back(p.esReferencia);
             }
             funciones[f->nombre] = std::move(info);
         } else if (auto* ext = dynamic_cast<ExternoBloque*>(s.get())) {
@@ -339,6 +385,7 @@ void AnalizadorSemantico::analizarMetodo(MetodoDef& metodo) {
     validarTipoObjeto(metodo.tipoRetorno, metodo.tipoRetornoClase, metodo.linea);
 
     entrarAmbito();
+    validarEtiquetasGotos(metodo.cuerpo);
 
     std::unordered_set<std::string> vistos;
     for (const ParamFuncion& p : metodo.parametros) {
@@ -353,6 +400,17 @@ void AnalizadorSemantico::analizarMetodo(MetodoDef& metodo) {
         if (p.tipo == TipoAnotado::Objeto) registrarClaseVariable(p.nombre, p.tipoClase);
     }
 
+    validarExpresionesDefecto(metodo.parametros);
+
+    // Los métodos se invocan por valor (convención nargs/args); no admiten
+    // parámetros por referencia (no habría un alias real a la celda del
+    // llamador).
+    for (const ParamFuncion& p : metodo.parametros)
+        if (p.esReferencia)
+            agregarError(metodo.linea,
+                         "parámetro por referencia '" + p.nombre +
+                             "' no válido en un método");
+
     ++profundidadFuncion;
     analizarBloque(metodo.cuerpo);
     --profundidadFuncion;
@@ -363,6 +421,65 @@ void AnalizadorSemantico::analizarMetodo(MetodoDef& metodo) {
 
 void AnalizadorSemantico::agregarError(int linea, const std::string& mensaje) {
     errores.push_back(ErrorSemantico{linea, mensaje});
+}
+
+void AnalizadorSemantico::validarEtiquetasGotos(const ListaSent& cuerpo) {
+    std::unordered_map<std::string, int> etiquetas;
+    std::vector<std::pair<std::string, int>> gotos;
+    std::vector<ErrorSemantico> locales;
+
+    auto recolectar = [&](auto&& self, const ListaSent& lista) -> void {
+        for (const auto& s : lista) {
+            if (!s) continue;
+            if (auto* et = dynamic_cast<Etiqueta*>(s.get())) {
+                auto it = etiquetas.find(et->nombre);
+                if (it != etiquetas.end()) {
+                    locales.push_back({et->linea, "etiqueta duplicada '" + et->nombre + "'"});
+                } else {
+                    etiquetas[et->nombre] = et->linea;
+                }
+                continue;
+            }
+            if (auto* g = dynamic_cast<IrA*>(s.get())) {
+                gotos.push_back({g->nombre, g->linea});
+                continue;
+            }
+            // Descender en estructuras de control, pero NO en funciones/hilos/métodos (alcance propio).
+            if (auto* si = dynamic_cast<Si*>(s.get())) {
+                self(self, si->entonces);
+                for (auto& r : si->osis) self(self, r.cuerpo);
+                if (si->tieneSino) self(self, si->sino);
+            } else if (auto* d = dynamic_cast<Desde*>(s.get())) {
+                self(self, d->cuerpo);
+            } else if (auto* pa = dynamic_cast<Para*>(s.get())) {
+                self(self, pa->cuerpo);
+            } else if (auto* m = dynamic_cast<Mientras*>(s.get())) {
+                self(self, m->cuerpo);
+            } else if (auto* rep = dynamic_cast<Repetir*>(s.get())) {
+                self(self, rep->cuerpo);
+            } else if (auto* el = dynamic_cast<Elegir*>(s.get())) {
+                for (auto& c : el->casos) self(self, c.cuerpo);
+                if (el->tieneDefecto) self(self, el->defecto);
+            } else if (auto* in = dynamic_cast<InseguroBloque*>(s.get())) {
+                self(self, in->cuerpo);
+            } else if (auto* bl = dynamic_cast<Bloquear*>(s.get())) {
+                self(self, bl->cuerpo);
+            } else if (auto* it = dynamic_cast<IntentarAtrapar*>(s.get())) {
+                self(self, it->intento);
+                for (auto& cap : it->capturas) self(self, cap.cuerpo);
+                self(self, it->finalmente);
+            }
+            // FuncionDef/FuncionAnonima/HiloDef/MacroDef: no descender (alcance distinto)
+        }
+    };
+
+    recolectar(recolectar, cuerpo);
+    for (auto& e : locales) errores.push_back(e);
+    for (auto& g : gotos) {
+        if (etiquetas.find(g.first) == etiquetas.end()) {
+            errores.push_back({g.second, "etiqueta no definida '" + g.first + "' para 'ir_a'"});
+        }
+    }
 }
 
 bool AnalizadorSemantico::estaTipoDefinido(const std::string& nombre) const {
@@ -562,6 +679,10 @@ void AnalizadorSemantico::recolectarTipos(Programa& programa) {
 
                 InfoMetodo infoMetodo;
                 infoMetodo.nombre = metodo.nombre;
+                infoMetodo.numMinParametros = contarParametrosRequeridos(
+                    metodo.parametros, metodo.linea,
+                    "la función '" + metodo.nombre + "'",
+                    [this](int linea, const std::string& mensaje) { agregarError(linea, mensaje); });
                 infoMetodo.tipoRetorno = metodo.tipoRetorno;
                 infoMetodo.tipoRetornoClase = metodo.tipoRetornoClase;
                 infoMetodo.esConstructor = metodo.esConstructor;
@@ -617,6 +738,10 @@ void AnalizadorSemantico::recolectarTipos(Programa& programa) {
 
                 InfoMetodo infoMetodo;
                 infoMetodo.nombre = metodo.nombre;
+                infoMetodo.numMinParametros = contarParametrosRequeridos(
+                    metodo.parametros, metodo.linea,
+                    "la función '" + metodo.nombre + "'",
+                    [this](int linea, const std::string& mensaje) { agregarError(linea, mensaje); });
                 infoMetodo.tipoRetorno = metodo.tipoRetorno;
                 infoMetodo.tipoRetornoClase = metodo.tipoRetornoClase;
                 infoMetodo.esConstructor = metodo.esConstructor;
@@ -656,6 +781,10 @@ void AnalizadorSemantico::recolectarTipos(Programa& programa) {
 
                 InfoMetodo infoMetodo;
                 infoMetodo.nombre = metodo.nombre;
+                infoMetodo.numMinParametros = contarParametrosRequeridos(
+                    metodo.parametros, metodo.linea,
+                    "la función '" + metodo.nombre + "'",
+                    [this](int linea, const std::string& mensaje) { agregarError(linea, mensaje); });
                 infoMetodo.tipoRetorno = metodo.tipoRetorno;
                 infoMetodo.tipoRetornoClase = metodo.tipoRetornoClase;
                 infoMetodo.esConstructor = false;
@@ -717,6 +846,16 @@ void AnalizadorSemantico::visitar(LitLogico&) {}
 void AnalizadorSemantico::visitar(LitNulo&) {}
 
 void AnalizadorSemantico::visitar(Identificador& n) {
+    // Revisar toda la pila, no solo el marco superior: un default anidado
+    // dentro de otra expresión por defecto sigue sin poder ver los parámetros
+    // de la firma exterior.
+    for (const auto& nombres : parametrosEnDefecto_) {
+        if (nombres.count(n.nombre)) {
+            agregarError(n.linea, "la expresión por defecto no puede referirse al parámetro '" +
+                                      n.nombre + "'");
+            return;
+        }
+    }
     usarIdentificador(n.nombre, n.linea);
 }
 
@@ -805,21 +944,29 @@ void AnalizadorSemantico::visitar(Llamada& n) {
             const InfoFuncion& info = it->second;
             size_t nargs = n.argumentos.size();
             bool aridadOk = true;
-            if (info.variadico) {
-                if (nargs < info.numParametros) {
-                    aridadOk = false;
-                    agregarError(id->linea,
-                                 "la función '" + nombre + "' requiere al menos " +
-                                     std::to_string(info.numParametros) +
-                                     " argumento(s), se pasaron " + std::to_string(nargs));
-                }
-            } else if (nargs != info.numParametros) {
+            if (nargs < info.numMinParametros ||
+                (!info.variadico && nargs > info.numParametros)) {
                 aridadOk = false;
+                std::string esperado = info.variadico
+                    ? "al menos " + std::to_string(info.numMinParametros)
+                    : (info.numMinParametros == info.numParametros
+                           ? std::to_string(info.numParametros)
+                           : std::to_string(info.numMinParametros) + ".." +
+                                 std::to_string(info.numParametros));
                 agregarError(id->linea,
-                             "la función '" + nombre + "' espera " +
-                                 std::to_string(info.numParametros) +
+                             "la función '" + nombre + "' espera " + esperado +
                                  " argumento(s), se pasaron " + std::to_string(nargs));
             }
+
+            // Parámetros por referencia: el argumento debe ser una variable
+            // simple (lvalue), no una expresión arbitraria, pues se pasa la
+            // dirección de su celda.
+            for (size_t i = 0; i < info.parametrosEsReferencia.size() && i < nargs; i++)
+                if (info.parametrosEsReferencia[i] &&
+                    !dynamic_cast<Identificador*>(n.argumentos[i].get()))
+                    agregarError(id->linea,
+                                 "el parámetro por referencia de '" + nombre +
+                                     "' requiere una variable como argumento");
 
             // PLAN_GENERICOS.md: inferencia + chequeo de bounds en el sitio de
             // llamada de una función genérica ("identidad(5)" / turbofish
@@ -1013,10 +1160,13 @@ void AnalizadorSemantico::visitar(NuevoExpr& n) {
 
     auto it = tipo->metodos.find(n.clase);
     if (it != tipo->metodos.end()) {
-        if (it->second.parametros.size() != n.argumentos.size()) {
+        const InfoMetodo& ctor = it->second;
+        if (n.argumentos.size() < ctor.numMinParametros ||
+            n.argumentos.size() > ctor.parametros.size()) {
             agregarError(n.linea,
                          "constructor de '" + n.clase + "' espera " +
-                             std::to_string(it->second.parametros.size()) +
+                             std::to_string(ctor.numMinParametros) + ".." +
+                             std::to_string(ctor.parametros.size()) +
                              " argumento(s), se pasaron " + std::to_string(n.argumentos.size()));
         }
     } else if (!n.argumentos.empty()) {
@@ -1056,10 +1206,13 @@ void AnalizadorSemantico::visitar(LlamadaBase& n) {
 
     auto it = padre->metodos.find(actual->padre);
     if (it != padre->metodos.end()) {
-        if (it->second.parametros.size() != n.argumentos.size()) {
+        const InfoMetodo& ctor = it->second;
+        if (n.argumentos.size() < ctor.numMinParametros ||
+            n.argumentos.size() > ctor.parametros.size()) {
             agregarError(n.linea,
                          "constructor de la clase base '" + actual->padre + "' espera " +
-                             std::to_string(it->second.parametros.size()) +
+                             std::to_string(ctor.numMinParametros) + ".." +
+                             std::to_string(ctor.parametros.size()) +
                              " argumento(s), se pasaron " + std::to_string(n.argumentos.size()));
         }
     } else if (!n.argumentos.empty()) {
@@ -1257,6 +1410,7 @@ void AnalizadorSemantico::visitar(Programa& n) {
     recolectarFunciones(n);
     recolectarTipos(n);
     recolectarEnums(n);
+    validarEtiquetasGotos(n.sentencias);
     for (auto& s : n.sentencias)
         if (s) s->aceptar(*this);
     salirAmbito();
@@ -1281,6 +1435,17 @@ void AnalizadorSemantico::visitar(Asignacion& n) {
                                : TipoAnotado::Ninguno;
 
         if (auto* id = dynamic_cast<Identificador*>(n.destinos[i].get())) {
+            // Una referencia de solo lectura ("const Tipo&") no se puede
+            // reasignar dentro del cuerpo de la función.
+            bool soloLectura = false;
+            for (auto it = pilaParametrosSoloLectura_.rbegin();
+                 it != pilaParametrosSoloLectura_.rend(); ++it)
+                if (it->count(id->nombre)) { soloLectura = true; break; }
+            if (soloLectura)
+                agregarError(id->linea,
+                             "no se puede asignar a la referencia de solo lectura '" +
+                                 id->nombre + "'");
+
             // Verificación estática: si hay anotación y el valor es un literal,
             // detectar la incompatibilidad en compilación.
             if (tipo != TipoAnotado::Ninguno && i < n.valores.size() && n.valores[i]) {
@@ -1458,6 +1623,19 @@ void AnalizadorSemantico::visitar(Romper& n) {
         agregarError(n.linea, "'romper' fuera de un bucle");
 }
 
+void AnalizadorSemantico::visitar(Continuar& n) {
+    if (profundidadBucle == 0)
+        agregarError(n.linea, "'continuar' fuera de un bucle");
+}
+
+void AnalizadorSemantico::visitar(IrA& /*n*/) {
+    // ir_a (goto): la resolucion de la etiqueta la realiza el backend/enlazador.
+}
+
+void AnalizadorSemantico::visitar(Etiqueta& /*n*/) {
+    // Etiqueta de destino para ir_a.
+}
+
 void AnalizadorSemantico::visitar(FuncionDef& n) {
     if (n.esGlobal && profundidadFuncion > 0)
         agregarError(n.linea,
@@ -1467,6 +1645,7 @@ void AnalizadorSemantico::visitar(FuncionDef& n) {
     entrarGenericos(n.genericos);  // PLAN_GENERICOS.md
     validarTipoAnotadoCompleto(n.tipoRetorno, n.tipoRetornoClase, n.tipoRetornoElemento, n.tipoRetornoElementoClase, n.linea);
     entrarAmbito();
+    validarEtiquetasGotos(n.cuerpo);
 
     std::unordered_set<std::string> vistos;
     for (const ParamFuncion& p : n.parametros) {
@@ -1478,6 +1657,19 @@ void AnalizadorSemantico::visitar(FuncionDef& n) {
         if (p.tipo == TipoAnotado::Objeto) registrarClaseVariable(p.nombre, p.tipoClase);  // PLAN_POO.md (Reto 6)
     }
 
+    // Las expresiones por defecto se validan en el ámbito de la declaración.
+    // Se evalúan fuera del cuerpo, así que no pueden referirse a los
+    // parámetros de la propia firma; sí ven tipos/funciones/globales ya
+    // declarados en ese ámbito.
+    validarExpresionesDefecto(n.parametros);
+
+    // Parámetros de solo lectura ("const Tipo&"): el cuerpo no puede
+    // reasignarlos (se rastrean por pila para soportar funciones anidadas).
+    std::unordered_set<std::string> soloLectura;
+    for (const ParamFuncion& p : n.parametros)
+        if (p.esReferenciaConst) soloLectura.insert(p.nombre);
+    pilaParametrosSoloLectura_.push_back(std::move(soloLectura));
+
     ++profundidadFuncion;
     if (n.variadico) ++profundidadVariadica;
     if (n.inseguro) ++profundidadInseguro;  // PLAN_FFI.md (F4): "funcion inseguro nombre(...)"
@@ -1486,12 +1678,14 @@ void AnalizadorSemantico::visitar(FuncionDef& n) {
     if (n.variadico) --profundidadVariadica;
     --profundidadFuncion;
 
+    pilaParametrosSoloLectura_.pop_back();
     salirAmbito();
     salirGenericos();
 }
 
 void AnalizadorSemantico::visitar(FuncionAnonima& n) {
     entrarAmbito();
+    validarEtiquetasGotos(n.cuerpo);
 
     std::unordered_set<std::string> vistos;
     for (const ParamFuncion& p : n.parametros) {
@@ -1501,6 +1695,17 @@ void AnalizadorSemantico::visitar(FuncionAnonima& n) {
         declararVariable(p.nombre, p.tipo, n.linea, false, p.tipoElemento, p.tipoElementoClase);
         if (p.tipo == TipoAnotado::Objeto) registrarClaseVariable(p.nombre, p.tipoClase);
     }
+
+    validarExpresionesDefecto(n.parametros);
+
+    // Las funciones anónimas se invocan por valor (convención LatFnModulo);
+    // no admiten parámetros por referencia (no hay forma de aliasar la celda
+    // del llamador a través de un valor LatValor).
+    for (const ParamFuncion& p : n.parametros)
+        if (p.esReferencia)
+            agregarError(n.linea,
+                         "parámetro por referencia '" + p.nombre +
+                             "' no válido en una función anónima");
 
     ++profundidadFuncion;          // 'retorno' es válido dentro del cuerpo
     if (n.variadico) ++profundidadVariadica;
@@ -1534,6 +1739,7 @@ void AnalizadorSemantico::visitar(HiloDef& n) {
     for (const auto& p : n.cuerpo->parametros)
         if (p.valorInicial) p.valorInicial->aceptar(*this);
     entrarAmbito();
+    validarEtiquetasGotos(n.cuerpo->cuerpo);
     for (const auto& p : n.cuerpo->parametros)
         declararVariable(p.nombre, p.tipo, n.linea, false, p.tipoElemento, p.tipoElementoClase);
     ++profundidadFuncion;
