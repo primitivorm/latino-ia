@@ -150,8 +150,11 @@ private:
     RegistroMacros* registro = nullptr;
     std::map<std::string, MacroDef*> definiciones;
     std::vector<std::shared_ptr<MacroDef>> definicionesPropias;
+    std::vector<std::shared_ptr<Entorno>> entornosActivos;
     int contadorGensym = 0;
     int profundidad = 0;
+
+    std::shared_ptr<Entorno> crearEntorno(std::shared_ptr<Entorno> padre = nullptr);
 
     // --- intérprete del cuerpo de macro ---
     ValorMacro invocarMacro(const std::string& nombre, std::vector<ValorMacro> argumentos, int linea);
@@ -186,6 +189,12 @@ private:
 // ---------------------------------------------------------------------------
 // Entorno: asignar también actualiza un ámbito padre si la variable existe ahí.
 // ---------------------------------------------------------------------------
+
+std::shared_ptr<Entorno> SistemaMacros::crearEntorno(std::shared_ptr<Entorno> padre) {
+    auto entorno = std::make_shared<Entorno>(std::move(padre));
+    entornosActivos.push_back(entorno);
+    return entorno;
+}
 
 void asignarEnEntorno(Entorno& entorno, const std::string& nombre, ValorMacro valor) {
     if (entorno.buscar(nombre)) {
@@ -1202,7 +1211,7 @@ ValorMacro SistemaMacros::llamarFuncion(const ValorMacro& funcion,
     if (argumentos.size() != def.parametros.size())
         fallar("la función de macro '" + def.nombre + "' espera " +
                std::to_string(def.parametros.size()) + " argumentos", linea);
-    auto entornoHijo = std::make_shared<Entorno>(funcion.funcion->cierre);
+    auto entornoHijo = crearEntorno(funcion.funcion->cierre);
     for (size_t i = 0; i < argumentos.size(); i++)
         entornoHijo->definir(def.parametros[i].nombre, argumentos[i]);
     ListaSent cuerpo = copiarLista(def.cuerpo, M_COPIAR, nullptr);
@@ -1701,7 +1710,7 @@ ValorMacro SistemaMacros::ejecutarCuerpo(MacroDef& def, const std::vector<ValorM
     if (argumentos.size() != def.parametros.size())
         fallar("la macro '@" + def.nombre + "' espera " + std::to_string(def.parametros.size()) +
                " argumentos, se dieron " + std::to_string(argumentos.size()), def.linea);
-    auto entorno = std::make_shared<Entorno>();
+    auto entorno = crearEntorno();
     for (size_t i = 0; i < argumentos.size(); i++)
         entorno->definir(def.parametros[i], argumentos[i]);
     Salida salida = ejecutarLista(def.cuerpo, *entorno);
@@ -1713,11 +1722,29 @@ ValorMacro SistemaMacros::ejecutarCuerpo(MacroDef& def, const std::vector<ValorM
 ValorMacro SistemaMacros::invocarMacro(const std::string& nombre,
                                        std::vector<ValorMacro> argumentos, int linea) {
     if (profundidad > 64) fallar("expansión de macros demasiado profunda", linea);
+    const bool invocacionRaiz = (profundidad == 0);
     profundidad++;
     struct GuardarProfundidad {
-        int& profundidad;
-        ~GuardarProfundidad() { profundidad--; }
-    } guard{profundidad};
+        SistemaMacros& sistema;
+        bool raiz;
+        ~GuardarProfundidad() {
+            sistema.profundidad--;
+            if (raiz) {
+                // Rompe ciclos Entorno <-> función definida dentro de él: el
+                // entorno guarda la función y ésta guarda shared_ptr<Entorno>
+                // como cierre. Al terminar la invocación raíz ya no hacen
+                // falta esos entornos (las expresiones resultantes no pueden
+                // contener funciones), así que se desconectan para liberarlos.
+                for (auto& entorno : sistema.entornosActivos) {
+                    if (entorno) {
+                        entorno->valores.clear();
+                        entorno->padre.reset();
+                    }
+                }
+                sistema.entornosActivos.clear();
+            }
+        }
+    } guard{*this, invocacionRaiz};
 
     if (nombre == "expandir_macro" || nombre == "macroexpand") {
         if (argumentos.size() != 1) fallar("@expandir_macro espera una expresión", linea);

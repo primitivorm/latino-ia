@@ -26,7 +26,8 @@ BUILD_DIR="$BUILD"
 [[ "$BUILD_DIR" == /* ]] || BUILD_DIR="$RAIZ/$BUILD_DIR"
 BIN="$BUILD_DIR/src/latino"
 LOGDIR="${LOGDIR:-/tmp/opencode/valgrind/gate}"
-TMPDIR_GATE="$(mktemp -d /tmp/opencode/valgrind/gate.XXXXXX)"
+mkdir -p "$LOGDIR"
+TMPDIR_GATE="$(mktemp -d "$LOGDIR/gate.XXXXXX")"
 trap 'rm -rf "$TMPDIR_GATE"' EXIT
 
 ESTRES=0
