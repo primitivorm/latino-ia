@@ -15,9 +15,9 @@ static const CasoErrorRango CASOS[] = {
     {"fraccionario", "rango(1.5)\n", "los argumentos de rango deben ser números enteros"},
     {"no_finito", "rango(10 ^ 1000)\n", "los argumentos de rango deben ser finitos"},
     {"paso_cero", "rango(0, 5, 0)\n", "el paso de rango no puede ser cero"},
-    {"lista_tipo", "incluir \"lista\"\nlista.a_lista(3)\n", "lista.a_lista espera un valor rango"},
+    {"lista_tipo", "incluir \"lista\"\nlista.alista(3)\n", "lista.alista espera un valor rango"},
     {"materializacion_overflow",
-     "incluir \"lista\"\nlista.a_lista(rango(0, 10 ^ 300, 1))\n",
+     "incluir \"lista\"\nlista.alista(rango(0, 10 ^ 300, 1))\n",
      "el rango es demasiado grande para materializarlo como lista"},
 };
 

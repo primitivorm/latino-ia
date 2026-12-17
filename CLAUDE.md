@@ -93,7 +93,7 @@ Suites de prueba disponibles:
 
 | Suite | Qué cubre |
 |---|---|
-| `test_runtime_rango` | Valor runtime lazy `rango`, conversión `lista.a_lista` y errores de entrada/materialización |
+| `test_runtime_rango` | Valor runtime lazy `rango`, conversión `lista.alista` y errores de entrada/materialización |
 | `test_runtime_memoria` | Contrato de memoria del runtime (PLAN_PERF): registro de bloques, raíces, temporales, ciclos y `lat_liberar_todo` |
 | `test_lexer` | Tokenización |
 | `test_parser` | Árbol AST |
@@ -291,7 +291,7 @@ u, v = uno()                         # un solo retorno: u=valor, v=nulo
 # Librerías
 incluir "cadena"
 cadena.mayusculas("hola")   # "HOLA"
-lista.a_lista(rango(5))     # [0, 1, 2, 3, 4]
+lista.alista(rango(5))     # [0, 1, 2, 3, 4]
 
 l = [1, 2, 3]
 l.longitud()                # 3  (acceso miembro a la longitud)

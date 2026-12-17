@@ -166,7 +166,7 @@ void lat_abi_referenciar_todo(void) {
     (void)lat_leer;
     (void)lat_limpiar;
     (void)lat_lista_agregar;
-    (void)lat_lista_a_lista;
+    (void)lat_lista_alista;
     (void)lat_lista_comparar;
     (void)lat_lista_concatenar;
     (void)lat_lista_contar;

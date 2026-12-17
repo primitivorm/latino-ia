@@ -1,4 +1,4 @@
-// Pruebas directas del valor rango y de lista.a_lista, incluidas rutas de error.
+// Pruebas directas del valor rango y de lista.alista, incluidas rutas de error.
 
 #include <cmath>
 #include <cstring>
@@ -67,19 +67,19 @@ static void prueba_rangos() {
 
 static void prueba_materializar() {
     LatValor rango = crearRango({lat_numero(0), lat_numero(10), lat_numero(2)});
-    LatValor lista = lat_lista_a_lista(rango);
+    LatValor lista = lat_lista_alista(rango);
     CHECK(lista.tipo == LAT_LISTA && lista.como.lista->longitud == 5,
-          "lista.a_lista materializa exactamente cinco valores");
+          "lista.alista materializa exactamente cinco valores");
     const double esperados[] = {0, 2, 4, 6, 8};
     for (size_t i = 0; i < 5; ++i)
         CHECK(lista.como.lista->datos[i].como.numero == esperados[i],
-              "lista.a_lista conserva orden y paso");
+              "lista.alista conserva orden y paso");
     lat_valor_liberar(lista);
     lat_valor_liberar(rango);
 
     LatValor grande = crearRango(
         {lat_numero(9007199254740992.0), lat_numero(9007199254740996.0), lat_numero(3)});
-    LatValor materializado = lat_lista_a_lista(grande);
+    LatValor materializado = lat_lista_alista(grande);
     CHECK(materializado.como.lista->longitud == 1,
           "la lista no debe incluir un valor redondeado al límite exclusivo del rango");
     CHECK(materializado.como.lista->datos[0].como.numero == 9007199254740992.0,
@@ -109,11 +109,11 @@ static int probarError(const std::string& caso) {
         LatValor args[] = {lat_numero(0), lat_numero(5), lat_numero(0)};
         (void)lat_rango(3, args);
     }
-    if (caso == "lista_tipo") (void)lat_lista_a_lista(lat_numero(3));
+    if (caso == "lista_tipo") (void)lat_lista_alista(lat_numero(3));
     if (caso == "materializacion_overflow") {
         LatValor args[] = {lat_numero(0), lat_numero(1e300), lat_numero(1)};
         LatValor rango = lat_rango(3, args);
-        (void)lat_lista_a_lista(rango);
+        (void)lat_lista_alista(rango);
     }
     return 0;
 }
