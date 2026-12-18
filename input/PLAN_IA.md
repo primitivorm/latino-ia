@@ -230,6 +230,9 @@ programa .lat (modelo, entrenamiento, datos, serving)
   = 0 bytes) ni errores de memoria.
 - `ctest` completo en serie en `build-llvm/` (LLVM 18.1 real, con variantes
   `_llvm`): **186/186 en verde** (4682.59 s).
+- `ctest` completo en serie en `build/` (backend C): **106/106 en verde**, sin
+  fallos; la ejecución se repartió en dos tramos (pruebas 1–96 y 97–106) porque
+  el primer comando alcanzó el límite de 3600 s mientras corría la prueba 97.
 
 #### IA2 — `binario`: bytes, archivos binarios y mmap
 
