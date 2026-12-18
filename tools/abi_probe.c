@@ -20,6 +20,7 @@
 #include "libs/cadena.h"
 #include "libs/dic.h"
 #include "libs/hilos.h"
+#include "libs/ia.h"
 #include "libs/lista.h"
 #include "libs/mate.h"
 #include "libs/paquete.h"
@@ -150,6 +151,13 @@ void lat_abi_referenciar_todo(void) {
     (void)lat_hilos_entrar;
     (void)lat_hilos_salir;
     (void)lat_hilos_cerrojo_liberar;
+    (void)lat_ia_semilla;
+    (void)lat_bloque_nuevo;
+    (void)lat_lanzar_error;
+    (void)lat_memoria_alineada_liberar;
+    (void)lat_memoria_alineada_reservar;
+    (void)lat_numero_a_tamanio;
+    (void)lat_tamanio_multiplicar;
     (void)lat_ffi_verificar_tipo;
     (void)lat_funcion_nueva;
     (void)lat_funcion_nueva_llvm;
