@@ -136,6 +136,7 @@ if(LATINO_LLVM_BACKEND)
     runtime/libs/cadena.c
     runtime/libs/dic.c
     runtime/libs/hilos.c
+    runtime/libs/ia.c
     runtime/libs/lista.c
     runtime/libs/mate.c
     runtime/libs/paquete.c
@@ -161,6 +162,7 @@ add_library(latino_runtime STATIC
   runtime/libs/cadena.c
   runtime/libs/dic.c
   runtime/libs/hilos.c
+  runtime/libs/ia.c
   runtime/libs/lista.c
   runtime/libs/mate.c
   runtime/libs/paquete.c

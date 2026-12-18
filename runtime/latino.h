@@ -188,6 +188,18 @@ LatValor lat_obtener_excepcion(void);
  * control si hay una barrera REPL activa, ver PLAN_REPL.md). */
 void lat_lanzar(LatValor valor);
 
+/* PLAN_IA.md (IA1): lanza una excepción cuyo valor es una cadena formateada.
+ * `formato` usa la sintaxis de printf y el mensaje se construye sin procesar
+ * secuencias de escape (a diferencia de lat_cadena). El buffer temporal se
+ * libera antes de llamar a lat_lanzar; el valor lanzado es un bloque cadena
+ * normal del runtime (registrado en el GC y capturable con intentar/atrapar).
+ *
+ * Contrato para librerías nativas de IA: validar y liberar cualquier recurso
+ * nativo temporal ANTES de llamar aquí; nunca usar abort()/exit() para
+ * errores recuperables. Los hilos trabajadores nativos no pueden llamar a
+ * esta función (ni tocar LatValor/GC): solo operan sobre buffers crudos. */
+void lat_lanzar_error(const char *formato, ...);
+
 /* --- Barrera de recuperación del REPL (input/PLAN_REPL.md, D5) --- */
 /* Un error fatal del runtime (lat_error, división entre cero, lanzar sin
  * atrapar, chequeo de tipo, índice inválido, ...) termina hoy el proceso con
@@ -360,6 +372,36 @@ typedef enum {
     LAT_BLOQUE_MODULO,
     LAT_BLOQUE_ARREGLO
 } LatBloqueTipo;
+
+/* --- PLAN_IA.md (IA1): helpers reutilizables para librerías nativas ---
+ * Validación en la frontera, memoria alineada y registro de bloques nuevos.
+ * Las librerías de IA (binario, tensor, ...) los usan para no duplicar el
+ * patrón de validación/registro ni asumir la representación de g_registro. */
+
+/* Alineación mínima de los buffers de datos (bytes): 64. */
+#define LAT_ALINEACION_MEMORIA ((size_t)64)
+
+/* Valida que `v` sea un número finito, no negativo, sin parte fraccionaria y
+ * representable en size_t. Si no, lanza una excepción capturable cuyo mensaje
+ * incluye `contexto` (p. ej. "tensor.crear"). */
+size_t lat_numero_a_tamanio(LatValor v, const char *contexto);
+
+/* Multiplica a*b con detección de desbordamiento de size_t. Si desborda,
+ * lanza una excepción capturable cuyo mensaje incluye `contexto`. */
+size_t lat_tamanio_multiplicar(size_t a, size_t b, const char *contexto);
+
+/* Asignador alineado a LAT_ALINEACION_MEMORIA (64 bytes), simétrico entre
+ * plataformas (_aligned_malloc/_aligned_free en Windows, posix_memalign/free
+ * en Unix). Devuelve NULL si no hay memoria; un tamaño 0 reserva un bloque
+ * mínimo válido. La memoria devuelta no está inicializada. */
+void* lat_memoria_alineada_reservar(size_t bytes);
+void  lat_memoria_alineada_liberar(void* ptr);
+
+/* Reserva un bloque a cero y lo registra en el GC con `tipo`. Es el punto de
+ * entrada para los bloques nuevos de IA (IA2/IA3 agregarán sus LatBloqueTipo
+ * y sus casos en liberar_bloque_shallow/marcar_valor). Devuelve NULL si no
+ * hay memoria. */
+void* lat_bloque_nuevo(size_t bytes, LatBloqueTipo tipo);
 
 void lat_registro_registrar(void* ptr, LatBloqueTipo tipo);
 void lat_registro_dar_de_baja(void* ptr);
