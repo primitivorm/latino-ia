@@ -26,6 +26,7 @@
 #include "libs/mate.h"
 #include "libs/paquete.h"
 #include "libs/sis.h"
+#include "libs/tensor.h"
 
 /* Función identidad: fuerza a Clang a materializar el layout completo de
  * LatValor (parámetro y valor de retorno por valor), no solo declararlo. */
@@ -180,6 +181,43 @@ void lat_abi_referenciar_todo(void) {
     (void)lat_hilos_salir;
     (void)lat_hilos_cerrojo_liberar;
     (void)lat_ia_semilla;
+    (void)lat_ia_aleatorio;
+    (void)lat_ia_aleatorio_normal;
+    (void)lat_ia_permutacion;
+    (void)lat_ia_configurar_hilos;
+    (void)lat_ia_rng_uniforme;
+    (void)lat_ia_rng_u64;
+    (void)lat_ia_hilos_configurados;
+    (void)lat_tensor_crear;
+    (void)lat_tensor_ceros;
+    (void)lat_tensor_unos;
+    (void)lat_tensor_llena;
+    (void)lat_tensor_aleatorio;
+    (void)lat_tensor_desde_lista;
+    (void)lat_tensor_a_lista;
+    (void)lat_tensor_forma;
+    (void)lat_tensor_grado;
+    (void)lat_tensor_tipo;
+    (void)lat_tensor_tamanio;
+    (void)lat_tensor_es_contiguo;
+    (void)lat_tensor_copiar;
+    (void)lat_tensor_rebanar;
+    (void)lat_tensor_remodelar;
+    (void)lat_tensor_transponer;
+    (void)lat_tensor_aplanar;
+    (void)lat_tensor_leer;
+    (void)lat_tensor_escribir;
+    (void)lat_tensor_sumar;
+    (void)lat_tensor_restar;
+    (void)lat_tensor_multiplicar;
+    (void)lat_tensor_multiplicar_escalar;
+    (void)lat_tensor_negativo;
+    (void)lat_tensor_matmul;
+    (void)lat_tensor_suma_total;
+    (void)lat_tensor_media;
+    (void)lat_tensor_maximo;
+    (void)lat_tensor_minimo;
+    (void)lat_tensor_relu;
     (void)lat_bloque_nuevo;
     (void)lat_lanzar_error;
     (void)lat_memoria_alineada_liberar;

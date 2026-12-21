@@ -880,6 +880,17 @@ static void liberar_bloque_shallow(void* ptr, LatBloqueTipo tipo) {
             free(b);
             break;
         }
+        case LAT_BLOQUE_TENSOR: {
+            /* PLAN_IA.md (IA3): solo el propietario libera el buffer crudo;
+             * una vista nunca libera datos ajenos. */
+            LatTensor* t = (LatTensor*)ptr;
+            free(t->forma);
+            free(t->pasos);
+            if (t->propietario)
+                lat_memoria_alineada_liberar(t->propietario);
+            free(t);
+            break;
+        }
     }
 }
 
@@ -920,6 +931,9 @@ static void marcar_valor(LatValor v) {
         case LAT_BYTES:
             e = entrada_de(v.como.bytes);
             break;
+        case LAT_TENSOR:
+            e = entrada_de(v.como.tensor);
+            break;
         default:
             return;  /* LAT_RANGO, LAT_FUNCION, LAT_PUNTERO y escalares */
     }
@@ -957,6 +971,17 @@ static void marcar_valor(LatValor v) {
                 origen.tipo = LAT_BYTES;
                 origen.como.bytes = b->origen;
                 marcar_valor(origen);
+            }
+            break;
+        }
+        case LAT_BLOQUE_TENSOR: {
+            /* Una vista mantiene vivo a su tensor dueño (cadena recursiva). */
+            LatTensor* t = (LatTensor*)e->ptr;
+            if (t && t->base) {
+                LatValor base;
+                base.tipo = LAT_TENSOR;
+                base.como.tensor = t->base;
+                marcar_valor(base);
             }
             break;
         }
@@ -1681,6 +1706,12 @@ int lat_es_verdadero(LatValor v) {
         case LAT_ARREGLO:     return v.como.arreglo->longitud > 0;
         case LAT_DICCIONARIO: return v.como.dic->longitud > 0;
         case LAT_BYTES:        return v.como.bytes && v.como.bytes->longitud > 0;
+        case LAT_TENSOR: {
+            if (!v.como.tensor) return 0;
+            for (size_t i = 0; i < v.como.tensor->grado; i++)
+                if (v.como.tensor->forma[i] == 0) return 0;
+            return 1;
+        }
         case LAT_RANGO:       return v.como.rango.paso > 0
                                      ? v.como.rango.inicio < v.como.rango.fin
                                      : v.como.rango.inicio > v.como.rango.fin;
@@ -2061,6 +2092,27 @@ char* lat_a_cadena(LatValor v) {
             snprintf(buf, sizeof(buf), "<bytes %zu>", n);
             return dup_cadena(buf);
         }
+        case LAT_TENSOR: {
+            LatTensor* t = v.como.tensor;
+            if (!t) return dup_cadena("<tensor>");
+            const char* nt = "f32";
+            switch (t->tipo) {
+                case LAT_TENSOR_F32: nt = "f32"; break;
+                case LAT_TENSOR_F64: nt = "f64"; break;
+                case LAT_TENSOR_I32: nt = "i32"; break;
+                case LAT_TENSOR_I64: nt = "i64"; break;
+            }
+            /* Resumen compacto sin volcar los elementos: "<tensor f32 [2, 3]>". */
+            size_t cap = 64 + t->grado * 24;
+            char* r = (char*)malloc(cap);
+            if (!r) return dup_cadena("<tensor>");
+            size_t n = (size_t)snprintf(r, cap, "<tensor %s [", nt);
+            for (size_t i = 0; i < t->grado && n < cap; i++)
+                n += (size_t)snprintf(r + n, cap - n, "%s%zu",
+                                      i ? ", " : "", t->forma[i]);
+            if (n < cap) snprintf(r + n, cap - n, "]>");
+            return r;
+        }
         case LAT_ENUM:
             return dup_cadena(v.como.enu->miembro);
     }
@@ -2148,6 +2200,7 @@ LatValor lat_tipo(LatValor v) {
         case LAT_RANGO:       return lat_cadena("rango");
         case LAT_ARREGLO:     return lat_cadena("arreglo");
         case LAT_BYTES:       return lat_cadena("bytes");
+        case LAT_TENSOR:      return lat_cadena("tensor");
         case LAT_OBJETO:      return lat_cadena(v.como.objeto && v.como.objeto->clase ? v.como.objeto->clase : "objeto");
         case LAT_FUNCION:     return lat_cadena("funcion");
         case LAT_MODULO:      return lat_cadena("modulo");
@@ -2425,6 +2478,10 @@ LatValor lat_valor_retener(LatValor v) {
             if (v.como.bytes)
                 v.como.bytes->refs++;
             break;
+        case LAT_TENSOR:
+            if (v.como.tensor)
+                v.como.tensor->refs++;
+            break;
         case LAT_FUNCION:
             break;
         default:
@@ -2502,6 +2559,19 @@ void lat_valor_liberar(LatValor v) {
             }
             break;
         }
+        case LAT_TENSOR: {
+            LatTensor* t = v.como.tensor;
+            if (!t) break;
+            if (t->refs > 0) t->refs--;
+            if (t->refs == 0) {
+                free(t->forma);
+                free(t->pasos);
+                if (t->propietario) lat_memoria_alineada_liberar(t->propietario);
+                lat_registro_dar_de_baja(t);
+                free(t);
+            }
+            break;
+        }
         case LAT_MODULO: {
             LatModulo* mod = v.como.modulo;
             if (!mod) break;
@@ -2540,6 +2610,7 @@ static const char *_nombre_latipo(LatTipo t) {
         case LAT_RANGO:       return "rango";
         case LAT_ARREGLO:     return "arreglo";
         case LAT_BYTES:       return "bytes";
+        case LAT_TENSOR:      return "tensor";
         default:              return "desconocido";
     }
 }
@@ -2640,6 +2711,13 @@ LatValor lat_longitud(LatValor v) {
     if (v.tipo == LAT_DICCIONARIO) return lat_numero((double)v.como.dic->longitud);
     if (v.tipo == LAT_CADENA) return lat_numero((double)cadena_contar_caracteres(v.como.cadena));
     if (v.tipo == LAT_BYTES) return lat_numero((double)(v.como.bytes ? v.como.bytes->longitud : 0));
+    if (v.tipo == LAT_TENSOR) {
+        LatTensor* t = v.como.tensor;
+        if (!t) return lat_numero(0);
+        double total = 1;
+        for (size_t i = 0; i < t->grado; i++) total *= (double)t->forma[i];
+        return lat_numero(total);
+    }
     return lat_numero(0);
 }
 

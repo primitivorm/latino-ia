@@ -1,0 +1,22 @@
+# Línea base IA3 de matmul 512x512 f32 (input/PLAN_IA.md, IA3).
+# Uso: latino tools/bench_matmul.lat -o bench_matmul.exe --runtime runtime
+#      bench_matmul.exe
+# Imprime el checksum y los segundos de tres ejecuciones (con una de
+# calentamiento previa). El backend por defecto es LLVM; usar --backend=c para
+# medir el kernel C.
+incluir "tensor"
+incluir "ia"
+
+ia.semilla(1234)
+a = tensor.aleatorio([512, 512], "f32")
+b = tensor.aleatorio([512, 512], "f32")
+
+c = tensor.matmul(a, b)
+escribir(tensor.suma_total(c))
+
+para i en rango(3)
+    t0 = tiempo_ns()
+    c = tensor.matmul(a, b)
+    t1 = tiempo_ns()
+    escribir((t1 - t0) / 1000000000.0)
+fin

@@ -33,7 +33,8 @@ typedef enum {
     LAT_ENUM,    /* Enumerador: valor entero con nombre */
     LAT_RANGO,   /* Rango entero lazy (no materializa sus elementos). */
     LAT_ARREGLO, /* Arreglo de tamaño fijo tipado (estilo C#). */
-    LAT_BYTES    /* PLAN_IA.md (IA2): buffer binario con longitud arbitraria. */
+    LAT_BYTES,   /* PLAN_IA.md (IA2): buffer binario con longitud arbitraria. */
+    LAT_TENSOR   /* PLAN_IA.md (IA3): tensor numérico con buffer contiguo/vista. */
 } LatTipo;
 
 typedef struct LatValor LatValor;
@@ -43,6 +44,7 @@ typedef struct LatObjeto LatObjeto;
 typedef struct LatModulo LatModulo;
 typedef struct LatArreglo LatArreglo;
 typedef struct LatBytes LatBytes;
+typedef struct LatTensor LatTensor;
 typedef struct {
     double inicio;
     double fin;
@@ -76,6 +78,7 @@ struct LatValor {
         LatRango rango;
         LatArreglo* arreglo;
         LatBytes* bytes; /* PLAN_IA.md (IA2): buffer binario */
+        LatTensor* tensor; /* PLAN_IA.md (IA3): tensor numérico */
         LatEnum* enu;   /* Enumerador: tipo + miembro + valor (cadenas estaticas) */
     } como;
 };
@@ -128,6 +131,36 @@ struct LatBytes {
     struct LatBytes* origen; /* vista: dueño que mantiene vivo el buffer */
     void* mapeo;             /* base mapeada (mmap/MapViewOfFile) si es dueño */
     size_t longitud_mapeo;   /* longitud a desmapear (munmap en Unix) */
+};
+
+/* PLAN_IA.md (IA3): tipo escalar de un tensor. f32/f64 soportan aritmética y
+ * matmul; i32/i64 se usan para tokens, máscaras e índices. */
+typedef enum {
+    LAT_TENSOR_F32 = 0,
+    LAT_TENSOR_F64 = 1,
+    LAT_TENSOR_I32 = 2,
+    LAT_TENSOR_I64 = 3
+} LatTensorTipo;
+
+/* Tensor numérico: cada instancia es un único bloque registrado en el GC
+ * (LAT_BLOQUE_TENSOR). El buffer crudo (alineado a 64 bytes, fuera del GC)
+ * pertenece solo al tensor propietario (`propietario != NULL`); las vistas
+ * (rebanar/remodelar/transponer/aplanar) guardan en `base` al dueño y
+ * comparten sus datos con `desplazamiento` y `pasos` en elementos. marcar_valor
+ * marca recursivamente `base`; liberar_bloque_shallow solo libera el buffer si
+ * este tensor es el propietario. `forma`/`pasos` son arreglos de `grado`
+ * elementos (pueden ser NULL cuando grado == 0, tensor escalar). */
+struct LatTensor {
+    size_t refs;
+    int tipo;               /* LatTensorTipo */
+    size_t grado;
+    size_t* forma;
+    size_t* pasos;          /* en elementos, no en bytes */
+    size_t desplazamiento;  /* en elementos desde `datos` */
+    void* datos;            /* buffer base del dueño */
+    void* propietario;      /* buffer propio alineado, o NULL si es vista */
+    struct LatTensor* base; /* vista: dueño que mantiene vivo el buffer */
+    size_t bytes;           /* bytes del buffer propiedad (0 si es vista) */
 };
 
 struct LatDic {
@@ -403,7 +436,8 @@ typedef enum {
     LAT_BLOQUE_OBJETO,
     LAT_BLOQUE_MODULO,
     LAT_BLOQUE_ARREGLO,
-    LAT_BLOQUE_BYTES  /* PLAN_IA.md (IA2): LatBytes + buffer crudo propio */
+    LAT_BLOQUE_BYTES,  /* PLAN_IA.md (IA2): LatBytes + buffer crudo propio */
+    LAT_BLOQUE_TENSOR  /* PLAN_IA.md (IA3): LatTensor + buffer crudo propio */
 } LatBloqueTipo;
 
 /* --- PLAN_IA.md (IA1): helpers reutilizables para librerías nativas ---
