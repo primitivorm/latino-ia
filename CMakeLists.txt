@@ -133,6 +133,7 @@ if(LATINO_LLVM_BACKEND)
   add_library(latino_runtime_estatico SHARED
     runtime/latino.c
     runtime/libs/archivo.c
+    runtime/libs/binario.c
     runtime/libs/cadena.c
     runtime/libs/dic.c
     runtime/libs/hilos.c
@@ -159,6 +160,7 @@ add_subdirectory(src)
 add_library(latino_runtime STATIC
   runtime/latino.c
   runtime/libs/archivo.c
+  runtime/libs/binario.c
   runtime/libs/cadena.c
   runtime/libs/dic.c
   runtime/libs/hilos.c

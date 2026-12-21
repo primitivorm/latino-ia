@@ -2,12 +2,13 @@
 
 ## Estado
 
-**IA1 completada** (andamiaje, errores recuperables y memoria de bloques
-grandes). Las fases **IA2–IA4** son habilitadores obligatorios del lenguaje y
+**IA1 e IA2 completadas** (andamiaje, errores recuperables y memoria de
+bloques grandes; librería nativa `binario` con `LatBytes`, archivos binarios y
+`mmap`). Las fases **IA3–IA4** son habilitadores obligatorios del lenguaje y
 del runtime y siguen pendientes; las fases **IA5–IA11** construyen el núcleo de
 IA encima de ellos. No empezar IA5 antes de cerrar el gate G0 (ver "Orden de
-implementación y gates"). El detalle de lo implementado y verificado en IA1
-está al final de su sección.
+implementación y gates"). El detalle de lo implementado y verificado en IA1 e
+IA2 está al final de sus secciones respectivas.
 
 ## Contexto
 
@@ -256,6 +257,81 @@ programa .lat (modelo, entrenamiento, datos, serving)
 - Pruebas: `tests/test_lib_binario.cpp` + E2E; round-trip de un archivo con
   bytes 0x00, `mmap` de un archivo grande, rebanadas, errores de rango
   capturables, Valgrind 0 fugas, ambos backends.
+
+**Estado IA2 (completada):**
+
+- `runtime/latino.h/.c`: `LAT_BYTES` en `LatTipo`/`LatValor.como`, `struct
+  LatBytes` (`refs`, `datos`, `longitud`, `propietario`, `origen`, `mapeo`,
+  `longitud_mapeo`) y `LAT_BLOQUE_BYTES`. Cada `LatBytes` es un único bloque
+  registrado en el GC; el buffer crudo (asignado con
+  `lat_memoria_alineada_reservar`, alineado a 64 bytes, o una vista `mmap`) no
+  se registra ni se escanea. `liberar_bloque_shallow` libera la memoria alineada
+  o desmapea solo si el valor es propietario (`LAT_BYTES_MALLOC`/`_MMAP`); las
+  vistas (`LAT_BYTES_PRESTADO`, con `origen`) nunca liberan datos ajenos.
+  `marcar_valor` marca el `LatBytes` y, recursivamente, su `origen`, así que
+  una vista mantiene vivo al dueño durante un barrido. Se añadieron los casos
+  de `LAT_BYTES` en `lat_tipo` (`"bytes"`), `lat_a_cadena` (`<bytes N>`),
+  `lat_longitud`, `lat_es_verdadero`, `lat_valor_retener` y
+  `lat_valor_liberar`, más `lat_cadena_desde_bytes` (copia literal de exactamente
+  `largo` bytes con NUL final, sin interpretar escapes como `lat_cadena`; la
+  necesita `binario.a_cadena`).
+- Librería nueva `runtime/libs/binario.{h,c}` (25 funciones con prefijo
+  `lat_binario_`):
+  - `leer(ruta)`/`escribir(ruta, b)` con `fopen`/`fseeko`/`_fseeki64`, lectura
+    exacta del tamaño y error capturable ante cualquier fallo de E/S o de
+    memoria (liberando temporales antes de `lat_lanzar_error`).
+  - `mapear(ruta)`: solo lectura con `CreateFileA`/`GetFileSizeEx`/
+    `CreateFileMappingA`/`MapViewOfFile` en Windows (los handles de archivo y
+    mapeo se cierran de inmediato; se conserva la base para `UnmapViewOfFile`)
+    y `open`/`fstat`/`mmap(PROT_READ, MAP_PRIVATE)` en Unix; si no se puede
+    mapear (archivo vacío, sin soporte, etc.) cae a `binario.leer` (lectura
+    copiada).
+  - `crear(n)`, `desde_cadena(s)`, `tamanio(b)`, `copiar(b)`,
+    `rebanar(b, inicio, largo)` (vista que retiene al dueño vía `origen`),
+    `direccion(b)` (`LAT_PUNTERO` con la dirección de `datos`, para IA4/FFI).
+  - Lectura/escritura little-endian: `leer_u8/u16/u32/u64`,
+    `leer_i32/i64`, `leer_f32/f64` y sus `escribir_*`, con validación de
+    tipo, rango del buffer sin desbordar `size_t` y rango del valor (enteros
+    exactos sin signo/con signo, `f32` dentro de `FLT_MAX`); errores
+    capturables vía `lat_lanzar_error`.
+  - `a_cadena(b, inicio, largo)` valida el rango, rechaza bytes NUL internos
+    (un NUL truncaría la cadena C del runtime) y valida UTF-8 bien formado
+    (rechaza sobrelongos, sustitutos y puntos de código > U+10FFFF); no asume
+    NUL en el buffer fuente y construye con `lat_cadena_desde_bytes`.
+    `desde_cadena(s)` copia los bytes de `strlen(s)` a un `LatBytes` propio.
+- Integración: `"binario"` registrado en `AnalizadorSemantico::esLibreria` y en
+  las listas `LIBS[]` de `compiler.cpp` y `compiler_llvm.cpp`;
+  `runtime/libs/binario.c` agregado a `latino_runtime` y
+  `latino_runtime_estatico`; `tools/abi_probe.c` incluye `libs/binario.h` y
+  referencia las 25 funciones `lat_binario_*` más `lat_cadena_desde_bytes`;
+  `tools/valgrind.sh` incluye `binario` en la lista curada. `archivo` no
+  cambió.
+- Pruebas: `tests/test_lib_binario.cpp` (187 comprobaciones directas del
+  runtime/librería, incluidas alineación a 64 bytes, límites little-endian,
+  validación UTF-8, round-trip con 0x00/0xFF, `mmap` de un archivo >2 MiB,
+  errores capturables y barrido del GC que conserva al dueño por una vista),
+  `tests/test_lib_binario_e2e.cpp` (6 casos E2E en backends C y `_llvm`: archivo
+  con 0x00, `mapear`, rebanadas/copia, little-endian/tipo, errores de rango y
+  valor, error UTF-8), `ejemplos/binario.lat` (E2E automático en C y `_llvm`) y
+  el caso `binario_celdas_repl` en `tests/test_repl_e2e.cpp` (celdas JIT con
+  `binario` y un error de rango capturado sin perder el estado de la sesión).
+- Hallazgo de Windows: una vista mapeada con `MapViewOfFile` mantiene el
+  archivo bloqueado para reabrirlo en escritura/borrarlo aunque ya se hayan
+  cerrado los handles; por eso el test unitario libera el mapeo antes de probar
+  la sobrescritura y `ejemplos/binario.lat` no mapea el archivo que borra.
+- Valgrind (Ubuntu 24.04 en WSL, build `build-valgrind` `Debug`, backend C):
+  `tools/valgrind.sh` 13/13 ejecuciones (incluida `binario`) sin fugas
+  (`definite`/`indirect` = 0) ni errores de memoria; `test_lib_binario` bajo
+  Valgrind termina con 359 allocs/359 frees, 0 bytes en uso y 0 errores.
+- Pruebas dirigidas en ambos backends: `ctest -R binario` en `build/`
+  (3/3: unitaria, E2E del ejemplo y suite E2E) y en `build-llvm/` (5/5: las
+  anteriores más las variantes `_llvm` de ejemplo y E2E).
+- `ctest` completo en serie en `build-llvm/` (LLVM 18.1.6 real, con variantes
+  `_llvm`): **191/191 en verde** (4516.97 s). Tras añadir el caso
+  `binario_celdas_repl`, `test_repl_e2e` se reconstruyó y volvió a pasar
+  (23.48 s).
+- `ctest` completo en serie en `build/` (backend C): **109/109 en verde**
+  (2370.62 s).
 
 #### IA3 — `tensor`: tipo nativo, memoria, ops y RNG
 

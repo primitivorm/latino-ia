@@ -262,6 +262,22 @@ int main(int argc, char** argv) {
          "1 + 1\n",
          "Capturado: ia.semilla: no se admiten valores negativos\n2\n",
          nullptr, nullptr, 0},
+        // PLAN_IA.md (IA2): celdas del REPL/JIT con la librería nativa
+        // `binario` en latino_runtime_estatico y error de rango capturado sin
+        // perder el estado de la sesión.
+        {"binario_celdas_repl",
+         "incluir \"binario\"\n"
+         "b = binario.crear(4)\n"
+         "binario.escribir_u32(b, 0, 16909060)\n"
+         "binario.leer_u32(b, 0)\n"
+         "intentar\n"
+         "    binario.leer_u32(b, 2)\n"
+         "atrapar (e)\n"
+         "    escribir(\"rango\")\n"
+         "fin\n"
+         "binario.tamanio(b)\n",
+         "16909060\nrango\n4\n",
+         nullptr, nullptr, 0},
     };
 
     for (const Caso& caso : casos) ejecutar(caso, latino, dir);
