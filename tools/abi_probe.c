@@ -17,6 +17,7 @@
 
 #include "latino.h"
 #include "libs/archivo.h"
+#include "libs/binario.h"
 #include "libs/cadena.h"
 #include "libs/dic.h"
 #include "libs/hilos.h"
@@ -60,8 +61,35 @@ void lat_abi_referenciar_todo(void) {
     (void)lat_archivo_listar;
     (void)lat_archivo_renombrar;
     (void)lat_archivo_tamanio;
+    (void)lat_binario_a_cadena;
+    (void)lat_binario_copiar;
+    (void)lat_binario_crear;
+    (void)lat_binario_desde_cadena;
+    (void)lat_binario_direccion;
+    (void)lat_binario_escribir;
+    (void)lat_binario_escribir_f32;
+    (void)lat_binario_escribir_f64;
+    (void)lat_binario_escribir_i32;
+    (void)lat_binario_escribir_i64;
+    (void)lat_binario_escribir_u16;
+    (void)lat_binario_escribir_u32;
+    (void)lat_binario_escribir_u64;
+    (void)lat_binario_escribir_u8;
+    (void)lat_binario_leer;
+    (void)lat_binario_leer_f32;
+    (void)lat_binario_leer_f64;
+    (void)lat_binario_leer_i32;
+    (void)lat_binario_leer_i64;
+    (void)lat_binario_leer_u16;
+    (void)lat_binario_leer_u32;
+    (void)lat_binario_leer_u64;
+    (void)lat_binario_leer_u8;
+    (void)lat_binario_mapear;
+    (void)lat_binario_rebanar;
+    (void)lat_binario_tamanio;
     (void)lat_asignar_indice;
     (void)lat_cadena;
+    (void)lat_cadena_desde_bytes;
     (void)lat_cadena_ascii_letras;
     (void)lat_cadena_ascii_mayusculas;
     (void)lat_cadena_ascii_minusculas;

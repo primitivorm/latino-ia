@@ -300,6 +300,25 @@ target_include_directories(test_runtime_ia_base PRIVATE
   ${CMAKE_SOURCE_DIR}/runtime/libs)
 add_test(NAME test_runtime_ia_base COMMAND test_runtime_ia_base)
 
+# PLAN_IA.md (IA2): librería nativa `binario` (LatBytes, little-endian,
+# archivos binarios, mmap, rebanadas/vistas y errores capturables).
+add_executable(test_lib_binario
+  test_lib_binario.cpp
+  ${CMAKE_SOURCE_DIR}/runtime/latino.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/archivo.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/binario.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/cadena.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/dic.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/lista.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/mate.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/paquete.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/sis.c
+)
+target_include_directories(test_lib_binario PRIVATE
+  ${CMAKE_SOURCE_DIR}/runtime
+  ${CMAKE_SOURCE_DIR}/runtime/libs)
+add_test(NAME test_lib_binario COMMAND test_lib_binario)
+
 # Barrera de recuperacion de errores fatales (PLAN_REPL.md, R0).
 add_executable(test_runtime_repl
   test_runtime_repl.cpp
@@ -711,3 +730,4 @@ add_suite20(test_poo_e2e)
 add_suite20(test_genericos_e2e)
 add_suite20(test_ffi_e2e)
 add_suite20(test_ia_base_e2e)
+add_suite20(test_lib_binario_e2e)

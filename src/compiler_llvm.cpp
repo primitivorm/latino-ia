@@ -498,7 +498,7 @@ llvm::Value* GeneradorLLVM::genExpr(Expresion& expr, llvm::IRBuilder<>& builder,
 
                 static const std::set<std::string> LIBS = {
                     "cadena", "lista", "dic", "diccionario", "mate", "sis", "archivo", "paquete",
-                    "hilos", "ia"};
+                    "hilos", "ia", "binario"};
                 if (LIBS.count(obj->nombre)) {
                     // "diccionario" es un alias de la librería "dic".
                     const std::string lib = (obj->nombre == "diccionario") ? "dic" : obj->nombre;

@@ -25,6 +25,7 @@
 #else
 #include <errno.h>
 #include <pthread.h>
+#include <sys/mman.h>
 #include <time.h>
 #endif
 
@@ -155,7 +156,8 @@ static LatCadenaBloque* cadena_bloque_nuevo(const char* buf, size_t len) {
         sizeof(LatCadenaBloque) + len + 1, LAT_BLOQUE_CADENA);
     if (!b) return NULL;
     b->refs = 1;
-    memcpy(b->datos, buf, len + 1);
+    if (len > 0 && buf) memcpy(b->datos, buf, len);
+    b->datos[len] = '\0';
     return b;
 }
 
@@ -240,6 +242,17 @@ LatValor lat_cadena(const char* s) {
     tmp[j] = '\0';
     LatCadenaBloque* b = cadena_bloque_nuevo(tmp, j);
     free(tmp);
+    v.como.cadena = b ? b->datos : NULL;
+    return v;
+}
+
+/* PLAN_IA.md (IA2): cadena literal a partir de bytes crudos, sin interpretar
+ * escapes (necesaria para binario.a_cadena). El bloque copia exactamente
+ * `largo` bytes y añade un NUL al final. */
+LatValor lat_cadena_desde_bytes(const void* datos, size_t largo) {
+    LatValor v;
+    v.tipo = LAT_CADENA;
+    LatCadenaBloque* b = cadena_bloque_nuevo((const char*)datos, largo);
     v.como.cadena = b ? b->datos : NULL;
     return v;
 }
@@ -800,6 +813,26 @@ static EntradaRegistro* entrada_de(void* ptr) {
     return NULL;
 }
 
+/* PLAN_IA.md (IA2): libera solo el buffer crudo propiedad del LatBytes (la
+ * memoria alineada o la vista mmap/MapViewOfFile). Las vistas no liberan
+ * datos ajenos. */
+static void bytes_liberar_buffer(LatBytes* b) {
+    if (!b) return;
+    if (b->propietario == LAT_BYTES_MALLOC && b->datos) {
+        lat_memoria_alineada_liberar(b->datos);
+    } else if (b->propietario == LAT_BYTES_MMAP && b->mapeo) {
+#ifdef _WIN32
+        UnmapViewOfFile(b->mapeo);
+#else
+        munmap(b->mapeo, b->longitud_mapeo);
+#endif
+    }
+    b->datos = NULL;
+    b->mapeo = NULL;
+    b->longitud = 0;
+    b->longitud_mapeo = 0;
+}
+
 static void liberar_bloque_shallow(void* ptr, LatBloqueTipo tipo) {
     if (!ptr) return;
     switch (tipo) {
@@ -841,6 +874,12 @@ static void liberar_bloque_shallow(void* ptr, LatBloqueTipo tipo) {
              * seguir ejecutando código durante el atexit. */
             free(ptr);
             break;
+        case LAT_BLOQUE_BYTES: {
+            LatBytes* b = (LatBytes*)ptr;
+            bytes_liberar_buffer(b);
+            free(b);
+            break;
+        }
     }
 }
 
@@ -878,6 +917,9 @@ static void marcar_valor(LatValor v) {
              * y paquete.llamar desreferenciaba un handle colgante. */
             e = entrada_de(v.como.modulo);
             break;
+        case LAT_BYTES:
+            e = entrada_de(v.como.bytes);
+            break;
         default:
             return;  /* LAT_RANGO, LAT_FUNCION, LAT_PUNTERO y escalares */
     }
@@ -906,6 +948,16 @@ static void marcar_valor(LatValor v) {
             marcar_valor(campos);
             campos.como.dic = o->metodos;
             marcar_valor(campos);
+            break;
+        }
+        case LAT_BLOQUE_BYTES: {
+            LatBytes* b = (LatBytes*)e->ptr;
+            if (b && b->origen) {
+                LatValor origen;
+                origen.tipo = LAT_BYTES;
+                origen.como.bytes = b->origen;
+                marcar_valor(origen);
+            }
             break;
         }
         default:
@@ -1628,6 +1680,7 @@ int lat_es_verdadero(LatValor v) {
         case LAT_LISTA:       return v.como.lista->longitud > 0;
         case LAT_ARREGLO:     return v.como.arreglo->longitud > 0;
         case LAT_DICCIONARIO: return v.como.dic->longitud > 0;
+        case LAT_BYTES:        return v.como.bytes && v.como.bytes->longitud > 0;
         case LAT_RANGO:       return v.como.rango.paso > 0
                                      ? v.como.rango.inicio < v.como.rango.fin
                                      : v.como.rango.inicio > v.como.rango.fin;
@@ -2002,6 +2055,12 @@ char* lat_a_cadena(LatValor v) {
             return dup_cadena("<puntero>");
         case LAT_RANGO:
             return dup_cadena("<rango>");
+        case LAT_BYTES: {
+            char buf[64];
+            size_t n = (v.como.bytes) ? v.como.bytes->longitud : 0;
+            snprintf(buf, sizeof(buf), "<bytes %zu>", n);
+            return dup_cadena(buf);
+        }
         case LAT_ENUM:
             return dup_cadena(v.como.enu->miembro);
     }
@@ -2088,6 +2147,7 @@ LatValor lat_tipo(LatValor v) {
         case LAT_DICCIONARIO: return lat_cadena("dic");
         case LAT_RANGO:       return lat_cadena("rango");
         case LAT_ARREGLO:     return lat_cadena("arreglo");
+        case LAT_BYTES:       return lat_cadena("bytes");
         case LAT_OBJETO:      return lat_cadena(v.como.objeto && v.como.objeto->clase ? v.como.objeto->clase : "objeto");
         case LAT_FUNCION:     return lat_cadena("funcion");
         case LAT_MODULO:      return lat_cadena("modulo");
@@ -2361,6 +2421,10 @@ LatValor lat_valor_retener(LatValor v) {
             if (v.como.objeto)
                 v.como.objeto->refs++;
             break;
+        case LAT_BYTES:
+            if (v.como.bytes)
+                v.como.bytes->refs++;
+            break;
         case LAT_FUNCION:
             break;
         default:
@@ -2427,6 +2491,17 @@ void lat_valor_liberar(LatValor v) {
         }
         case LAT_FUNCION:
             break;
+        case LAT_BYTES: {
+            LatBytes* b = v.como.bytes;
+            if (!b) break;
+            if (b->refs > 0) b->refs--;
+            if (b->refs == 0) {
+                bytes_liberar_buffer(b);
+                lat_registro_dar_de_baja(b);
+                free(b);
+            }
+            break;
+        }
         case LAT_MODULO: {
             LatModulo* mod = v.como.modulo;
             if (!mod) break;
@@ -2464,6 +2539,7 @@ static const char *_nombre_latipo(LatTipo t) {
         case LAT_PUNTERO:     return "puntero";
         case LAT_RANGO:       return "rango";
         case LAT_ARREGLO:     return "arreglo";
+        case LAT_BYTES:       return "bytes";
         default:              return "desconocido";
     }
 }
@@ -2563,6 +2639,7 @@ LatValor lat_longitud(LatValor v) {
     if (v.tipo == LAT_ARREGLO) return lat_numero((double)v.como.arreglo->longitud);
     if (v.tipo == LAT_DICCIONARIO) return lat_numero((double)v.como.dic->longitud);
     if (v.tipo == LAT_CADENA) return lat_numero((double)cadena_contar_caracteres(v.como.cadena));
+    if (v.tipo == LAT_BYTES) return lat_numero((double)(v.como.bytes ? v.como.bytes->longitud : 0));
     return lat_numero(0);
 }
 

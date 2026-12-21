@@ -317,7 +317,8 @@ bool AnalizadorSemantico::esIncorporada(const std::string& nombre) const {
 bool AnalizadorSemantico::esLibreria(const std::string& nombre) const {
     return nombre == "cadena" || nombre == "lista" || nombre == "dic" ||
            nombre == "diccionario" || nombre == "mate"   || nombre == "sis"   || nombre == "archivo" ||
-           nombre == "paquete" || nombre == "hilos" || nombre == "ia";
+           nombre == "paquete" || nombre == "hilos" || nombre == "ia" ||
+           nombre == "binario";
 }
 
 void AnalizadorSemantico::recolectarFunciones(Programa& programa) {

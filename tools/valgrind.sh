@@ -103,6 +103,7 @@ if (( ${#CASOS[@]} == 0 )); then
     CASOS=(
         hola cadena_ejemplo lista_ejemplo diccionarios mate_ejemplo
         herencia interfaces funciones genericos alcance_variables hilos ia_base
+        binario
     )
 fi
 

@@ -934,7 +934,7 @@ std::string GeneradorC::genLlamada(Llamada* ll) {
 
             static const char* LIBS[] = {
                 "cadena", "lista", "dic", "diccionario", "mate", "sis", "archivo", "paquete",
-                "hilos", "ia", nullptr
+                "hilos", "ia", "binario", nullptr
             };
             bool esLib = false;
             for (int i = 0; LIBS[i]; i++)

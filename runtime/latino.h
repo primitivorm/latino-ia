@@ -17,6 +17,7 @@
 
 #include <setjmp.h>
 #include <stddef.h>
+#include <stdint.h>
 
 typedef enum {
     LAT_NULO,
@@ -31,7 +32,8 @@ typedef enum {
     LAT_PUNTERO, /* PLAN_FFI.md (F3): puntero nativo opaco (void*) */
     LAT_ENUM,    /* Enumerador: valor entero con nombre */
     LAT_RANGO,   /* Rango entero lazy (no materializa sus elementos). */
-    LAT_ARREGLO  /* Arreglo de tamaño fijo tipado (estilo C#). */
+    LAT_ARREGLO, /* Arreglo de tamaño fijo tipado (estilo C#). */
+    LAT_BYTES    /* PLAN_IA.md (IA2): buffer binario con longitud arbitraria. */
 } LatTipo;
 
 typedef struct LatValor LatValor;
@@ -40,6 +42,7 @@ typedef struct LatDic LatDic;
 typedef struct LatObjeto LatObjeto;
 typedef struct LatModulo LatModulo;
 typedef struct LatArreglo LatArreglo;
+typedef struct LatBytes LatBytes;
 typedef struct {
     double inicio;
     double fin;
@@ -72,6 +75,7 @@ struct LatValor {
         void* puntero;  /* PLAN_FFI.md (F3): opaco, sin ref-conteo */
         LatRango rango;
         LatArreglo* arreglo;
+        LatBytes* bytes; /* PLAN_IA.md (IA2): buffer binario */
         LatEnum* enu;   /* Enumerador: tipo + miembro + valor (cadenas estaticas) */
     } como;
 };
@@ -102,6 +106,30 @@ struct LatArreglo {
     char* clase_elemento;
 };
 
+/* PLAN_IA.md (IA2): buffer de bytes de longitud arbitraria. Cada instancia es
+ * un único bloque registrado en el GC (LAT_BLOQUE_BYTES); el buffer crudo
+ * `datos` nunca se registra ni se escanea. `propietario` indica quién libera
+ * el buffer: LAT_BYTES_MALLOC (reservado con lat_memoria_alineada_reservar,
+ * alineado a 64 bytes), LAT_BYTES_MMAP (vista mapeada de archivo, de solo
+ * lectura) o LAT_BYTES_PRESTADO (vista sobre otro LatBytes o préstamo
+ * externo, nunca libera datos ajenos). Las vistas guardan en `origen` el
+ * bloque dueño, que marcar_valor mantiene vivo recursivamente. */
+typedef enum {
+    LAT_BYTES_PRESTADO = 0,
+    LAT_BYTES_MALLOC = 1,
+    LAT_BYTES_MMAP = 2
+} LatBytesPropietario;
+
+struct LatBytes {
+    size_t refs;
+    uint8_t* datos;
+    size_t longitud;
+    int propietario;         /* LatBytesPropietario */
+    struct LatBytes* origen; /* vista: dueño que mantiene vivo el buffer */
+    void* mapeo;             /* base mapeada (mmap/MapViewOfFile) si es dueño */
+    size_t longitud_mapeo;   /* longitud a desmapear (munmap en Unix) */
+};
+
 struct LatDic {
     size_t refs;      /* Fase 19: contador de referencias */
     char** claves;
@@ -115,6 +143,10 @@ LatValor lat_nulo(void);
 LatValor lat_logico(int b);
 LatValor lat_numero(double n);
 LatValor lat_cadena(const char* s);
+/* PLAN_IA.md (IA2): crea una cadena con exactamente `largo` bytes copiados
+ * literalmente (sin interpretar secuencias de escape). El bloque resultante
+ * añade un NUL final por compatibilidad con el resto del runtime. */
+LatValor lat_cadena_desde_bytes(const void* datos, size_t largo);
 LatValor lat_lista_de(size_t n, ...);            /* n elementos LatValor */
 LatValor lat_dic_de(size_t n, ...);              /* n pares: clave, valor (ambos LatValor) */
 LatValor lat_lista_de_args(size_t n, const LatValor* args);
@@ -370,7 +402,8 @@ typedef enum {
     LAT_BLOQUE_DIC,
     LAT_BLOQUE_OBJETO,
     LAT_BLOQUE_MODULO,
-    LAT_BLOQUE_ARREGLO
+    LAT_BLOQUE_ARREGLO,
+    LAT_BLOQUE_BYTES  /* PLAN_IA.md (IA2): LatBytes + buffer crudo propio */
 } LatBloqueTipo;
 
 /* --- PLAN_IA.md (IA1): helpers reutilizables para librerías nativas ---
