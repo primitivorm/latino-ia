@@ -371,6 +371,88 @@ programa .lat (modelo, entrenamiento, datos, serving)
   Valgrind 0, C/LLVM/REPL. Medir y registrar línea base de `matmul` 512×512
   f32 (script/ejemplo en `tools/` o `ejemplos/`).
 
+**Estado IA3 (completada):**
+
+- `runtime/latino.h/.c`: `LAT_TENSOR` en `LatTipo`/`LatValor.como`,
+  `LatTensorTipo` (`LAT_TENSOR_F32/F64/I32/I64`), `struct LatTensor` (`refs`,
+  `tipo`, `grado`, `forma`, `pasos` en elementos, `desplazamiento`, `datos`,
+  `propietario`, `base`, `bytes`) y `LAT_BLOQUE_TENSOR`. Cada tensor es un
+  único bloque registrado en el GC (no uno por elemento);
+  `liberar_bloque_shallow` libera `forma`/`pasos` y solo el propietario libera
+  el buffer crudo alineado a 64 bytes; `marcar_valor` marca el tensor y,
+  recursivamente, `base`, de modo que una vista enraizada conserva vivo a su
+  dueño. `tipo(t)` devuelve `"tensor"`, `lat_a_cadena` muestra el resumen
+  compacto `<tensor f32 [2, 3]>` (sin volcar los datos), `lat_longitud` da el
+  total de elementos y `lat_es_verdadero` es falso si el tensor está vacío.
+- `runtime/libs/tensor.{h,c}` (prefijo `lat_tensor_`, 30 funciones): `crear`,
+  `ceros`, `unos`, `llena`, `aleatorio`, `desde_lista`, `a_lista`, `forma`,
+  `grado`, `tipo`, `tamanio`, `es_contiguo`, `copiar`, `rebanar` (por
+  eje/inicio/fin), `remodelar`, `transponer`, `aplanar`, `leer`, `escribir`,
+  `sumar`, `restar`, `multiplicar`, `multiplicar_escalar`, `negativo`,
+  `matmul`, `suma_total`, `media`, `maximo`, `minimo`, `relu`. Las vistas
+  (`rebanar`/`remodelar`/`transponer`/`aplanar`) comparten el buffer del dueño,
+  guardan `base` directo al propietario, `propietario = NULL` y `bytes = 0`;
+  `remodelar`/`aplanar` exigen contigüidad. `desde_lista` infiere la forma de
+  listas anidadas y rechaza listas irregulares; `leer`/`escribir` reciben una
+  lista con un entero por eje. Validación de dimensiones, productos y
+  desbordes antes de reservar; todos los errores de frontera usan
+  `lat_lanzar_error` liberando temporales antes de lanzar.
+  - Broadcasting v1: escalar, misma forma, o vector 1-D cuya longitud coincide
+    con la última dimensión del otro operando (en cualquier orden); cualquier
+    otro caso lanza un error claro con las formas formateadas.
+  - `matmul` 2-D `f32`/`f64`: kernel CPU bloqueado `ikj` (bloque 64) con
+    camino rápido contiguo y camino lento con `pasos` para vistas no contiguas
+    (p. ej. `Aᵀ * A`); `sumar`/`restar`/`multiplicar`/`relu`/reducciones solo
+    admiten `f32`/`f64` (los enteros `i32`/`i64` se cubren en creación,
+    `desde_lista`/`a_lista`, lectura/escritura y vistas).
+  - Hallazgo corregido antes de cerrar: `unos` para `i32`/`i64` rellenaba cada
+    byte con `memset(..., 1, esz)`, produciendo `0x01010101` en vez de `1`;
+    ahora escribe el valor 1 con el helper tipado (cubierto por prueba).
+- `runtime/libs/ia.{h,c}`: `ia.semilla(n)` (ya existente) siembra el RNG
+  xoshiro256** global; el estado es local por hilo (`__declspec(thread)` /
+  `_Thread_local`) y se inicializa perezosamente desde la semilla global, así
+  que los hilos trabajadores no comparten estado ni tocan `LatValor`/GC.
+  `ia.aleatorio()` en `[0, 1)`, `ia.aleatorio_normal(media, desv)` (Box-Muller,
+  valida media finita y desviación finita no negativa; `desv = 0` devuelve la
+  media), `ia.permutacion(n)` (Fisher-Yates, lista de `[0, n)`), y
+  `ia.configurar_hilos(n)` (getter interno `lat_ia_hilos_configurados` para
+  verificar; v1 no cambia aún el kernel `matmul`). `tensor.aleatorio` consume
+  el mismo RNG determinista para `f32`/`f64` y valores no negativos acotados
+  para `i32`/`i64`.
+- Integración: `"tensor"` en `AnalizadorSemantico::esLibreria` y en las listas
+  `LIBS[]` de `compiler.cpp` y `compiler_llvm.cpp`;
+  `runtime/libs/tensor.c` agregado a `latino_runtime` y
+  `latino_runtime_estatico` en `CMakeLists.txt`; `tools/abi_probe.c` incluye
+  `libs/tensor.h` y referencia todas las funciones `lat_tensor_*` y las nuevas
+  `lat_ia_*` para la ABI de LLVM; `tools/valgrind.sh` incluye `tensor` en la
+  lista curada.
+- Pruebas: `tests/test_runtime_tensor.cpp` (47 comprobaciones directas del
+  runtime: tipo/resumen/verdad, registro único por tensor, alineación a 64
+  bytes, vistas con `base` y desplazamiento acumulado, barrido GC que conserva
+  al dueño desde una vista, `retener`/`liberar`, errores y limpieza),
+  `tests/test_lib_tensor.cpp` (189 comprobaciones directas: creación,
+  metadatos, `desde_lista`/`a_lista`, `aleatorio` determinista, vistas y
+  copia, lectura/escritura, operaciones y broadcasting v1, errores de forma y
+  tipo, `matmul` f64/f32 con valores conocidos y operandos transpuestos,
+  reducciones, `i32`/`i64`, RNG/normal/permutación/configuración de hilos),
+  `tests/test_tensor_e2e.cpp` (6 casos E2E en backend C y variante `_llvm`),
+  `ejemplos/tensor.lat` (E2E automático en C y `_llvm`) y el caso
+  `tensor_celdas_repl` en `tests/test_repl_e2e.cpp` (celdas JIT con matmul,
+  error de forma capturado sin perder el estado y vista transpuesta).
+- Línea base `matmul` 512×512 `f32` con `tools/bench_matmul.lat` (semilla
+  1234, checksum `33558958.777153`, 3 ejecuciones tras una de calentamiento):
+  backend C `0.3271 / 0.3698 / 0.3213 s` (media ≈ 0.339 s); backend LLVM
+  `0.2926 / 0.3415 / 0.3790 s` (media ≈ 0.338 s). Ambos backends dan el mismo
+  checksum.
+- Valgrind (Ubuntu 24.04 en WSL, build `build-valgrind` `Debug`, backend C):
+  `ejemplos/tensor.lat` con `definite: 0 bytes, indirect: 0 bytes` (130
+  allocs/130 frees, 0 errores); `test_runtime_tensor` bajo Valgrind: 47/47,
+  189 allocs/189 frees, 0 errores, 0 fugas; `test_lib_tensor` bajo Valgrind:
+  189/189, 1994 allocs/1994 frees, 0 errores, 0 fugas.
+- `ctest` completo en serie (nunca `-j`) en `build/` (backend C):
+  **113/113 en verde** (2292.07 s). En `build-llvm/` (LLVM 18.1.6 real, con
+  variantes `_llvm`): **197/197 en verde** (4553.71 s).
+
 #### IA4 — Compilador, FFI, carga selectiva y build (cierre del bloque A)
 
 - Centralizar el registro de librerías nativas en

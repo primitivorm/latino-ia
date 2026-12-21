@@ -278,6 +278,23 @@ int main(int argc, char** argv) {
          "binario.tamanio(b)\n",
          "16909060\nrango\n4\n",
          nullptr, nullptr, 0},
+        // PLAN_IA.md (IA3): celdas del REPL/JIT con la librería nativa
+        // `tensor` en latino_runtime_estatico: matmul, error de forma
+        // capturado sin perder el estado y vista transpuesta.
+        {"tensor_celdas_repl",
+         "incluir \"tensor\"\n"
+         "a = tensor.desde_lista([[1, 2], [3, 4]], \"f64\")\n"
+         "b = tensor.desde_lista([[5, 6], [7, 8]], \"f64\")\n"
+         "c = tensor.matmul(a, b)\n"
+         "tensor.leer(c, [1, 1])\n"
+         "intentar\n"
+         "    tensor.matmul(a, tensor.ceros([3, 2], \"f64\"))\n"
+         "atrapar (e)\n"
+         "    escribir(\"forma\")\n"
+         "fin\n"
+         "t = tensor.transponer(a)\n"
+         "tensor.leer(t, [0, 1])\n",
+         "50\nforma\n3\n", nullptr, nullptr, 0},
     };
 
     for (const Caso& caso : casos) ejecutar(caso, latino, dir);

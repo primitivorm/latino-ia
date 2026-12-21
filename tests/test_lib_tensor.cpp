@@ -1,0 +1,731 @@
+// test_lib_tensor.cpp — PLAN_IA.md (IA3).
+//
+// Pruebas directas de la librería nativa `tensor` y de la parte de RNG de
+// `ia`: creación (ceros/unos/llena/aleatorio/desde_lista/a_lista), metadatos,
+// vistas (rebanar/remodelar/transponer/aplanar) con propiedad compartida,
+// lectura/escritura por coordenadas, operaciones elemento a elemento con
+// broadcasting v1, matmul f32/f64 (incluido el camino no contiguo), reducciones,
+// dtypes i32/i64, determinismo del RNG, permutaciones, configuración de hilos
+// y errores capturables en la frontera. No mide fugas (eso lo hace
+// tools/valgrind.sh); las pruebas de GC viven en test_runtime_tensor.cpp.
+
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <iostream>
+#include <string>
+#include <vector>
+
+extern "C" {
+#include "latino.h"
+#include "libs/tensor.h"
+#include "libs/ia.h"
+}
+
+static int g_fallos = 0;
+static int g_checks = 0;
+
+#define CHECK(cond, msg)                                                       \
+    do {                                                                       \
+        ++g_checks;                                                            \
+        if (!(cond)) {                                                         \
+            ++g_fallos;                                                        \
+            std::cerr << "  FALLO [linea " << __LINE__ << "]: " << msg << "\n"; \
+        }                                                                      \
+    } while (0)
+
+static bool g_capturado = false;
+static std::string g_mensaje;
+
+static void capturar(const std::function<void()>& accion) {
+    g_capturado = false;
+    g_mensaje.clear();
+    int indice = lat_intentar_push();
+    if (indice < 0) {
+        CHECK(false, "no se pudo empujar un contexto de intento");
+        return;
+    }
+    if (setjmp(g_excepcion_buf[indice]) == 0) {
+        accion();
+    } else {
+        g_capturado = true;
+        char* s = lat_a_cadena(lat_obtener_excepcion());
+        if (s) {
+            g_mensaje = s;
+            std::free(s);
+        }
+    }
+    lat_intentar_pop();
+}
+
+static void probar_error(const std::function<void()>& accion,
+                         const char* fragmento, const char* descripcion) {
+    capturar(accion);
+    CHECK(g_capturado, descripcion << ": debe lanzar una excepcion capturable");
+    if (g_capturado) {
+        CHECK(g_mensaje.find(fragmento) != std::string::npos,
+              descripcion << ": mensaje inesperado '" << g_mensaje
+                          << "' (se esperaba fragmento '" << fragmento << "')");
+    }
+}
+
+static std::string a_std_string(LatValor v) {
+    char* s = lat_a_cadena(v);
+    std::string r = s ? s : "";
+    std::free(s);
+    return r;
+}
+
+static void limpiar() {
+    lat_liberar_todo();
+    g_capturado = false;
+    g_mensaje.clear();
+}
+
+static bool cerca(double a, double b, double tol = 1e-6) {
+    return std::fabs(a - b) <= tol;
+}
+
+static LatValor forma2(double a, double b) {
+    return lat_lista_de(2, lat_numero(a), lat_numero(b));
+}
+
+static LatValor forma3(double a, double b, double c) {
+    return lat_lista_de(3, lat_numero(a), lat_numero(b), lat_numero(c));
+}
+
+static LatValor idx1(double a) {
+    return lat_lista_de(1, lat_numero(a));
+}
+
+static LatValor idx2(double a, double b) {
+    return lat_lista_de(2, lat_numero(a), lat_numero(b));
+}
+
+static LatValor idx3(double a, double b, double c) {
+    return lat_lista_de(3, lat_numero(a), lat_numero(b), lat_numero(c));
+}
+
+static LatValor lista2(double a, double b) {
+    return lat_lista_de(2, lat_numero(a), lat_numero(b));
+}
+
+static LatValor lista3(double a, double b, double c) {
+    return lat_lista_de(3, lat_numero(a), lat_numero(b), lat_numero(c));
+}
+
+static LatValor matriz2x3(double base) {
+    return lat_lista_de(
+        2,
+        lat_lista_de(3, lat_numero(base + 1), lat_numero(base + 2), lat_numero(base + 3)),
+        lat_lista_de(3, lat_numero(base + 4), lat_numero(base + 5), lat_numero(base + 6)));
+}
+
+static LatValor matriz2x2(double a, double b, double c, double d) {
+    return lat_lista_de(2, lat_lista_de(2, lat_numero(a), lat_numero(b)),
+                        lat_lista_de(2, lat_numero(c), lat_numero(d)));
+}
+
+static double lee1(LatValor t, double a) {
+    LatValor r = lat_tensor_leer(t, idx1(a));
+    return r.tipo == LAT_NUMERO ? r.como.numero : std::nan("");
+}
+
+static double lee2(LatValor t, double a, double b) {
+    LatValor r = lat_tensor_leer(t, idx2(a, b));
+    return r.tipo == LAT_NUMERO ? r.como.numero : std::nan("");
+}
+
+static double lee3(LatValor t, double a, double b, double c) {
+    LatValor r = lat_tensor_leer(t, idx3(a, b, c));
+    return r.tipo == LAT_NUMERO ? r.como.numero : std::nan("");
+}
+
+// ---------------------------------------------------------------------------
+// Creacion, metadatos, desde_lista/a_lista y aleatorio determinista
+// ---------------------------------------------------------------------------
+static void prueba_creacion_y_metadatos() {
+    limpiar();
+
+    LatValor c = lat_tensor_ceros(forma2(2, 3), lat_cadena("f32"));
+    CHECK(c.tipo == LAT_TENSOR, "ceros devuelve un tensor");
+    CHECK(a_std_string(lat_tensor_tipo(c)) == "f32", "tipo f32");
+    CHECK(lat_tensor_grado(c).como.numero == 2.0, "grado 2");
+    CHECK(a_std_string(lat_tensor_forma(c)) == "[2, 3]", "forma [2, 3]");
+    CHECK(lat_tensor_tamanio(c).como.numero == 6.0, "tamanio 6");
+    CHECK(lat_tensor_es_contiguo(c).tipo == LAT_LOGICO &&
+              lat_tensor_es_contiguo(c).como.logico == 1,
+          "ceros es contiguo");
+    CHECK(lee2(c, 0, 0) == 0.0 && lee2(c, 1, 2) == 0.0,
+          "ceros inicializa todos los elementos a 0");
+
+    LatValor u = lat_tensor_unos(forma3(2, 1, 3), lat_cadena("f64"));
+    CHECK(lat_tensor_grado(u).como.numero == 3.0, "unos con grado 3");
+    CHECK(a_std_string(lat_tensor_tipo(u)) == "f64", "tipo f64");
+    CHECK(lee3(u, 1, 0, 2) == 1.0 && lee3(u, 0, 0, 0) == 1.0,
+          "unos inicializa todos los elementos a 1");
+    LatValor u32 = lat_tensor_unos(forma2(2, 2), lat_cadena("f32"));
+    LatValor ui32 = lat_tensor_unos(forma2(2, 2), lat_cadena("i32"));
+    LatValor ui64 = lat_tensor_unos(forma2(2, 2), lat_cadena("i64"));
+    CHECK(lee2(u32, 1, 0) == 1.0 && lee2(ui32, 1, 0) == 1.0 &&
+              lee2(ui64, 1, 0) == 1.0,
+          "unos escribe entero 1 en f32/i32/i64 (no rellena bytes)");
+
+    LatValor l = lat_tensor_llena(forma2(2, 2), lat_cadena("i32"), lat_numero(-7));
+    CHECK(lat_tensor_tipo(l).tipo == LAT_CADENA &&
+              std::string(lat_tensor_tipo(l).como.cadena) == "i32",
+          "tipo i32");
+    CHECK(lee2(l, 1, 1) == -7.0, "llena con valor negativo");
+
+    LatValor f64 = lat_tensor_llena(forma2(2, 2), lat_cadena("f64"), lat_numero(2.5));
+    CHECK(cerca(lee2(f64, 0, 1), 2.5), "llena f64 con decimal");
+
+    // desde_lista / a_lista
+    LatValor d = lat_tensor_desde_lista(matriz2x3(0), lat_cadena("f64"));
+    CHECK(a_std_string(lat_tensor_forma(d)) == "[2, 3]",
+          "desde_lista infiere la forma");
+    CHECK(lee2(d, 1, 2) == 6.0, "desde_lista llena en orden row-major");
+    CHECK(a_std_string(lat_tensor_a_lista(d)) == "[[1, 2, 3], [4, 5, 6]]",
+          "a_lista reconstruye listas anidadas");
+    LatValor i32 = lat_tensor_desde_lista(matriz2x2(1, 2, 3, 4), lat_cadena("i32"));
+    CHECK(a_std_string(lat_tensor_a_lista(i32)) == "[[1, 2], [3, 4]]",
+          "a_lista funciona con i32");
+    LatValor vacio = lat_tensor_desde_lista(lat_lista_de(0), lat_cadena("f32"));
+    CHECK(lat_tensor_grado(vacio).como.numero == 1.0 &&
+              lat_tensor_tamanio(vacio).como.numero == 0.0 &&
+              a_std_string(lat_tensor_forma(vacio)) == "[0]" &&
+              a_std_string(lat_tensor_a_lista(vacio)) == "[]",
+          "desde_lista vacia produce forma [0]");
+
+    // aleatorio con semilla externa: determinista y en [0, 1)
+    LatValor s1 = lat_ia_semilla(lat_numero(42));
+    CHECK(s1.tipo == LAT_NULO, "ia.semilla devuelve nulo");
+    LatValor a1 = lat_tensor_aleatorio(forma2(4, 4), lat_cadena("f32"));
+    LatValor b1 = lat_tensor_aleatorio(forma2(4, 4), lat_cadena("f32"));
+    lat_ia_semilla(lat_numero(42));
+    LatValor a2 = lat_tensor_aleatorio(forma2(4, 4), lat_cadena("f32"));
+    LatValor b2 = lat_tensor_aleatorio(forma2(4, 4), lat_cadena("f32"));
+    bool iguales = true;
+    bool rango = true;
+    for (int i = 0; i < 4; i++) {
+        for (int j = 0; j < 4; j++) {
+            double v1 = lee2(a1, i, j), v2 = lee2(a2, i, j);
+            if (v1 != v2) iguales = false;
+            if (v1 < 0.0 || v1 >= 1.0) rango = false;
+            if (lee2(b1, i, j) != lee2(b2, i, j)) iguales = false;
+        }
+    }
+    CHECK(iguales, "tensor.aleatorio es determinista con la misma semilla");
+    CHECK(rango, "tensor.aleatorio f32 genera valores en [0, 1)");
+
+    LatValor seed2 = lat_tensor_aleatorio(forma2(1, 1), lat_cadena("f64"));
+    CHECK(seed2.tipo == LAT_TENSOR && lee2(seed2, 0, 0) >= 0.0 &&
+              lee2(seed2, 0, 0) < 1.0,
+          "tensor.aleatorio f64 en rango");
+
+    // Errores de creacion
+    probar_error([] {
+        (void)lat_tensor_crear(forma2(2, 2), lat_cadena("f16"));
+    }, "tensor.crear", "tipo desconocido");
+    probar_error([] {
+        (void)lat_tensor_llena(forma2(2, 2), lat_cadena("i32"), lat_numero(1.5));
+    }, "entero", "llena i32 con fraccionario");
+    probar_error([] {
+        (void)lat_tensor_llena(forma2(2, 2), lat_cadena("f32"), lat_cadena("x"));
+    }, "se esperaba un n", "llena con valor no numerico");
+    probar_error([] {
+        (void)lat_tensor_crear(lat_cadena("2"),
+                               lat_cadena("f32"));
+    }, "forma", "crear con forma no-lista");
+    limpiar();
+}
+
+// ---------------------------------------------------------------------------
+// Vistas: rebanar, remodelar, transponer, aplanar, copiar
+// ---------------------------------------------------------------------------
+static void prueba_vistas() {
+    limpiar();
+    LatValor base = lat_tensor_desde_lista(matriz2x3(0), lat_cadena("f64"));
+
+    LatValor fila = lat_tensor_rebanar(base, lat_numero(0), lat_numero(1), lat_numero(2));
+    CHECK(a_std_string(lat_tensor_forma(fila)) == "[1, 3]",
+          "rebanar fila 1..2 conserva forma [1, 3]");
+    CHECK(lat_tensor_es_contiguo(fila).como.logico == 1,
+          "una rebanada de filas completas es contigua");
+    CHECK(lee2(fila, 0, 0) == 4.0 && lee2(fila, 0, 2) == 6.0,
+          "rebanar fila devuelve la fila correcta");
+    lat_tensor_escribir(fila, idx2(0, 1), lat_numero(55));
+    CHECK(lee2(base, 1, 1) == 55.0, "escribir en la vista modifica al dueno");
+
+    LatValor col = lat_tensor_rebanar(base, lat_numero(1), lat_numero(1), lat_numero(3));
+    CHECK(a_std_string(lat_tensor_forma(col)) == "[2, 2]",
+          "rebanar columnas da forma [2, 2]");
+    CHECK(lat_tensor_es_contiguo(col).como.logico == 0,
+          "una rebanada de columnas no es contigua");
+    CHECK(lee2(col, 0, 0) == 2.0 && lee2(col, 1, 1) == 6.0,
+          "rebanar columnas lee los valores correctos");
+    LatValor colCopia = lat_tensor_copiar(col);
+    CHECK(lat_tensor_es_contiguo(colCopia).como.logico == 1,
+          "copiar devuelve un tensor contiguo");
+    CHECK(a_std_string(lat_tensor_a_lista(colCopia)) == "[[2, 3], [55, 6]]",
+          "copiar conserva los datos de la vista");
+    lat_tensor_escribir(colCopia, idx2(0, 0), lat_numero(-1));
+    CHECK(lee2(base, 0, 1) == 2.0, "copiar es independiente del dueno");
+
+    LatValor tr = lat_tensor_transponer(base);
+    CHECK(a_std_string(lat_tensor_forma(tr)) == "[3, 2]",
+          "transponer invierte la forma");
+    CHECK(lat_tensor_es_contiguo(tr).como.logico == 0,
+          "la transpuesta no es contigua");
+    CHECK(a_std_string(lat_tensor_a_lista(tr)) == "[[1, 4], [2, 55], [3, 6]]",
+          "transponer reconstruye la matriz transpuesta");
+    LatValor trCopia = lat_tensor_copiar(tr);
+    CHECK(lat_tensor_es_contiguo(trCopia).como.logico == 1 &&
+              a_std_string(lat_tensor_a_lista(trCopia)) == "[[1, 4], [2, 55], [3, 6]]",
+          "copiar la transpuesta la hace contigua");
+
+    LatValor rem = lat_tensor_remodelar(base, forma2(3, 2));
+    CHECK(a_std_string(lat_tensor_forma(rem)) == "[3, 2]",
+          "remodelar cambia la forma");
+    CHECK(lee2(rem, 1, 0) == 3.0 && lee2(rem, 2, 1) == 6.0,
+          "remodelar reinterpreta los datos");
+    lat_tensor_escribir(rem, idx2(0, 0), lat_numero(10));
+    CHECK(lee2(base, 0, 0) == 10.0, "remodelar es una vista compartida");
+
+    LatValor plano = lat_tensor_aplanar(base);
+    CHECK(a_std_string(lat_tensor_forma(plano)) == "[6]" &&
+              a_std_string(lat_tensor_a_lista(plano)) == "[10, 2, 3, 4, 55, 6]",
+          "aplanar produce un vector con el orden logico");
+
+    // Vistas de vistas y encadenamiento de base
+    LatValor sub = lat_tensor_rebanar(plano, lat_numero(0), lat_numero(1), lat_numero(4));
+    CHECK(a_std_string(lat_tensor_forma(sub)) == "[3]" &&
+              a_std_string(lat_tensor_a_lista(sub)) == "[2, 3, 4]",
+          "rebanar vista aplanada");
+    CHECK(sub.como.tensor->base == base.como.tensor,
+          "la vista de vista apunta directamente al dueno");
+
+    // Errores de vistas
+    probar_error([&] {
+        (void)lat_tensor_rebanar(base, lat_numero(2), lat_numero(0), lat_numero(1));
+    }, "fuera de rango", "rebanar eje inexistente");
+    probar_error([&] {
+        (void)lat_tensor_rebanar(base, lat_numero(0), lat_numero(2), lat_numero(1));
+    }, "rango [", "rebanar inicio > fin");
+    probar_error([&] {
+        (void)lat_tensor_rebanar(base, lat_numero(0), lat_numero(-1), lat_numero(2));
+    }, "negativos", "rebanar con indice negativo");
+    probar_error([&] {
+        (void)lat_tensor_remodelar(col, lat_lista_de(1, lat_numero(4)));
+    }, "contiguo", "remodelar una vista no contigua");
+    probar_error([&] {
+        (void)lat_tensor_remodelar(base, lat_lista_de(1, lat_numero(5)));
+    }, "remodelar", "remodelar a otra cantidad de elementos");
+    probar_error([&] {
+        (void)lat_tensor_aplanar(tr);
+    }, "contiguo", "aplanar una vista no contigua");
+    limpiar();
+}
+
+// ---------------------------------------------------------------------------
+// Operaciones elemento a elemento y broadcasting v1
+// ---------------------------------------------------------------------------
+static void prueba_operaciones() {
+    limpiar();
+    LatValor a = lat_tensor_desde_lista(matriz2x3(0), lat_cadena("f64"));
+    LatValor diez = lat_tensor_llena(forma2(2, 3), lat_cadena("f64"), lat_numero(10));
+
+    LatValor suma = lat_tensor_sumar(a, diez);
+    CHECK(a_std_string(lat_tensor_forma(suma)) == "[2, 3]" &&
+              lee2(suma, 0, 0) == 11.0 && lee2(suma, 1, 2) == 16.0,
+          "sumar elemento a elemento con misma forma");
+    LatValor resta = lat_tensor_restar(diez, a);
+    CHECK(lee2(resta, 0, 0) == 9.0 && lee2(resta, 1, 2) == 4.0,
+          "restar no es conmutativa");
+    LatValor prod = lat_tensor_multiplicar(a, lat_tensor_llena(forma2(2, 3), lat_cadena("f64"), lat_numero(2)));
+    CHECK(lee2(prod, 0, 2) == 6.0 && lee2(prod, 1, 0) == 8.0,
+          "multiplicar elemento a elemento");
+
+    // Escalares por ambos lados
+    LatValor s1 = lat_tensor_sumar(a, lat_numero(2));
+    LatValor s2 = lat_tensor_sumar(lat_numero(2), a);
+    CHECK(lee2(s1, 0, 0) == 3.0 && lee2(s1, 1, 2) == 8.0 &&
+              lee2(s2, 0, 0) == 3.0,
+          "sumar con escalar");
+    LatValor escRest = lat_tensor_restar(lat_numero(10), a);
+    CHECK(lee2(escRest, 0, 0) == 9.0 && lee2(escRest, 1, 2) == 4.0,
+          "restar escalar - tensor");
+    LatValor escProd = lat_tensor_multiplicar_escalar(a, lat_numero(-2));
+    CHECK(lee2(escProd, 0, 0) == -2.0 && lee2(escProd, 1, 2) == -12.0,
+          "multiplicar_escalar");
+    LatValor neg = lat_tensor_negativo(a);
+    CHECK(lee2(neg, 1, 1) == -5.0, "negativo");
+
+    // relu
+    LatValor rbase = lat_tensor_restar(a, lat_numero(4));
+    LatValor r = lat_tensor_relu(rbase);
+    CHECK(lee2(r, 0, 0) == 0.0 && lee2(r, 0, 2) == 0.0 &&
+              lee2(r, 1, 1) == 1.0 && lee2(r, 1, 2) == 2.0,
+          "relu devuelve 0 para negativos y conserva positivos");
+
+    // Broadcasting v1: vector de la ultima dimension (sesgo/fila)
+    LatValor bias = lat_tensor_desde_lista(lista3(10, 20, 30), lat_cadena("f64"));
+    LatValor bs = lat_tensor_sumar(a, bias);
+    CHECK(lee2(bs, 0, 0) == 11.0 && lee2(bs, 1, 1) == 25.0 &&
+              lee2(bs, 1, 2) == 36.0,
+          "broadcasting [2, 3] + [3]");
+    LatValor bsInv = lat_tensor_sumar(bias, a);
+    CHECK(lee2(bsInv, 1, 0) == 14.0, "broadcasting [3] + [2, 3]");
+    LatValor br = lat_tensor_restar(a, bias);
+    CHECK(lee2(br, 0, 0) == -9.0 && lee2(br, 1, 2) == -24.0,
+          "broadcasting en restar");
+    LatValor bm = lat_tensor_multiplicar(a, bias);
+    CHECK(lee2(bm, 0, 2) == 90.0 && lee2(bm, 1, 1) == 100.0,
+          "broadcasting en multiplicar");
+
+    LatValor t3 = lat_tensor_llena(forma3(2, 2, 3), lat_cadena("f64"), lat_numero(1));
+    LatValor bias3 = lat_tensor_desde_lista(lista3(1, 2, 3), lat_cadena("f64"));
+    LatValor t3s = lat_tensor_sumar(t3, bias3);
+    CHECK(a_std_string(lat_tensor_forma(t3s)) == "[2, 2, 3]" &&
+              lee3(t3s, 1, 1, 2) == 4.0 && lee3(t3s, 0, 0, 0) == 2.0,
+          "broadcasting sobre la ultima dimension en 3-D");
+    CHECK(lat_tensor_suma_total(t3s).como.numero == 36.0,
+          "suma de tensor 3-D con broadcasting");
+
+    // Errores de broadcasting y tipo
+    probar_error([&] {
+        (void)lat_tensor_sumar(a, lat_tensor_llena(forma2(2, 2), lat_cadena("f64"), lat_numero(1)));
+    }, "broadcasting", "formas incompatibles [2, 3] y [2, 2]");
+    probar_error([&] {
+        (void)lat_tensor_sumar(a, lat_tensor_llena(lat_lista_de(1, lat_numero(4)),
+                                                    lat_cadena("f64"), lat_numero(1)));
+    }, "broadcasting", "vector de ultima dimension incompatible");
+    probar_error([&] {
+        (void)lat_tensor_sumar(a, lat_tensor_llena(forma2(2, 3), lat_cadena("f32"), lat_numero(1)));
+    }, "tipos incompatibles", "sumar f64 y f32");
+    probar_error([&] {
+        (void)lat_tensor_sumar(lat_tensor_llena(forma2(2, 2), lat_cadena("i32"), lat_numero(1)),
+                               lat_tensor_llena(forma2(2, 2), lat_cadena("i32"), lat_numero(1)));
+    }, "f32/f64", "sumar i32 no soportado");
+    probar_error([&] {
+        (void)lat_tensor_relu(lat_tensor_llena(forma2(2, 2), lat_cadena("i32"), lat_numero(1)));
+    }, "f32/f64", "relu sobre i32");
+    probar_error([&] {
+        (void)lat_tensor_multiplicar_escalar(a, lat_cadena("2"));
+    }, "escalar", "multiplicar_escalar con escalar no numerico");
+    limpiar();
+}
+
+// ---------------------------------------------------------------------------
+// matmul (f64/f32, valores conocidos, vistas no contiguas, errores)
+// ---------------------------------------------------------------------------
+static void prueba_matmul() {
+    limpiar();
+    LatValor A = lat_tensor_desde_lista(matriz2x3(0), lat_cadena("f64"));
+    LatValor B = lat_tensor_desde_lista(
+        lat_lista_de(3,
+            lat_lista_de(2, lat_numero(7), lat_numero(8)),
+            lat_lista_de(2, lat_numero(9), lat_numero(10)),
+            lat_lista_de(2, lat_numero(11), lat_numero(12))),
+        lat_cadena("f64"));
+    LatValor C = lat_tensor_matmul(A, B);
+    CHECK(a_std_string(lat_tensor_forma(C)) == "[2, 2]", "matmul da forma [2, 2]");
+    CHECK(lee2(C, 0, 0) == 58.0 && lee2(C, 0, 1) == 64.0 &&
+              lee2(C, 1, 0) == 139.0 && lee2(C, 1, 1) == 154.0,
+          "matmul f64 con valores conocidos");
+    CHECK(lat_tensor_suma_total(C).como.numero == 415.0 &&
+              lat_tensor_media(C).como.numero == 103.75 &&
+              lat_tensor_maximo(C).como.numero == 154.0 &&
+              lat_tensor_minimo(C).como.numero == 58.0,
+          "reducciones sobre el resultado de matmul");
+
+    // f32
+    LatValor A32 = lat_tensor_desde_lista(matriz2x3(0), lat_cadena("f32"));
+    LatValor B32 = lat_tensor_desde_lista(
+        lat_lista_de(3,
+            lat_lista_de(2, lat_numero(7), lat_numero(8)),
+            lat_lista_de(2, lat_numero(9), lat_numero(10)),
+            lat_lista_de(2, lat_numero(11), lat_numero(12))),
+        lat_cadena("f32"));
+    LatValor C32 = lat_tensor_matmul(A32, B32);
+    CHECK(a_std_string(lat_tensor_tipo(C32)) == "f32" &&
+              cerca(lee2(C32, 0, 0), 58.0) && cerca(lee2(C32, 1, 1), 154.0),
+          "matmul f32 con valores conocidos");
+
+    // Operando no contiguo: A^T * A (camino lento)
+    LatValor At = lat_tensor_transponer(A);
+    LatValor ATA = lat_tensor_matmul(At, A);
+    CHECK(a_std_string(lat_tensor_forma(ATA)) == "[3, 3]",
+          "matmul con transpuesta da forma [3, 3]");
+    CHECK(cerca(lee2(ATA, 0, 0), 17.0) && cerca(lee2(ATA, 0, 2), 27.0) &&
+              cerca(lee2(ATA, 1, 1), 29.0) && cerca(lee2(ATA, 2, 2), 45.0),
+          "matmul con operando transpuesto (no contiguo)");
+
+    // Matriz identidad via llena? Construir 3x3 identidad con escribir
+    LatValor I = lat_tensor_ceros(forma2(3, 3), lat_cadena("f64"));
+    lat_tensor_escribir(I, idx2(0, 0), lat_numero(1));
+    lat_tensor_escribir(I, idx2(1, 1), lat_numero(1));
+    lat_tensor_escribir(I, idx2(2, 2), lat_numero(1));
+    LatValor AI = lat_tensor_matmul(A, I);
+    CHECK(lee2(AI, 0, 0) == 1.0 && lee2(AI, 1, 2) == 6.0,
+          "matmul por identidad 3x3");
+
+    // Errores
+    probar_error([&] {
+        (void)lat_tensor_matmul(A, A);
+    }, "dimensiones incompatibles", "matmul [2, 3] * [2, 3]");
+    probar_error([&] {
+        (void)lat_tensor_matmul(lat_tensor_ceros(lat_lista_de(1, lat_numero(3)),
+                                                 lat_cadena("f64")),
+                                lat_tensor_ceros(lat_lista_de(1, lat_numero(3)),
+                                                 lat_cadena("f64")));
+    }, "2-D", "matmul con tensores 1-D");
+    probar_error([&] {
+        (void)lat_tensor_matmul(A, lat_tensor_ceros(forma2(3, 2), lat_cadena("f32")));
+    }, "tipos incompatibles", "matmul f64 * f32");
+    probar_error([&] {
+        (void)lat_tensor_matmul(lat_tensor_ceros(forma2(2, 2), lat_cadena("i32")),
+                                lat_tensor_ceros(forma2(2, 2), lat_cadena("i32")));
+    }, "matmul solo admite f32/f64", "matmul i32");
+    probar_error([&] {
+        (void)lat_tensor_matmul(lat_cadena("x"), B);
+    }, "tensor.matmul", "matmul con no-tensor");
+    limpiar();
+}
+
+// ---------------------------------------------------------------------------
+// Reducciones y casos limite
+// ---------------------------------------------------------------------------
+static void prueba_reducciones() {
+    limpiar();
+    LatValor t = lat_tensor_desde_lista(
+        lat_lista_de(3, lat_numero(1.5), lat_numero(-2.5), lat_numero(4.0)),
+        lat_cadena("f64"));
+    CHECK(cerca(lat_tensor_suma_total(t).como.numero, 3.0), "suma_total");
+    CHECK(cerca(lat_tensor_media(t).como.numero, 1.0), "media");
+    CHECK(lat_tensor_maximo(t).como.numero == 4.0, "maximo");
+    CHECK(lat_tensor_minimo(t).como.numero == -2.5, "minimo");
+
+    LatValor tr = lat_tensor_transponer(
+        lat_tensor_desde_lista(matriz2x3(0), lat_cadena("f64")));
+    CHECK(cerca(lat_tensor_suma_total(tr).como.numero, 21.0),
+          "reduccion sobre vista no contigua");
+    CHECK(cerca(lat_tensor_maximo(tr).como.numero, 6.0) &&
+              cerca(lat_tensor_minimo(tr).como.numero, 1.0),
+          "maximo/minimo sobre vista no contigua");
+
+    LatValor vacio = lat_tensor_ceros(lat_lista_de(1, lat_numero(0)), lat_cadena("f32"));
+    CHECK(lat_tensor_suma_total(vacio).como.numero == 0.0,
+          "suma_total de tensor vacio es 0");
+    probar_error([&] { (void)lat_tensor_media(vacio); }, "reducir",
+                 "media de tensor vacio");
+    probar_error([&] { (void)lat_tensor_maximo(vacio); }, "reducir",
+                 "maximo de tensor vacio");
+    probar_error([&] { (void)lat_tensor_minimo(vacio); }, "reducir",
+                 "minimo de tensor vacio");
+    probar_error([] {
+        (void)lat_tensor_suma_total(lat_tensor_llena(forma2(2, 2), lat_cadena("i32"),
+                                                     lat_numero(1)));
+    }, "f32/f64", "reduccion sobre i32");
+    limpiar();
+}
+
+// ---------------------------------------------------------------------------
+// Dtypes i32/i64 y validacion de valores/indices/errores
+// ---------------------------------------------------------------------------
+static void prueba_i32_i64_y_errores() {
+    limpiar();
+    LatValor t = lat_tensor_desde_lista(matriz2x2(1, -2, 3, 4), lat_cadena("i32"));
+    CHECK(lee2(t, 0, 1) == -2.0 && a_std_string(lat_tensor_a_lista(t)) == "[[1, -2], [3, 4]]",
+          "tensor i32 conserva valores negativos");
+    lat_tensor_escribir(t, idx2(0, 0), lat_numero(-2147483648.0));
+    CHECK(lee2(t, 0, 0) == -2147483648.0, "i32 admite INT32_MIN");
+    lat_tensor_escribir(t, idx2(1, 1), lat_numero(2147483647));
+    CHECK(lee2(t, 1, 1) == 2147483647.0, "i32 admite INT32_MAX");
+
+    LatValor i64 = lat_tensor_llena(lat_lista_de(1, lat_numero(3)), lat_cadena("i64"),
+                                    lat_numero(-9007199254740991.0));
+    CHECK(lat_tensor_tipo(i64).tipo == LAT_CADENA &&
+              std::string(lat_tensor_tipo(i64).como.cadena) == "i64" &&
+              lee1(i64, 2) == -9007199254740991.0,
+          "i64 conserva enteros exactos");
+
+    // Errores de valor
+    probar_error([&] {
+        lat_tensor_escribir(t, idx2(0, 0), lat_numero(1.5));
+    }, "entero", "escribir fraccionario en i32");
+    probar_error([&] {
+        lat_tensor_escribir(t, idx2(0, 0), lat_numero(2147483648.0));
+    }, "cabe en i32", "escribir fuera de rango en i32");
+    probar_error([&] {
+        lat_tensor_escribir(i64, idx1(0), lat_numero(9223372036854775808.0));
+    }, "cabe en i64", "escribir 2^63 en i64");
+    LatValor f32 = lat_tensor_ceros(forma2(1, 1), lat_cadena("f32"));
+    probar_error([&] {
+        lat_tensor_escribir(f32, idx2(0, 0), lat_numero(1e300));
+    }, "cabe en f32", "escribir valor mayor que FLT_MAX en f32");
+    probar_error([&] {
+        lat_tensor_escribir(f32, idx2(0, 0), lat_numero(std::nan("")));
+    }, "finito", "escribir NaN");
+    probar_error([&] {
+        lat_tensor_escribir(f32, idx2(0, 0), lat_cadena("1"));
+    }, "se esperaba un n", "escribir cadena");
+
+    // Errores de indices
+    probar_error([&] {
+        (void)lat_tensor_leer(t, idx2(2, 0));
+    }, "fuera de rango", "indice fuera de rango");
+    probar_error([&] {
+        (void)lat_tensor_leer(t, idx1(0));
+    }, "se esperaban", "cantidad de indices incorrecta");
+    probar_error([&] {
+        (void)lat_tensor_leer(t, idx2(-1, 0));
+    }, "negativos", "indice negativo");
+    probar_error([&] {
+        (void)lat_tensor_leer(t, idx2(0.5, 0));
+    }, "entero", "indice fraccionario");
+    probar_error([&] {
+        (void)lat_tensor_leer(t, lat_cadena("0,1"));
+    }, "lista de enteros", "indices no son lista");
+
+    // Errores de desde_lista
+    probar_error([] {
+        (void)lat_tensor_desde_lista(
+            lat_lista_de(2, lat_lista_de(2, lat_numero(1), lat_numero(2)),
+                         lat_lista_de(1, lat_numero(3))),
+            lat_cadena("f32"));
+    }, "irregulares", "desde_lista irregular");
+    probar_error([] {
+        (void)lat_tensor_desde_lista(
+            lat_lista_de(2, lat_numero(1),
+                         lat_lista_de(1, lat_numero(2))),
+            lat_cadena("f32"));
+    }, "se esperaba un n", "desde_lista con lista donde se espera numero");
+    probar_error([] {
+        (void)lat_tensor_desde_lista(lat_numero(1), lat_cadena("f32"));
+    }, "lista", "desde_lista con no-lista");
+    probar_error([] {
+        (void)lat_tensor_desde_lista(lat_lista_de(1, lat_numero(1)), lat_cadena("u8"));
+    }, "desconocido", "desde_lista con tipo desconocido");
+
+    // Metadatos sobre no-tensor
+    probar_error([] { (void)lat_tensor_grado(lat_numero(1)); }, "tensor.grado",
+                 "grado de no-tensor");
+    probar_error([] { (void)lat_tensor_tamanio(lat_numero(1)); }, "tensor.tamanio",
+                 "tamanio de no-tensor");
+    limpiar();
+}
+
+// ---------------------------------------------------------------------------
+// ia: RNG determinista, normal, permutacion y configuracion de hilos
+// ---------------------------------------------------------------------------
+static void prueba_ia_rng() {
+    limpiar();
+
+    lat_ia_semilla(lat_numero(12345));
+    LatValor a1 = lat_ia_aleatorio();
+    LatValor a2 = lat_ia_aleatorio();
+    CHECK(a1.tipo == LAT_NUMERO && a1.como.numero >= 0.0 && a1.como.numero < 1.0,
+          "ia.aleatorio en [0, 1)");
+    CHECK(a2.como.numero >= 0.0 && a2.como.numero < 1.0 &&
+              a1.como.numero != a2.como.numero,
+          "ia.aleatorio avanza el estado");
+    lat_ia_semilla(lat_numero(12345));
+    LatValor b1 = lat_ia_aleatorio();
+    LatValor b2 = lat_ia_aleatorio();
+    CHECK(a1.como.numero == b1.como.numero && a2.como.numero == b2.como.numero,
+          "ia.aleatorio es determinista con la misma semilla");
+    lat_ia_semilla(lat_numero(999));
+    LatValor c1 = lat_ia_aleatorio();
+    CHECK(c1.como.numero != a1.como.numero, "otra semilla produce otra secuencia");
+
+    // Normal
+    lat_ia_semilla(lat_numero(7));
+    LatValor n0 = lat_ia_aleatorio_normal(lat_numero(3.5), lat_numero(0.0));
+    CHECK(n0.tipo == LAT_NUMERO && n0.como.numero == 3.5,
+          "aleatorio_normal con desv 0 devuelve la media");
+    lat_ia_semilla(lat_numero(2024));
+    double acum = 0.0;
+    bool finitos = true;
+    for (int i = 0; i < 500; i++) {
+        LatValor x = lat_ia_aleatorio_normal(lat_numero(5.0), lat_numero(2.0));
+        if (x.tipo != LAT_NUMERO || !std::isfinite(x.como.numero)) finitos = false;
+        else acum += x.como.numero;
+    }
+    double mediaMuestral = acum / 500.0;
+    CHECK(finitos, "aleatorio_normal produce valores finitos");
+    CHECK(mediaMuestral > 4.5 && mediaMuestral < 5.5,
+          "media muestral de aleatorio_normal cerca de la media");
+    probar_error([] {
+        (void)lat_ia_aleatorio_normal(lat_cadena("x"), lat_numero(1));
+    }, "media", "aleatorio_normal con media no numerica");
+    probar_error([] {
+        (void)lat_ia_aleatorio_normal(lat_numero(0), lat_numero(-1));
+    }, "aleatorio_normal", "aleatorio_normal con desviacion negativa");
+    probar_error([] {
+        (void)lat_ia_aleatorio_normal(lat_numero(0), lat_cadena("1"));
+    }, "aleatorio_normal", "aleatorio_normal con desviacion no numerica");
+
+    // Permutacion
+    LatValor p0 = lat_ia_permutacion(lat_numero(0));
+    CHECK(p0.tipo == LAT_LISTA && p0.como.lista->longitud == 0,
+          "permutacion(0) es lista vacia");
+    LatValor p1 = lat_ia_permutacion(lat_numero(1));
+    CHECK(p1.tipo == LAT_LISTA && p1.como.lista->longitud == 1 &&
+              p1.como.lista->datos[0].como.numero == 0.0,
+          "permutacion(1) es [0]");
+    lat_ia_semilla(lat_numero(77));
+    LatValor perm1 = lat_ia_permutacion(lat_numero(20));
+    lat_ia_semilla(lat_numero(77));
+    LatValor perm2 = lat_ia_permutacion(lat_numero(20));
+    CHECK(perm1.tipo == LAT_LISTA && perm1.como.lista->longitud == 20,
+          "permutacion(20) tiene 20 elementos");
+    bool esPermutacion = perm1.tipo == LAT_LISTA && perm1.como.lista->longitud == 20;
+    bool determinista = perm1.tipo == LAT_LISTA && perm2.tipo == LAT_LISTA &&
+                        perm1.como.lista->longitud == perm2.como.lista->longitud;
+    std::vector<int> vistos(20, 0);
+    if (perm1.tipo == LAT_LISTA && perm1.como.lista->longitud == 20) {
+        for (size_t i = 0; i < 20; i++) {
+            double d = perm1.como.lista->datos[i].como.numero;
+            if (d < 0 || d >= 20 || d != std::trunc(d)) { esPermutacion = false; break; }
+            if (vistos[(int)d]++) esPermutacion = false;
+            if (perm2.como.lista->datos[i].como.numero != d) determinista = false;
+        }
+    }
+    CHECK(esPermutacion, "permutacion es una permutacion de [0, n)");
+    CHECK(determinista, "permutacion es determinista con la misma semilla");
+    probar_error([] { (void)lat_ia_permutacion(lat_numero(-1)); }, "negativos",
+                 "permutacion con n negativo");
+    probar_error([] { (void)lat_ia_permutacion(lat_numero(1.5)); }, "entero",
+                 "permutacion con n fraccionario");
+
+    // Configuracion de hilos
+    LatValor h = lat_ia_configurar_hilos(lat_numero(4));
+    CHECK(h.tipo == LAT_NULO && lat_ia_hilos_configurados() == 4,
+          "configurar_hilos fija el valor");
+    lat_ia_configurar_hilos(lat_numero(0));
+    CHECK(lat_ia_hilos_configurados() == 0, "configurar_hilos(0) restablece");
+    probar_error([] { (void)lat_ia_configurar_hilos(lat_numero(-2)); }, "negativos",
+                 "configurar_hilos negativo");
+    probar_error([] { (void)lat_ia_configurar_hilos(lat_numero(2.5)); }, "entero",
+                 "configurar_hilos fraccionario");
+    probar_error([] { (void)lat_ia_configurar_hilos(lat_cadena("4")); },
+                 "configurar_hilos", "configurar_hilos no numerico");
+
+    limpiar();
+}
+
+int main() {
+    prueba_creacion_y_metadatos();
+    prueba_vistas();
+    prueba_operaciones();
+    prueba_matmul();
+    prueba_reducciones();
+    prueba_i32_i64_y_errores();
+    prueba_ia_rng();
+    std::cout << "\nResultado: " << g_checks << " comprobaciones, "
+              << g_fallos << " fallos.\n";
+    return g_fallos == 0 ? 0 : 1;
+}

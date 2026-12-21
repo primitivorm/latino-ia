@@ -319,6 +319,44 @@ target_include_directories(test_lib_binario PRIVATE
   ${CMAKE_SOURCE_DIR}/runtime/libs)
 add_test(NAME test_lib_binario COMMAND test_lib_binario)
 
+# PLAN_IA.md (IA3): tipo nativo LatTensor en el runtime (GC, vistas, tipo,
+# acadena compacto) y librería nativa `tensor` + RNG de `ia`.
+add_executable(test_runtime_tensor
+  test_runtime_tensor.cpp
+  ${CMAKE_SOURCE_DIR}/runtime/latino.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/archivo.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/cadena.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/dic.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/ia.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/lista.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/mate.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/paquete.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/sis.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/tensor.c
+)
+target_include_directories(test_runtime_tensor PRIVATE
+  ${CMAKE_SOURCE_DIR}/runtime
+  ${CMAKE_SOURCE_DIR}/runtime/libs)
+add_test(NAME test_runtime_tensor COMMAND test_runtime_tensor)
+
+add_executable(test_lib_tensor
+  test_lib_tensor.cpp
+  ${CMAKE_SOURCE_DIR}/runtime/latino.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/archivo.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/cadena.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/dic.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/ia.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/lista.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/mate.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/paquete.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/sis.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/tensor.c
+)
+target_include_directories(test_lib_tensor PRIVATE
+  ${CMAKE_SOURCE_DIR}/runtime
+  ${CMAKE_SOURCE_DIR}/runtime/libs)
+add_test(NAME test_lib_tensor COMMAND test_lib_tensor)
+
 # Barrera de recuperacion de errores fatales (PLAN_REPL.md, R0).
 add_executable(test_runtime_repl
   test_runtime_repl.cpp
@@ -731,3 +769,4 @@ add_suite20(test_genericos_e2e)
 add_suite20(test_ffi_e2e)
 add_suite20(test_ia_base_e2e)
 add_suite20(test_lib_binario_e2e)
+add_suite20(test_tensor_e2e)
