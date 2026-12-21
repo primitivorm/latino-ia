@@ -1,0 +1,533 @@
+# Plan de trabajo — Infraestructura de IA en Latino (PLAN_IA.md)
+
+## Estado
+
+**IA1 completada** (andamiaje, errores recuperables y memoria de bloques
+grandes). Las fases **IA2–IA4** son habilitadores obligatorios del lenguaje y
+del runtime y siguen pendientes; las fases **IA5–IA11** construyen el núcleo de
+IA encima de ellos. No empezar IA5 antes de cerrar el gate G0 (ver "Orden de
+implementación y gates"). El detalle de lo implementado y verificado en IA1
+está al final de su sección.
+
+## Contexto
+
+El objetivo es construir una infraestructura de IA (entrenamiento, datos,
+inferencia y servicio) cuyo código de alto nivel esté escrito en Latino, con
+los kernels numéricos y de E/S en librerías nativas del runtime y, cuando
+aporte valor, detrás de `externo`/`inseguro`.
+
+Latino ya tiene piezas que habilitan el plan:
+
+- Dos backends (C y LLVM, con LLVM como default cuando está compilado) y REPL
+  sobre JIT; el ABI del runtime se deriva con Clang desde
+  `tools/abi_probe.c` (`generated/runtime_abi.ll`), no se reconstruye a mano.
+- FFI al estilo de Rust (`externo`/`inseguro`) con tipos de ancho fijo
+  (`entero8..64`, `natural8..64`) y punteros opacos (`LAT_PUNTERO`).
+- Hilos nativos (`hilo`/`esperar`/`bloquear` y librería `hilos`), excepciones
+  `intentar`/`atrapar`/`finalmente`, módulos (`exportar`/`importar`),
+  POO, genéricos (borrado en runtime), macros y manejador de paquetes.
+- Type checking gradual opcional y `arreglo` multidimensional tipado.
+
+Pero hoy hay brechas reales que impiden hacer IA seria solo con el lenguaje:
+
+1. **No hay buffers numéricos contiguos sin boxeo.** `LatValor` es una unión
+   etiquetada y `LatArreglo` guarda `LatValor* datos`: un `arreglo` de
+   `numero` es un arreglo de valores dinámicos, no de `double`/`float`
+   contiguos. No sirve para pesos, matrices ni token IDs.
+2. **No hay tipos binarios.** `archivo` es de texto: `archivo.leer` devuelve
+   `lat_cadena` (con terminación en NUL) y no existe un tipo de bytes con
+   longitud arbitraria, vista por rango ni `mmap`.
+3. **La memoria de bloques es dinámica y genérica.** El runtime registra
+   cada bloque en `g_registro` y barre en `lat_recoger` al final de
+   sentencias de nivel superior. Un tensor grande debe ser **un** bloque
+   registrado (cabecera + buffer crudo), no millones de `LatValor`; y sus
+   vistas deben mantener vivo al propietario.
+4. **No hay enteros de primera clase en el lenguaje.** `numero` es `double`;
+   los enteros de ancho fijo solo existen como tipos FFI. Los índices y
+   tamaños de la API de IA deben validarse en la frontera (naturales,
+   finitos, sin fracción, sin desbordar `size_t`).
+5. **Las librerías nuevas tocan varios puntos del compilador.** El nombre de
+   cada librería está listado en `src/analizador_semantico.cpp` (`esLibreria`),
+   `src/compiler.cpp` y `src/compiler_llvm.cpp`; además hay que agregar las
+   fuentes a `latino_runtime`/`latino_runtime_estatico` en `CMakeLists.txt` y
+   referenciar cada función en `tools/abi_probe.c` para el backend LLVM.
+6. **El invocador compila todas las librerías siempre.** `invocador_c.cpp`
+   recorre `runtime/libs/*.c` completo para cada ejecutable; sumar librerías
+   pesadas de IA encarecería la compilación de *cualquier* programa Latino.
+7. **No hay resolución de dependencias de paquetes.** `src/manifiesto.cpp`
+   rechaza explícitamente `dependencias` en v1.
+8. **No hay serialización de pesos, tokenizer, autodiff ni inferencia.** Todo
+   eso se construye en este plan.
+
+## Objetivo y alcance
+
+Construir primero los habilitadores del lenguaje/runtime y después un stack
+de IA mínimo pero real:
+
+1. Runtime con tipos nativos de **bytes** y **tensor**, errores recuperables,
+   memoria de buffers grandes y soporte de hilos/SIMD/BLAS para kernels.
+2. Serialización de pesos (`safetensors`, checkpoints propios y, más tarde,
+   GGUF), autodiff, capas, optimizadores y tokenizer.
+3. Entrenamiento de un MLP y de un transformer pequeño desde cero, con
+   checkpoints reproducibles.
+4. Inferencia de un transformer propio y, en IA10, de pesos abiertos
+   compatibles con GGUF/Llama (subconjunto F32/F16/Q8_0).
+5. Servicio HTTP mínimo, dependencias locales de paquetes y rendimiento
+   (BLAS/SIMD/hilos) en fases posteriores.
+
+No es objetivo de v1 entrenar modelos de frontera ni reimplementar kernels
+GPU/BLAS desde cero. La vía oficial es: **orquestación y modelo en Latino;
+cómputo pesado en C/FFI**.
+
+## Decisiones de diseño
+
+1. **Kernels nativos, orquestación en Latino.** Las operaciones que recorren
+   millones de elementos viven en `runtime/libs/*.c` (o en bibliotecas
+   externas llamadas por FFI). Los módulos `.lat` de IA orquestan grafos,
+   capas, datasets, entrenamiento e inferencia. No se escriben bucles
+   elementales de tensor en Latino.
+2. **Nuevos tipos runtime `LAT_BYTES` y `LAT_TENSOR`.** Cada instancia es un
+   único bloque registrado en el GC; el buffer de datos crudo queda fuera del
+   arreglo de `LatValor` y no se marca elemento por elemento. `LatValor` gana
+   miembros `bytes`/`tensor` y `tipo()`/`escribir`/`acadena` los reconocen.
+3. **Vistas con cadena de propiedad.** `rebanar`, `transponer` y `remodelar`
+   devuelven vistas que apuntan a los datos del tensor base y lo mantienen
+   vivo: `marcar_valor` marca el tensor y su `base` recursivamente; al liberar
+   por barrido, solo el propietario libera el buffer crudo. Las vistas nunca
+   liberan datos ajenos.
+4. **Tipos de tensor `f32`, `f64`, `i32`, `i64`.** Aritmética y `matmul` en
+   v1 soportan `f32`/`f64`; `i32`/`i64` se usan para tokens, máscaras e
+   índices. No se agrega un tipo escalar entero nuevo al lenguaje en v1:
+   `numero` (`double`) representa índices exactos hasta 2^53; la frontera
+   nativa valida y convierte a `size_t`/`int64_t` y devuelve `numero`. Los
+   `entero64`/`natural64` de FFI siguen disponibles para llamadas externas.
+5. **Errores recuperables, no `abort()`/`exit()`.** Las nuevas librerías
+   validan forma, tipo, rango, tamaño y memoria y lanzan una excepción
+   capturable con `lat_lanzar_error(...)` (implementada con `lat_lanzar`), de
+   modo que `intentar ... atrapar (e)` la capture en ambos backends y el REPL
+   pueda recuperarse. Cualquier recurso nativo temporal se libera *antes* de
+   lanzar (nada de `longjmp` con `malloc` pendiente).
+6. **Contrato de hilos.** Los `hilo` de Latino sirven para orquestación y
+   carga de datos. Los kernels nativos pueden usar sus propios hilos (C11/
+   pthread/Win32, OpenMP o BLAS multihilo) **solo** sobre buffers crudos y
+   nunca pueden tocar `LatValor`, el GC ni `lat_lanzar` desde un hilo
+   trabajador. El hilo Latino publica los resultados al volver.
+7. **FFI y puente de punteros.** Para aceleradores y bibliotecas planas
+   (CBLAS/cuBLAS/ggml) se expone `tensor.direccion(t)` y
+   `binario.direccion(b)` como `LAT_PUNTERO`, documentado como inseguro y con
+   validez supeditada a la vida del tensor/bytes. Los kernels complejos que
+   necesiten structs por valor o callbacks se envuelven en una librería C
+   nativa del proyecto en vez de forzar a `externo`.
+8. **Carga selectiva de librerías.** El análisis semántico registrará qué
+   librerías estándar usa cada programa y el invocador compilará solo
+   `latino.c` más esas librerías. Así `tensor`, `serializacion` o `tokenizador`
+   no encarecen los programas que no las usan. El runtime JIT estático seguirá
+   incluyendo todas las disponibles.
+9. **Sin especialización de tipos del compilador en v1.** El boxing de
+   `LatValor` no se optimiza a nivel de codegen ahora: el rendimiento se
+   resuelve sacando el bucle por elemento a C. Si los benchmarks de IA muestran
+   que la orquestación en Latino es un cuello de botella, se abrirá un plan
+   aparte de fast-path numérico (arreglos numéricos sin boxeo/enteros nativos).
+10. **Compatibilidad total con lo existente.** Las librerías actuales no
+    cambian de comportamiento; `archivo` sigue siendo de texto y se agrega
+    `binario` como librería aparte. Todo se verifica en backend C y LLVM, y
+    en REPL/JIT cuando aplique.
+
+## Arquitectura
+
+```
+programa .lat (modelo, entrenamiento, datos, serving)
+   │
+   ├── biblioteca/ia/*.lat      (Latinos puros: autodif, capas, perdidas,
+   │                             optimizadores, tokenizador, transformer, llama)
+   │
+   └── runtime/libs nativas (C, API lat_<lib>_<fn>)
+         ├── binario       bytes, archivos binarios, mmap, enteros LE
+         ├── tensor        buffers f32/f64/i32/i64, vistas, ops, matmul, BLAS opcional
+         ├── ia            RNG con semilla, permutaciones, config de hilos
+         ├── serializacion safetensors, checkpoint, (IA10) GGUF
+         ├── tokenizador   BPE byte-level en C (IA7)
+         └── http          servidor HTTP/1.1 mínimo (IA11)
+               │
+               └── FFI opcional: BLAS/OpenBLAS, más adelante CUBLAS/ggml
+```
+
+## Contrato runtime que hay que respetar (IA1–IA4)
+
+- Un bloque nuevo del runtime debe implementar, en `runtime/latino.c`:
+  `marcar_valor` (si contiene hijos), `liberar_bloque_shallow`,
+  `lat_valor_retener`/`lat_valor_liberar` cuando aplique, y el nombre en
+  `lat_tipo`/impresión. Para `LAT_TENSOR`, marcar incluye la cadena de `base`.
+- Cada función pública nueva debe estar referenciada en `tools/abi_probe.c`
+  (`#include "libs/<lib>.h"` y `(void)lat_<lib>_<fn>;`) para que
+  `generated/runtime_abi.ll` y el backend LLVM la conozcan.
+- Toda librería nueva se agrega a `latino_runtime` y
+  `latino_runtime_estatico` en `CMakeLists.txt`; el glob de cabeceras
+  `LATINO_RUNTIME_ABI_HEADERS` requiere re-ejecutar CMake.
+- Validar tamaños con multiplicación/desbordamiento comprobados; rechazar
+  `NaN`/infinito/negativos/fracciones donde se espere un tamaño o índice.
+- Alineación de buffers de datos: 64 bytes.
+
+## Fases
+
+### Bloque A — Habilitadores del lenguaje y runtime (IA1–IA4)
+
+#### IA1 — Andamiaje, errores recuperables y memoria de bloques grandes
+
+- Agregar en `runtime/latino.c/.h` los helpers internos reutilizables:
+  - `lat_lanzar_error(const char *formato, ...)`: construye una cadena
+    (liberada antes de lanzar) y llama a `lat_lanzar` con un `LatValor` cadena.
+  - `lat_numero_a_tamanio(LatValor v, const char *contexto)`: valida número
+    finito, no negativo, sin parte fraccionaria, dentro de `size_t`.
+  - `lat_tamanio_multiplicar(size_t a, size_t b, ...)`: multiplicación con
+    detección de desbordamiento.
+  - asignador alineado (`lat_memoria_alineada_*`) con liberación simétrica.
+  - helpers para registrar un bloque nuevo y no duplicar el patrón de
+    `g_registro`.
+- Reservar/implementar los enums `LAT_BLOQUE_BYTES`/`LAT_BLOQUE_TENSOR` y
+  `LAT_BYTES`/`LAT_TENSOR` cuando lleguen IA2/IA3; dejar el patrón y las
+  pruebas de humo listas en esta fase.
+- Documentar y fijar el contrato de errores e hilos de arriba (decisiones 5 y
+  6) en el plan y en los comentarios del runtime.
+- Pruebas: `tests/test_runtime_ia_base.cpp` (validación de tamaños,
+  alineación, error capturable desde una función nativa); E2E
+  `intentar ... atrapar` con un error lanzado por una librería nueva, en C,
+  LLVM y REPL. Valgrind: 0 fugas.
+
+**Estado IA1 (completada):**
+
+- `runtime/latino.h/.c`: implementados `lat_lanzar_error` (formatea con
+  `vsnprintf` en un buffer temporal que se libera antes de `lat_lanzar` y
+  entrega un bloque cadena registrado en el GC), `lat_numero_a_tamanio`
+  (rechaza no número, no finito, negativo, fraccionario y fuera de `size_t`),
+  `lat_tamanio_multiplicar` (comprueba desbordamiento), asignador alineado a
+  64 bytes (`_aligned_malloc`/`_aligned_free` en Windows, `posix_memalign`/
+  `free` en Unix) y `lat_bloque_nuevo` (reserva a cero + registro en el GC;
+  `cadena_bloque_nuevo` ya lo usa). El contrato de errores y de hilos quedó
+  fijado en las decisiones 5/6 y en los comentarios de `latino.h`/`ia.h`.
+- Librería nueva `runtime/libs/ia.{h,c}` con la porción mínima de IA1:
+  `ia.semilla(n)` valida la semilla con `lat_numero_a_tamanio` y lanza un
+  error capturable si no es un entero no negativo; registrada en el analizador
+  semántico, ambos codegens, `latino_runtime`/`latino_runtime_estatico`,
+  `tools/abi_probe.c` y `tools/valgrind.sh`. IA3 completa el RNG, las
+  permutaciones y la configuración de hilos.
+- Pruebas: `tests/test_runtime_ia_base.cpp` (52 comprobaciones),
+  `tests/test_ia_base_e2e.cpp` (variantes C y `_llvm`), `ejemplos/ia_base.lat`
+  (E2E) y el caso `error_nativo_ia` en `tests/test_repl_e2e.cpp`.
+- Hallazgo y corrección en el JIT de Windows x64: `longjmp` (usado por
+  `intentar/atrapar` y por la barrera del REPL) desenrolla con `RtlUnwindEx`,
+  que necesita las entradas `.pdata` registradas como tabla de funciones. El
+  `RTDyldMemoryManager` de LLVM no las registra en COFF, así que una excepción
+  que atravesaba una función JIT intermedia terminaba con
+  `STATUS_BAD_FUNCTION_TABLE` (-1073741569). `src/sesion_jit.cpp` ahora usa un
+  `SectionMemoryManager` propio que reproduce la `ImageBase` de
+  `RuntimeDyldCOFFX86_64` (menor dirección de sección cargada), ordena
+  `.pdata` por `BeginAddress` y llama a `RtlAddFunctionTable`; al desregistrar
+  usa `RtlDeleteFunctionTable`. Cubre tanto `--jit` como el REPL (ambos pasan
+  por `SesionJit`).
+- Valgrind (Ubuntu 24.04 en WSL, build C `Debug`): `ia_base` y la lista curada
+  de `tools/valgrind.sh` (12/12 ejecuciones) sin fugas (`definite`/`indirect`
+  = 0 bytes) ni errores de memoria.
+- `ctest` completo en serie en `build-llvm/` (LLVM 18.1 real, con variantes
+  `_llvm`): **186/186 en verde** (4682.59 s).
+- `ctest` completo en serie en `build/` (backend C): **106/106 en verde**, sin
+  fallos; la ejecución se repartió en dos tramos (pruebas 1–96 y 97–106) porque
+  el primer comando alcanzó el límite de 3600 s mientras corría la prueba 97.
+
+#### IA2 — `binario`: bytes, archivos binarios y mmap
+
+- Tipo `LatBytes` en `runtime/latino.h/.c`: `refs`, `uint8_t *datos`,
+  `size_t longitud`, `int propietario` (malloc/mmap/préstamo) y metadatos de
+  mapeo. Un solo bloque registrado; el buffer crudo no se escanea.
+- Librería `runtime/libs/binario.{h,c}` (prefijo `lat_binario_`):
+  - `binario.leer(ruta)` / `binario.escribir(ruta, b)` (falla con excepción
+    clara en error de E/S, no devuelve nulo silencioso).
+  - `binario.mapear(ruta)`: mapa de solo lectura con `CreateFileMapping`/
+    `MapViewOfFile` en Windows y `mmap` en Unix; fallback a lectura copiada
+    si no se puede mapear.
+  - `binario.tamanio(b)`, `binario.crear(n)`, `binario.copiar(b)`,
+    `binario.rebanar(b, inicio, largo)` (vista; conserva la propiedad).
+  - lectura/escritura little-endian: `leer_u8/u16/u32/u64`, `leer_i32/i64`,
+    `leer_f32/f64` y sus `escribir_*` con verificación de límites.
+  - conversión acotada `binario.a_cadena(b, inicio, largo)` para UTF-8 (sin
+    asumir NUL intermedio) y `binario.desde_cadena(s)`.
+  - `binario.direccion(b)` devuelve `LAT_PUNTERO` (se completa en IA4).
+- `archivo` no cambia: sigue siendo la API de texto.
+- Pruebas: `tests/test_lib_binario.cpp` + E2E; round-trip de un archivo con
+  bytes 0x00, `mmap` de un archivo grande, rebanadas, errores de rango
+  capturables, Valgrind 0 fugas, ambos backends.
+
+#### IA3 — `tensor`: tipo nativo, memoria, ops y RNG
+
+- Tipo `LatTensor` en `runtime/latino.h/.c`:
+  - `refs`, `tipo` (`LAT_TENSOR_F32/F64/I32/I64`), `grado`, `forma*`,
+    `pasos*` (en elementos), `desplazamiento`, `void *datos`,
+    `void *propietario` (buffer asignado/mapeado o nulo si es vista),
+    `LatTensor *base`, `size_t bytes`.
+  - Una entrada de registro por tensor (no por elemento). `marcar_valor`
+    marca el tensor y, recursivamente, `base`; `liberar_bloque_shallow`
+    libera `forma`/`pasos` y solo el propietario libera el buffer crudo.
+  - Validar producto de dimensiones y desbordes; buffers a 64 bytes.
+- Librería `runtime/libs/tensor.{h,c}` (prefijo `lat_tensor_`), API v1:
+  - creación: `crear(forma, tipo)`, `ceros`, `unos`, `llena`, `aleatorio`
+    (con semilla externa), `desde_lista`, `a_lista` (para depuración/pruebas).
+  - forma/datos: `forma`, `grado`, `tipo`, `tamanio`, `es_contiguo`,
+    `copiar`, `rebanar` (por eje/inicio/fin), `remodelar`, `transponer`,
+    `aplanar`, `leer`, `escribir`.
+  - operaciones: `sumar`, `restar`, `multiplicar` (elemento a elemento),
+    `multiplicar_escalar`, `negativo`, `matmul`, `suma_total`, `media`,
+    `maximo`, `minimo`, `relu`. Las activaciones y normalizaciones propias de
+    capas se agregan en IA6.
+  - broadcasting v1: escalar, misma forma y última dimensión (sesgo/fila);
+    error claro para el resto.
+  - `matmul`: kernel CPU bloqueado (`ikj`) en C, `f32`/`f64`; hook opcional
+    CBLAS (ver IA4).
+- Librería `runtime/libs/ia.{h,c}` (prefijo `lat_ia_`): `ia.semilla(n)`,
+  `ia.aleatorio()`, `ia.aleatorio_normal(media, desv)`,
+  `ia.permutacion(n)`, `ia.configurar_hilos(n)` (solo afecta a kernels
+  nativos; no al runtime GC). RNG propio determinista, compatible con hilos
+  trabajadores mediante estado local.
+- `tipo(t)` devuelve `"tensor"`; `escribir`/`acadena` muestra un resumen
+  compacto (`<tensor f32 [2, 3]>`) sin volcar millones de elementos.
+- Pruebas: `tests/test_runtime_tensor.cpp`, `tests/test_lib_tensor.cpp`,
+  `tests/test_tensor_e2e.cpp`; matmul con valores conocidos, vistas,
+  transposición/remodelado, errores de forma/tipo, determinismo con semilla,
+  Valgrind 0, C/LLVM/REPL. Medir y registrar línea base de `matmul` 512×512
+  f32 (script/ejemplo en `tools/` o `ejemplos/`).
+
+#### IA4 — Compilador, FFI, carga selectiva y build (cierre del bloque A)
+
+- Centralizar el registro de librerías nativas en
+  `include/librerias_nativas.h` (nombre canónico, alias, prefijo C) y usarlo
+  desde `src/analizador_semantico.cpp`, `src/compiler.cpp` y
+  `src/compiler_llvm.cpp`. Agregar `binario`, `tensor`, `ia` y futuras
+  (`serializacion`, `tokenizador`, `http`) sin editar tres listas a mano.
+- **Carga selectiva:** el análisis semántico anota las librerías usadas en
+  `OpcionesCompilacion`/programa; `src/invocador_c.cpp` compila solo
+  `latino.c` + las librerías usadas (siempre que el programa use el mapeo
+  `lat_<lib>_<fn>`). `runtime/libs` con `latino_runtime_estatico` sigue
+  incluyendo todo para JIT. Pruebas de que un `hola.lat` no compila `tensor.c`.
+- FFI:
+  - `tensor.direccion(t)` y `binario.direccion(b)` devuelven `LAT_PUNTERO`
+    (base + desplazamiento); documentar que solo son válidos dentro de
+    `inseguro` y mientras el objeto siga vivo.
+  - Verificar que CBLAS (`cblas_sgemm`/`cblas_dgemm`) se puede llamar tanto
+    desde la librería `tensor` como desde `externo enlazar "..."` en ambos
+    backends (C y LLVM).
+- CMake: `option(LATINO_CON_BLAS "Habilitar CBLAS" OFF)` (o detección de
+  `find_package(BLAS)`), propagar flags de enlace a `latino_runtime`,
+  `latino_runtime_estatico`, `ejecutarMsvc`/`ejecutarGnu` y el JIT; sin BLAS
+  el build por defecto no agrega dependencias externas.
+- Actualizar `tools/abi_probe.c`, `CMakeLists.txt` y
+  `tests/CMakeLists.txt` para `ia`, `tensor`, `binario`; repetir el patrón
+  con `serializacion`, `tokenizador` y `http` en sus fases.
+- **Gate G0**: `matmul` desde Latino en C, LLVM y REPL; errores capturados con
+  `intentar/atrapar`; Valgrind 0 fugas; build con y sin BLAS; `hola.lat` no
+  compila librerías de IA.
+
+### Bloque B — Núcleo de IA (IA5–IA9)
+
+#### IA5 — Serialización de pesos y checkpoints
+
+- Extender `runtime/libs/serializacion.{h,c}` (prefijo `lat_serializacion_`):
+  - `serializacion.cargar_safetensors(ruta)` → diccionario nombre → tensor
+    + metadatos (expone `serializacion.metadatos(...)`).
+  - `serializacion.guardar_safetensors(ruta, tensores, metadatos)`.
+  - `serializacion.guardar_checkpoint(ruta, tensores, estado)` y
+    `serializacion.cargar_checkpoint(ruta)` con metadatos JSON (paso,
+    hiperparámetros, semilla, versión del formato).
+  - Layout little-endian, cabecera JSON de safetensors parseada en C con
+    límites de longitud; errores de formato lanzan excepción (nunca
+    desbordan ni devuelven datos parciales).
+  - v1 carga copiando a buffers alineados; la vista cero-copia sobre `mmap`
+    queda como optimización posterior.
+  - Dtypes soportados: F32/F64/I32/I64 (y F16 convertido a F32 en carga si se
+    agrega en IA10).
+- Pruebas: `tests/test_lib_serializacion.cpp`: round-trip de todos los
+  dtypes y metadatos, archivo corrupto/truncado → error capturable, fixture
+  binario pequeño versionado en `ejemplos/datos/`; Valgrind 0; C/LLVM.
+
+#### IA6 — Autodiff, capas, pérdidas y optimizadores (MLP de punta a punta)
+
+- Añadir a `runtime/libs/tensor` los kernels de retropropagación necesarios
+  para evitar fórmulas lentas en Latino: `matmul_retro_a`, `matmul_retro_b`,
+  `relu_retro`, `softmax_retro`, `entropia_cruzada_retro`,
+  `normalizacion_capa`, `normalizacion_capa_retro`, `suma_total_retro`.
+- Módulos Latino en `biblioteca/ia/`:
+  - `autodif.lat`: grafo/tape dinámico; `variable(t)`, `requiere_gradiente`,
+    `valor`, `gradiente`, `retropropagar`, `comprobar_gradientes` (diferencias
+    finitas en f64).
+  - `capas.lat`: `Densa`, `ReLU`, `Sigmoide`, `Tanh`, `Softmax`,
+    `NormalizacionCapa`, `Secuencial`; parámetros inicializados con
+    `ia.semilla`.
+  - `perdidas.lat`: `error_cuadratico_medio`, `entropia_cruzada`.
+  - `optimizadores.lat`: `SGD` (momento opcional), `Adam`, `AdamW`;
+    actualización in-place de parámetros y recorte de gradiente.
+- Datos de prueba sintéticos generados con semilla fija (sin red) en un
+  fixture pequeño (p. ej. clasificación de 2–8 clases en `ejemplos/datos/`).
+- **Gate G1**: `ejemplos/ia_mlp.lat` entrena un MLP, la pérdida baja y la
+  exactitud supera el umbral entrenado/prueba; `comprobar_gradientes` pasa en
+  f64; guardar con IA5, recargar y obtener predicciones idénticas; C y LLVM;
+  Valgrind 0 en el caso curado.
+
+#### IA7 — Tokenizer, datasets y carga por lotes
+
+- Librería nativa `runtime/libs/tokenizador.{h,c}` (prefijo
+  `lat_tokenizador_`): BPE byte-level entrenable y serializable (vocabulario,
+  merges, tokens especiales; UTF-8 correcto en pre-tokenización). API:
+  `nuevo`, `entrenar(corpus, tam_vocabulario)`, `codificar(texto)` (devuelve
+  tensor `i32`), `decodificar(ids)`, `guardar(ruta)`, `cargar(ruta)`.
+  Implementación en C por velocidad; la política y el uso quedan en Latino.
+- `biblioteca/ia/datos.lat`: lectura de corpus con `archivo`/`binario`,
+  tokenización, ventanas `(x, y)` de longitud fija, `lote`, barajado
+  determinista con `ia.semilla`/`ia.permutacion`, división
+  entrenamiento/validación, estadísticas. Carga paralela con `hilo` solo
+  cuando haya errores capturados por hilo y se devuelva un estado al hilo
+  principal; v1 puede ser monohilo.
+- Pruebas: round-trip de codificar/decodificar con acentos/emoji/NUL; corpus
+  pequeño versionado; formas de los lotes; determinismo de barajado; C/LLVM.
+
+#### IA8 — Transformer e motor de inferencia (modelo propio)
+
+- `biblioteca/ia/transformer.lat`: embedding de tokens y posicional,
+  atención causal multi-cabeza con caché KV, normalización (LayerNorm y/o
+  RMSNorm), MLP con activación, cabeza de proyección a vocabulario.
+  - v1 batch = 1, secuencia acotada; operaciones sobre tensores 2D/3D con
+    `matmul` y vistas; caché KV preasignada por capa.
+  - `transformer.cargar_checkpoint`/`guardar_checkpoint` (IA5).
+- `biblioteca/ia/muestreo.lat`: greedy, temperatura, top-k, top-p, penalización
+  de repetición; RNG con semilla de `ia`.
+- Pruebas: fixture diminuto de pesos y logits/IDs esperados versionado
+  (proveniente de una implementación de referencia documentada offline, no se
+  ejecuta en CI); comparar logits con tolerancia; verificar que la caché KV
+  produce el mismo resultado que recalcular la secuencia completa;
+  determinismo con la misma semilla; C/LLVM/REPL; Valgrind 0 en el caso
+  curado.
+
+#### IA9 — Entrenamiento de un transformer pequeño de punta a punta
+
+- Script/ejemplo `ejemplos/ia_entrenar_transformer.lat`: corpus textual
+  diminuto versionado, tokenizer de IA7, modelo de IA8, bucle de
+  entrenamiento con IA6 (autodiff + optimizador), evaluación en validación,
+  guardado/carga de checkpoint.
+- Retropropagación de atención y embeddings usando los kernels de IA6/IA8;
+  si el perfil muestra un cuello de botella, agregar kernels nativos
+  `_retro` específicos antes de optimizar el compilador.
+- **Gate G3**: pérdida inicial > pérdida final de forma reproducible;
+  entrenamiento reanudable desde checkpoint con la misma semilla; generación
+  de una secuencia no vacía; C y LLVM; Valgrind 0 en el caso curado.
+
+### Bloque C — Compatibilidad, servicio y ecosistema (IA10–IA11)
+
+#### IA10 — Pesos abiertos GGUF/Llama (subconjunto)
+
+- Extender `serializacion` con lector GGUF v3: cabecera, metadatos
+  (clave/tipo/valor), tabla de tensores, alineación; carga de tensores
+  F32/F16 (F16→F32 para cálculo) y, como mínimo, decuantización Q8_0
+  (opcional Q4_0).
+- `biblioteca/ia/llama.lat`: arquitectura Llama (RMSNorm, RoPE, SwiGLU,
+  atención multi-cabeza con GQA, caché KV) leyendo hiperparámetros y pesos
+  GGUF; tokenizer desde archivo JSON compatible o desde el vocabulario GGUF
+  si se implementa en el subconjunto.
+- Fixture GGUF diminuto (p. ej. 2 capas, dim. 64) versionado con logits/IDs
+  esperados; prueba opcional con un modelo real indicado por variable de
+  entorno (no se descarga en CI).
+- **Gate G4**: inferencia determinista del modelo diminuto coincide con la
+  referencia dentro de tolerancia; generación de tokens con muestreo
+  reproducible; C/LLVM; Valgrind 0.
+
+#### IA11 — Servicio, paquetes locales y rendimiento
+
+- **Servicio:** `runtime/libs/http.{h,c}` mínimo HTTP/1.1 (socket, parseo de
+  request/response, headers, body) + `biblioteca/ia/servidor.lat` con
+  endpoint de generación y JSON; v1 monohilo (una petición a la vez) hasta
+  definir el contrato de hilos con el GC. Prueba E2E con puerto efímero.
+- **Paquetes:** implementar dependencias locales en `latino.yaml`
+  (`dependencias` con rutas locales) y resolución por el manejador, para
+  empaquetar `biblioteca/ia` como paquete reutilizable; dependencias remotas
+  y registro quedan fuera de v1.
+- **Rendimiento:** activar `LATINO_CON_BLAS` en los benchmarks; matmul
+  multihilo nativo (hilos C sin tocar el runtime); vectorización/`-O3`;
+  benchmarks versionados en `tools/` con línea base de IA3 y sin regresión;
+  cuantización de inferencia (Q8/Q4 si no está en IA10) y perfilado de la
+  orquestación en Latino. GPU (CUDA/HIP) queda como plan futuro enchufable
+  por FFI/librería nativa, no como requisito de v1.
+- Documentar en README/CLAUDE.md las librerías nuevas, el contrato de
+  memoria/errores/hilos y cómo ejecutar los ejemplos de IA.
+
+## Orden de implementación y gates
+
+| Gate | Fases | Criterio para avanzar |
+|---|---|---|
+| G0 | IA1–IA4 | Runtime/tipos nuevos, errores capturables, `binario` y `tensor` funcionando en C/LLVM/REPL; matmul; Valgrind 0; carga selectiva |
+| G1 | IA5–IA6 | Safetensors/checkpoint + MLP entrenado, gradientes verificados, recarga reproducible |
+| G2 | IA7–IA8 | Tokenizer/datos + inferencia de transformer propio verificada contra fixture |
+| G3 | IA9 | Transformer pequeño entrenado de punta a punta y checkpoint reanudable |
+| G4 | IA10 | GGUF/Llama diminuto coincide con referencia |
+| G5 | IA11 | HTTP mínimo, dependencias locales y benchmarks sin regresión |
+
+Reglas de verificación:
+
+- `ctest` completo **en serie** (nunca `ctest -j`, ver CLAUDE.md) en un build
+  sin LLVM y en `build-llvm` con LLVM real; las nuevas suites E2E se
+  registran también con variante `_llvm` cuando aplique.
+- `tools/valgrind.sh` debe incluir los ejemplos curados de IA (`binario`,
+  `tensor`, `ia_mlp`, `ia_transformer`); gate: `definite` e `indirect` = 0.
+- REPL/JIT: probar `:cargar`/celdas con `tensor` y errores de forma
+  capturados; el JIT usa `latino_runtime_estatico`, que debe incluir las
+  nuevas librerías y los enlaces BLAS si están habilitados.
+- No asumir ABI de `LatValor`/nuevos tipos en LLVM: siempre derivarlo vía
+  `tools/abi_probe.c` + Clang.
+
+## Riesgos y mitigaciones
+
+| Riesgo | Mitigación |
+|---|---|
+| `LatValor`/boxing hace lento el código Latino | Todo bucle por elemento en C/BLAS; orquestación medida con benchmarks; no escribir ops de tensor en `.lat`; plan futuro de fast-path solo si los datos lo exigen |
+| Ciclos de vida rotos en vistas rebaneadas/mapeadas | Regla de propiedad única (`base`), marcar cadena completa, pruebas de GC y Valgrind; v1 puede copiar en `rebanar` si aparece un fallo, optimizar después |
+| `longjmp` con recursos nativos pendientes | Validar y liberar antes de llamar a `lat_lanzar_error`; probar errores dentro de `intentar` en ambos backends |
+| Hilos nativos tocan el GC/runtime | Kernel nativo solo sobre buffers crudos; documentado y verificado por diseño; JIT/GC no se invoca desde hilos trabajadores |
+| ABI LLVM desincronizado al agregar tipos/funciones | `abi_probe.c` como única fuente; ejecutar `test_codegen_llvm` y REPL en cada fase |
+| Aumento de tiempo de compilación/enlace por librerías IA | Carga selectiva de librerías (IA4); MEDIR `runtime_abi.ll` y tamaño de ejecutables; BLAS opcional apagado por defecto |
+| Formatos binarios maliciosos/corruptos | Validar longitudes, alineación, límites y desbordes; lanzar excepción; fixtures truncados/corruptos en pruebas |
+| Alcance desbordado (LLM grande, GPU, entrenamiento distribuido) | V1 con modelos diminutos y fixtures versionados; GPU/registro remoto/distribuido explícitamente fuera de alcance |
+
+## Fuera de alcance de v1
+
+- Entrenamiento de modelos de frontera, entrenamiento distribuido y ajuste
+  fino a gran escala.
+- Kernels GPU/CUDA propios, TensorRT/ROCm, cuantización avanzada más allá de
+  lo indicado.
+- Reescritura de BLAS o de llama.cpp; interoperabilidad con Python/NumPy en
+  runtime.
+- Structs/uniones C por valor, callbacks nativos y convenciones de llamada
+  no nativas en `externo`.
+- Sobrecarga de operadores, indexación `t[i]` o sintaxis nativa de tensores;
+  en v1 se usa la API `tensor.*`.
+- Especialización de tipos/unboxing de `LatValor`, enteros nativos y
+  optimizador de bucles en el compilador.
+- Registro remoto de paquetes y resolución de dependencias de red.
+- Formato GGUF con todos los tipos de cuantización; solo el subconjunto
+  mínimo probado por fixtures.
+
+## Checklist de integración de una librería nativa nueva
+
+1. Crear `runtime/libs/<lib>.h` y `.c`; todas las funciones públicas en
+   español con prefijo `lat_<lib>_`, recibiendo/retornando `LatValor` o
+   tipos primitivos FFI.
+2. Implementar casos de `LAT_BYTES`/`LAT_TENSOR` en `marcar_valor`,
+   `liberar_bloque_shallow`, `lat_valor_retener`/`lat_valor_liberar`,
+   impresión y `tipo()` según corresponda.
+3. Registrar la librería (nombre canónico + alias) en
+   `include/librerias_nativas.h` (desde IA4; en IA1–IA3, en las listas
+   existentes de semántico y ambos codegens).
+4. Agregar `.c` a `latino_runtime` y `latino_runtime_estatico` en
+   `CMakeLists.txt`; re-ejecutar CMake si cambian cabeceras.
+5. Agregar `#include "libs/<lib>.h"` y una referencia `(void)lat_<lib>_<fn>;`
+   por cada función pública en `tools/abi_probe.c`.
+6. Agregar pruebas unitarias/E2E en `tests/CMakeLists.txt` (con variante
+   `_llvm` si es E2E), ejemplos en `ejemplos/` y casos curados en
+   `tools/valgrind.sh`.
+7. Si requiere enlaces extra (BLAS, etc.), propagar flags a
+   `ejecutarMsvc`/`ejecutarGnu`, a `latino_runtime_estatico` y a los
+   ejecutables generados.

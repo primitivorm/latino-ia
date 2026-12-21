@@ -10,14 +10,17 @@
 #include "libs/paquete.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <math.h>
 #include <setjmp.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #ifdef _WIN32
+#include <malloc.h>
 #include <windows.h>
 #else
 #include <errno.h>
@@ -134,12 +137,24 @@ typedef struct {
     char   datos[]; /* array flexible — C99 */
 } LatCadenaBloque;
 
+/* PLAN_IA.md (IA1): helper común para reservar un bloque nuevo registrado en
+ * el GC. Se deja junto a los bloques del runtime para que las librerías de IA
+ * no dupliquen el patrón malloc + lat_registro_registrar. */
+void* lat_bloque_nuevo(size_t bytes, LatBloqueTipo tipo) {
+    if (bytes == 0) bytes = 1;
+    void* ptr = calloc(1, bytes);
+    if (!ptr) return NULL;
+    lat_registro_registrar(ptr, tipo);
+    return ptr;
+}
+
 /* Crea un bloque a partir de un buffer ya procesado de longitud len. */
 static LatCadenaBloque* cadena_bloque_nuevo(const char* buf, size_t len) {
-    LatCadenaBloque* b = (LatCadenaBloque*)malloc(sizeof(LatCadenaBloque) + len + 1);
+    if (len > (size_t)-1 - sizeof(LatCadenaBloque) - 1) return NULL;
+    LatCadenaBloque* b = (LatCadenaBloque*)lat_bloque_nuevo(
+        sizeof(LatCadenaBloque) + len + 1, LAT_BLOQUE_CADENA);
     if (!b) return NULL;
     b->refs = 1;
-    lat_registro_registrar(b, LAT_BLOQUE_CADENA);
     memcpy(b->datos, buf, len + 1);
     return b;
 }
@@ -652,6 +667,109 @@ void lat_lanzar(LatValor valor) {
     longjmp(g_excepcion_buf[indice], 1);
 }
 #pragma optimize("", on)
+
+/* PLAN_IA.md (IA1): errores recuperables y validación de tamaños/índices.
+ * Los mensajes se construyen con vsnprintf y se copian a un bloque cadena
+ * normal del GC (sin interpretar escapes como lat_cadena). El buffer temporal
+ * de formato se libera antes de llamar a lat_lanzar para no dejarlo pendiente
+ * si longjmp abandona esta función. */
+void lat_lanzar_error(const char *formato, ...) {
+    if (!formato) formato = "error nativo";
+
+    va_list args;
+    va_start(args, formato);
+    va_list copia;
+    va_copy(copia, args);
+    int n = vsnprintf(NULL, 0, formato, copia);
+    va_end(copia);
+    if (n < 0) {
+        va_end(args);
+        lat_fatal("no se pudo formatear un mensaje de error nativo");
+        return;
+    }
+
+    size_t len = (size_t)n;
+    char* mensaje = (char*)malloc(len + 1);
+    if (!mensaje) {
+        va_end(args);
+        lat_fatal("memoria insuficiente al construir un mensaje de error nativo");
+        return;
+    }
+    vsnprintf(mensaje, len + 1, formato, args);
+    va_end(args);
+
+    LatCadenaBloque* b = cadena_bloque_nuevo(mensaje, len);
+    free(mensaje);
+    if (!b) {
+        lat_fatal("memoria insuficiente al registrar un mensaje de error nativo");
+        return;
+    }
+
+    LatValor valor;
+    valor.tipo = LAT_CADENA;
+    valor.como.cadena = b->datos;
+    lat_lanzar(valor);
+}
+
+size_t lat_numero_a_tamanio(LatValor v, const char *contexto) {
+    const char* ctx = (contexto && *contexto) ? contexto : "tamaño";
+    if (v.tipo != LAT_NUMERO) {
+        lat_lanzar_error("%s: se esperaba un número entero no negativo", ctx);
+        return 0;
+    }
+    double n = v.como.numero;
+    if (!isfinite(n)) {
+        lat_lanzar_error("%s: se esperaba un número finito", ctx);
+        return 0;
+    }
+    if (n < 0.0) {
+        lat_lanzar_error("%s: no se admiten valores negativos", ctx);
+        return 0;
+    }
+    if (trunc(n) != n) {
+        lat_lanzar_error("%s: se esperaba un número entero", ctx);
+        return 0;
+    }
+    /* El mayor entero exacto representable en size_t es 2^bits - 1. Como
+     * `n` ya es un entero exacto en double, basta comprobar n < 2^bits
+     * (ldexp evita redondeos al comparar con SIZE_MAX en plataformas de 64). */
+    double limite = ldexp(1.0, (int)(sizeof(size_t) * CHAR_BIT));
+    if (!(n < limite)) {
+        lat_lanzar_error("%s: el valor es demasiado grande para un tamaño nativo", ctx);
+        return 0;
+    }
+    return (size_t)n;
+}
+
+size_t lat_tamanio_multiplicar(size_t a, size_t b, const char *contexto) {
+    const char* ctx = (contexto && *contexto) ? contexto : "tamaño";
+    if (a != 0 && b > ((size_t)-1) / a) {
+        lat_lanzar_error("%s: el tamaño solicitado desborda size_t", ctx);
+        return 0;
+    }
+    return a * b;
+}
+
+void* lat_memoria_alineada_reservar(size_t bytes) {
+    if (bytes == 0) bytes = 1;
+#ifdef _WIN32
+    return _aligned_malloc(bytes, LAT_ALINEACION_MEMORIA);
+#else
+    void* ptr = NULL;
+    if (posix_memalign(&ptr, LAT_ALINEACION_MEMORIA, bytes) != 0)
+        return NULL;
+    return ptr;
+#endif
+}
+
+void lat_memoria_alineada_liberar(void* ptr) {
+    if (!ptr) return;
+#ifdef _WIN32
+    _aligned_free(ptr);
+#else
+    free(ptr);
+#endif
+}
 
 /* PLAN_HILOS: el GC es global; todas las API públicas que lo tocan adquieren
  * este mutex. Las funciones que lo toman no se anidan entre sí (lat_recoger

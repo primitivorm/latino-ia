@@ -249,6 +249,19 @@ int main(int argc, char** argv) {
          "x\n"
          "1 + 1\n",
          nullptr, "2\n", "Error", 0},
+        // PLAN_IA.md (IA1): una excepción lanzada por una librería nativa nueva
+        // se captura dentro de la celda y la sesión del REPL sigue viva.
+        {"error_nativo_ia",
+         "incluir \"ia\"\n"
+         "intentar\n"
+         "    ia.semilla(-1)\n"
+         "atrapar (e)\n"
+         "    escribir(\"Capturado: \" .. e)\n"
+         "fin\n"
+         "ia.semilla(7)\n"
+         "1 + 1\n",
+         "Capturado: ia.semilla: no se admiten valores negativos\n2\n",
+         nullptr, nullptr, 0},
     };
 
     for (const Caso& caso : casos) ejecutar(caso, latino, dir);
