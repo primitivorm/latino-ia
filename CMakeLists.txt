@@ -96,6 +96,79 @@ if(LATINO_LLVM_BACKEND)
   add_custom_target(latino_runtime_abi DEPENDS "${LATINO_RUNTIME_ABI_LL}")
 endif()
 
+# PLAN_IA.md (IA4): CBLAS opcional para `tensor.matmul` (OpenBLAS/BLAS).
+# Apagado por defecto: sin esta opción el build no busca ni enlaza ninguna
+# biblioteca externa y `tensor.c` usa su kernel C propio. Con ON se exige
+# `cblas.h` + biblioteca (openblas/cblas/blas) y se propaga el define
+# LATINO_CON_BLAS, el include y el enlace a:
+#   - latino_runtime / latino_runtime_estatico (JIT/REPL),
+#   - los ejecutables generados por invocador_c.cpp (MSVC y GNU/Clang),
+#   - las suites que compilan tensor.c directamente.
+option(LATINO_CON_BLAS "Habilitar CBLAS (OpenBLAS/BLAS) en la librería tensor" OFF)
+set(LATINO_BLAS_ACTIVA 0)
+set(LATINO_BLAS_INCLUDE_DIR "")
+set(LATINO_BLAS_LIBRARY "")
+set(LATINO_BLAS_LIB_DIR "")
+set(LATINO_BLAS_NOMBRE_ENLACE "")
+set(LATINO_BLAS_DLL "")
+if(LATINO_CON_BLAS)
+  find_path(LATINO_CBLAS_INCLUDE_DIR
+    NAMES cblas.h
+    PATH_SUFFIXES openblas include/openblas)
+  find_library(LATINO_CBLAS_LIBRARY
+    NAMES openblas cblas blas
+    PATH_SUFFIXES lib lib64)
+  if(NOT LATINO_CBLAS_INCLUDE_DIR OR NOT LATINO_CBLAS_LIBRARY)
+    message(FATAL_ERROR
+      "LATINO_CON_BLAS=ON pero no se encontró CBLAS (cblas.h: "
+      "${LATINO_CBLAS_INCLUDE_DIR}; biblioteca: ${LATINO_CBLAS_LIBRARY}). "
+      "Instale OpenBLAS (p. ej. vcpkg install openblas) o configure con "
+      "-DLATINO_CON_BLAS=OFF.")
+  endif()
+  set(LATINO_BLAS_ACTIVA 1)
+  set(LATINO_BLAS_INCLUDE_DIR "${LATINO_CBLAS_INCLUDE_DIR}")
+  set(LATINO_BLAS_LIBRARY "${LATINO_CBLAS_LIBRARY}")
+  get_filename_component(LATINO_BLAS_LIB_DIR "${LATINO_CBLAS_LIBRARY}" DIRECTORY)
+  get_filename_component(_latino_blas_archivo "${LATINO_CBLAS_LIBRARY}" NAME)
+  string(REGEX REPLACE "^lib" "" LATINO_BLAS_NOMBRE_ENLACE "${_latino_blas_archivo}")
+  string(REGEX REPLACE "\\.(lib|a|so(\\..*)?|dylib)$" "" LATINO_BLAS_NOMBRE_ENLACE
+         "${LATINO_BLAS_NOMBRE_ENLACE}")
+  if(WIN32)
+    get_filename_component(_latino_blas_prefijo "${LATINO_BLAS_LIB_DIR}/.." ABSOLUTE)
+    find_file(LATINO_BLAS_DLL
+      NAMES ${LATINO_BLAS_NOMBRE_ENLACE}.dll lib${LATINO_BLAS_NOMBRE_ENLACE}.dll
+      PATHS "${_latino_blas_prefijo}/bin"
+      NO_DEFAULT_PATH)
+    if(NOT LATINO_BLAS_DLL)
+      file(GLOB _latino_blas_dlls
+        "${_latino_blas_prefijo}/bin/*${LATINO_BLAS_NOMBRE_ENLACE}*.dll")
+      if(_latino_blas_dlls)
+        list(GET _latino_blas_dlls 0 LATINO_BLAS_DLL)
+      endif()
+    endif()
+    if(LATINO_BLAS_DLL MATCHES "-NOTFOUND$")
+      set(LATINO_BLAS_DLL "")
+    endif()
+  endif()
+  add_library(latino_blas INTERFACE)
+  target_compile_definitions(latino_blas INTERFACE LATINO_CON_BLAS=1)
+  target_include_directories(latino_blas INTERFACE "${LATINO_BLAS_INCLUDE_DIR}")
+  target_link_libraries(latino_blas INTERFACE "${LATINO_BLAS_LIBRARY}")
+  message(STATUS "CBLAS habilitado: include=${LATINO_BLAS_INCLUDE_DIR}; "
+                 "lib=${LATINO_BLAS_LIBRARY}; dll=${LATINO_BLAS_DLL}")
+endif()
+
+# Copia la DLL de BLAS junto a un ejecutable de este build (solo Windows y
+# solo si LATINO_CON_BLAS está activo), para que el cargador la encuentre.
+function(latino_copiar_dll_blas target)
+  if(WIN32 AND LATINO_BLAS_ACTIVA AND LATINO_BLAS_DLL)
+    add_custom_command(TARGET ${target} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+              "${LATINO_BLAS_DLL}" "$<TARGET_FILE_DIR:${target}>"
+      COMMENT "Copiando DLL de BLAS junto a ${target}")
+  endif()
+endfunction()
+
 # Fase L10 (ver input/PLAN_LLVM.md, Decisión 4): modo --jit. El runtime +
 # las 7 bibliotecas se compilan como biblioteca dinámica y se enlazan con
 # latino.exe (ver src/CMakeLists.txt) -- distinto del uso normal, donde
@@ -144,6 +217,9 @@ if(LATINO_LLVM_BACKEND)
     runtime/libs/sis.c
     runtime/libs/tensor.c)
   target_include_directories(latino_runtime_estatico PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/runtime)
+  if(TARGET latino_blas)
+    target_link_libraries(latino_runtime_estatico PUBLIC latino_blas)
+  endif()
   if(NOT WIN32)
     target_link_libraries(latino_runtime_estatico PUBLIC Threads::Threads)
   endif()
@@ -172,6 +248,9 @@ add_library(latino_runtime STATIC
   runtime/libs/sis.c
   runtime/libs/tensor.c)
 target_include_directories(latino_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/runtime)
+if(TARGET latino_blas)
+  target_link_libraries(latino_runtime PUBLIC latino_blas)
+endif()
 if(NOT WIN32)
   target_link_libraries(latino_runtime PUBLIC Threads::Threads)
 endif()

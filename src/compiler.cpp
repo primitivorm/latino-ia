@@ -6,6 +6,7 @@
 #include <functional>
 
 #include "fn_binaria.h"
+#include "librerias_nativas.h"
 
 namespace {
 
@@ -29,6 +30,7 @@ const char* tipoALatTipo(TipoAnotado t) {
 const char* tipoFFIaC(TipoFFI t) {
     switch (t) {
         case TipoFFI::Numero:    return "double";
+        case TipoFFI::Real32:    return "float";
         case TipoFFI::Logico:    return "int";
         case TipoFFI::Cadena:    return "const char*";
         case TipoFFI::Nulo:      return "void";
@@ -932,17 +934,9 @@ std::string GeneradorC::genLlamada(Llamada* ll) {
                 return "lat_nulo()";
             }
 
-            static const char* LIBS[] = {
-                "cadena", "lista", "dic", "diccionario", "mate", "sis", "archivo", "paquete",
-                "hilos", "ia", "binario", "tensor", nullptr
-            };
-            bool esLib = false;
-            for (int i = 0; LIBS[i]; i++)
-                if (obj->nombre == LIBS[i]) { esLib = true; break; }
+            const std::string lib = nombreCanonicoLibreria(obj->nombre);
 
-            if (esLib) {
-                // "diccionario" es un alias de la librería "dic".
-                const std::string lib = (obj->nombre == "diccionario") ? "dic" : obj->nombre;
+            if (!lib.empty()) {
                 libsUsadas.insert(lib);
                 const std::string& fn  = am->miembro;
 
@@ -1090,6 +1084,7 @@ std::string GeneradorC::genArgumentoFFI(Expresion* arg, TipoFFI tipo,
         case TipoFFI::Logico: return verificado + ".como.logico";
         case TipoFFI::Cadena: return verificado + ".como.cadena";
         case TipoFFI::Numero: return verificado + ".como.numero";
+        case TipoFFI::Real32: return "((float)" + verificado + ".como.numero)";
         default:
             // Entero8/16/32/64, Natural8/16/32/64: LAT_NUMERO comparte
             // storage double; el ancho C exacto se aplica con el cast.
@@ -1155,8 +1150,10 @@ void GeneradorC::genSentenciaImpl(Sentencia* s) {
     if (auto* inc = dynamic_cast<Incluir*>(s)) {
         const std::string& mod = inc->modulo;
         // Solo agregar a libsUsadas si no termina en ".lat"
-        if (mod.size() < 4 || mod.substr(mod.size() - 4) != ".lat")
-            libsUsadas.insert(mod == "diccionario" ? "dic" : mod);
+        if (mod.size() < 4 || mod.substr(mod.size() - 4) != ".lat") {
+            const std::string canonica = nombreCanonicoLibreria(mod);
+            libsUsadas.insert(canonica.empty() ? mod : canonica);
+        }
         return;
     }
     if (auto* a = dynamic_cast<Asignacion*>(s)) {

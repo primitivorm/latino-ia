@@ -73,6 +73,7 @@ struct ParamFuncion {
 // FFI (ver tabla de tipos en PLAN_FFI.md).
 enum class TipoFFI {
     Numero,     // double            (== LAT_NUMERO)
+    Real32,     // float             (== LAT_NUMERO, se trunca/almacena como double)
     Logico,     // int (0/1)         (== LAT_LOGICO)
     Cadena,     // const char*       (== LAT_CADENA, terminada en nulo)
     Nulo,       // void, solo como tipo de retorno

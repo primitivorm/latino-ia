@@ -200,6 +200,7 @@ void lat_abi_referenciar_todo(void) {
     (void)lat_tensor_tipo;
     (void)lat_tensor_tamanio;
     (void)lat_tensor_es_contiguo;
+    (void)lat_tensor_direccion;
     (void)lat_tensor_copiar;
     (void)lat_tensor_rebanar;
     (void)lat_tensor_remodelar;

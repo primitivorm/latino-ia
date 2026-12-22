@@ -6,6 +6,10 @@
 #include "tensor.h"
 #include "ia.h"
 
+#ifdef LATINO_CON_BLAS
+#include "cblas.h"
+#endif
+
 #include <float.h>
 #include <limits.h>
 #include <math.h>
@@ -573,6 +577,13 @@ LatValor lat_tensor_es_contiguo(LatValor t_v) {
     return lat_logico(tensor_es_contiguo_flag(t));
 }
 
+LatValor lat_tensor_direccion(LatValor t_v) {
+    const char* ctx = "tensor.direccion";
+    LatTensor* t = tensor_de_valor(t_v, ctx);
+    size_t tam = tam_elemento_de_tipo(t->tipo, ctx);
+    return lat_puntero((void*)((uint8_t*)t->datos + t->desplazamiento * tam));
+}
+
 LatValor lat_tensor_copiar(LatValor t_v) {
     const char* ctx = "tensor.copiar";
     LatTensor* t = tensor_de_valor(t_v, ctx);
@@ -1014,6 +1025,32 @@ LatValor lat_tensor_matmul(LatValor a_v, LatValor b_v) {
     if (!c) return lat_nulo();
     int a_contig = tensor_es_contiguo_flag(a);
     int b_contig = tensor_es_contiguo_flag(b);
+#ifdef LATINO_CON_BLAS
+    /* PLAN_IA.md (IA4): con LATINO_CON_BLAS y operandos contiguos, el
+     * producto usa CBLAS (row-major, sin transponer). Vistas/transpuestas
+     * (no contiguas) y dimensiones fuera de INT caen al kernel propio. */
+    if (a_contig && b_contig && m > 0 && n > 0 && k > 0 &&
+        m <= (size_t)INT_MAX && n <= (size_t)INT_MAX && k <= (size_t)INT_MAX) {
+        if (a->tipo == LAT_TENSOR_F32) {
+            const float* A = (const float*)a->datos + a->desplazamiento;
+            const float* Bm = (const float*)b->datos + b->desplazamiento;
+            float* C = (float*)c->datos;
+            cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
+                        (int)m, (int)n, (int)k,
+                        1.0f, A, (int)k, Bm, (int)n,
+                        0.0f, C, (int)n);
+        } else {
+            const double* A = (const double*)a->datos + a->desplazamiento;
+            const double* Bm = (const double*)b->datos + b->desplazamiento;
+            double* C = (double*)c->datos;
+            cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
+                        (int)m, (int)n, (int)k,
+                        1.0, A, (int)k, Bm, (int)n,
+                        0.0, C, (int)n);
+        }
+        return envolver_tensor(c);
+    }
+#endif
     if (a->tipo == LAT_TENSOR_F32)
         matmul_f32(a, b, c, a_contig, b_contig);
     else

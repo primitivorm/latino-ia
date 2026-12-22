@@ -23,6 +23,7 @@
 
 #include "config.h"
 #include "fn_binaria.h"
+#include "librerias_nativas.h"
 #include "recolector_variables.h"
 
 extern "C" {
@@ -70,6 +71,7 @@ int tipoAnotadoALatTipo(TipoAnotado t) {
 llvm::Type* tipoLLVMdeFFI(TipoFFI t, llvm::LLVMContext& ctx) {
     switch (t) {
         case TipoFFI::Numero:    return llvm::Type::getDoubleTy(ctx);
+        case TipoFFI::Real32:    return llvm::Type::getFloatTy(ctx);
         case TipoFFI::Logico:    return llvm::Type::getInt32Ty(ctx);
         case TipoFFI::Cadena:    return llvm::PointerType::get(ctx, 0);
         case TipoFFI::Nulo:      return llvm::Type::getVoidTy(ctx);
@@ -496,12 +498,8 @@ llvm::Value* GeneradorLLVM::genExpr(Expresion& expr, llvm::IRBuilder<>& builder,
                     return nullptr;
                 }
 
-                static const std::set<std::string> LIBS = {
-                    "cadena", "lista", "dic", "diccionario", "mate", "sis", "archivo", "paquete",
-                    "hilos", "ia", "binario", "tensor"};
-                if (LIBS.count(obj->nombre)) {
-                    // "diccionario" es un alias de la librería "dic".
-                    const std::string lib = (obj->nombre == "diccionario") ? "dic" : obj->nombre;
+                const std::string lib = nombreCanonicoLibreria(obj->nombre);
+                if (!lib.empty()) {
                     const std::string& fn = am->miembro;
 
                     // cadena.formato es variádica (primer arg = fmt, resto = valores).
@@ -2574,6 +2572,10 @@ llvm::Value* GeneradorLLVM::genArgumentoFFI(Expresion* arg, TipoFFI tipo, const 
             return builder.CreateLoad(tipoPuntero, comoPtr, "ffi_arg_cadena");
         case TipoFFI::Numero:
             return builder.CreateLoad(builder.getDoubleTy(), comoPtr, "ffi_arg_numero");
+        case TipoFFI::Real32: {
+            llvm::Value* numero = builder.CreateLoad(builder.getDoubleTy(), comoPtr, "ffi_arg_real");
+            return builder.CreateFPTrunc(numero, builder.getFloatTy(), "ffi_arg_real32");
+        }
         default: {
             // Entero8/16/32/64, Natural8/16/32/64: LAT_NUMERO comparte
             // storage double (ver tabla de tipos FFI del plan); el ancho C
@@ -2635,7 +2637,10 @@ llvm::Value* GeneradorLLVM::genLlamadaExterna(const std::string& nombre, const I
             // en PLAN_FFI.md, igual que GeneradorC::genLlamadaExterna.
             llvm::Function* fnNumero = abi_->declarar(modulo, "lat_numero");
             llvm::Value* comoDouble = llamadaNativa;
-            if (info.tipoRetorno != TipoFFI::Numero) {
+            if (info.tipoRetorno == TipoFFI::Real32) {
+                comoDouble = builder.CreateFPExt(llamadaNativa, builder.getDoubleTy(),
+                                                  "ffi_ret_real32");
+            } else if (info.tipoRetorno != TipoFFI::Numero) {
                 comoDouble = esTipoFFINatural(info.tipoRetorno)
                                  ? builder.CreateUIToFP(llamadaNativa, builder.getDoubleTy())
                                  : builder.CreateSIToFP(llamadaNativa, builder.getDoubleTy());

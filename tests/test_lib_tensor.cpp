@@ -717,11 +717,48 @@ static void prueba_ia_rng() {
     limpiar();
 }
 
+// ---------------------------------------------------------------------------
+// Direccion (proyeccion FFI, IA4)
+// ---------------------------------------------------------------------------
+static void prueba_direccion() {
+    limpiar();
+    LatValor base = lat_tensor_desde_lista(matriz2x3(0), lat_cadena("f64"));
+    LatValor dir = lat_tensor_direccion(base);
+    CHECK(dir.tipo == LAT_PUNTERO && dir.como.puntero != nullptr,
+          "direccion devuelve LAT_PUNTERO no nulo");
+    const double* p = (const double*)dir.como.puntero;
+    CHECK(p[0] == 1.0 && p[1] == 2.0 && p[5] == 6.0,
+          "direccion del tensor contiguo es base + desplazamiento");
+
+    LatValor fila = lat_tensor_rebanar(base, lat_numero(0), lat_numero(1), lat_numero(2));
+    LatValor dirFila = lat_tensor_direccion(fila);
+    CHECK(dirFila.tipo == LAT_PUNTERO &&
+              (const double*)dirFila.como.puntero == p + 3 &&
+              ((const double*)dirFila.como.puntero)[0] == 4.0,
+          "direccion de una vista suma su desplazamiento en elementos");
+
+    LatValor f32 = lat_tensor_desde_lista(
+        lat_lista_de(2, lat_lista_de(2, lat_numero(1), lat_numero(2)),
+                     lat_lista_de(2, lat_numero(3), lat_numero(4))),
+        lat_cadena("f32"));
+    LatValor dir32 = lat_tensor_direccion(f32);
+    float* p32 = (float*)dir32.como.puntero;
+    CHECK(p32 != nullptr && p32[1] == 2.0f && p32[3] == 4.0f,
+          "direccion usa el tamano de f32");
+    p32[0] = 9.0f;
+    CHECK(lee2(f32, 0, 0) == 9.0, "escribir via direccion se refleja en el tensor");
+
+    probar_error([&] { (void)lat_tensor_direccion(lat_numero(1)); },
+                 "tensor.direccion", "direccion sobre no-tensor");
+    limpiar();
+}
+
 int main() {
     prueba_creacion_y_metadatos();
     prueba_vistas();
     prueba_operaciones();
     prueba_matmul();
+    prueba_direccion();
     prueba_reducciones();
     prueba_i32_i64_y_errores();
     prueba_ia_rng();

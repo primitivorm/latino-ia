@@ -238,6 +238,15 @@ int compilarArchivo(const OpcionesCompilacion& opciones) {
         return 2;
     }
 
+    // PLAN_IA.md (IA4): librerías nativas usadas (anotadas por el análisis
+    // semántico) para la carga selectiva de runtime/libs/*.c. principal/inicio
+    // con (argc, argv) usa lat_sis_args() del runtime `sis`, que el código
+    // generado invoca aunque el fuente no escriba `sis.*`.
+    std::vector<std::string> libreriasUsadas(semantico.libreriasUsadas().begin(),
+                                             semantico.libreriasUsadas().end());
+    if (funcionEntrada && funcionEntrada->parametros.size() == 2)
+        libreriasUsadas.push_back("sis");
+
     // Volcado del AST (depuración).
     if (modoAst) {
         ImpresorAST impresor(std::cout);
@@ -328,6 +337,10 @@ int compilarArchivo(const OpcionesCompilacion& opciones) {
         opcLlvm.perfil = opciones.perfil;
         opcLlvm.bibliotecasEnlazar.assign(generadorLlvm.bibliotecasEnlazadas().begin(),
                                           generadorLlvm.bibliotecasEnlazadas().end());
+        // PLAN_IA.md (IA4): carga selectiva también en el enlace del backend
+        // LLVM (compilarLLVMAEjecutable reenvía a OpcionesC).
+        opcLlvm.cargaSelectivaLibrerias = true;
+        opcLlvm.libreriasUsadas = libreriasUsadas;
         int codigo = compilarLLVMAEjecutable(*modulo, salidaAbs, opcLlvm);
         if (codigo != 0)
             return 1;
@@ -408,6 +421,14 @@ int compilarArchivo(const OpcionesCompilacion& opciones) {
     opc.perfil = opciones.perfil;
     opc.bibliotecasEnlazar.assign(generador.bibliotecasEnlazadas().begin(),
                                   generador.bibliotecasEnlazadas().end());
+    // PLAN_IA.md (IA4): unión de lo anotado por el semántico y lo detectado
+    // durante la generación C (mismo contrato; carga selectiva activada).
+    {
+        std::set<std::string> libs(libreriasUsadas.begin(), libreriasUsadas.end());
+        libs.insert(generador.libreriasUsadas().begin(), generador.libreriasUsadas().end());
+        opc.libreriasUsadas.assign(libs.begin(), libs.end());
+    }
+    opc.cargaSelectivaLibrerias = true;
     int codigo = compilarAEjecutable(archivoC.string(), salidaAbs, opc);
     if (codigo != 0)
         return 1;

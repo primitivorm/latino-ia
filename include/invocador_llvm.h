@@ -44,6 +44,10 @@ struct OpcionesLLVM {
     // las reenvía a OpcionesC::bibliotecasEnlazar (mismo campo que ya
     // consume el paso de enlace del backend C).
     std::vector<std::string> bibliotecasEnlazar;
+    // PLAN_IA.md (IA4): reenviados a OpcionesC (ver invocador_c.h) para la
+    // carga selectiva de runtime/libs/*.c al enlazar el ejecutable AOT.
+    bool cargaSelectivaLibrerias = false;
+    std::vector<std::string> libreriasUsadas;
 };
 
 // Emite `modulo` como objeto nativo y lo enlaza con el runtime de Latino
