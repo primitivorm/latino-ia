@@ -367,6 +367,32 @@ if(TARGET latino_blas)
   latino_copiar_dll_blas(test_lib_tensor)
 endif()
 
+# PLAN_IA.md (IA5): librería nativa `serializacion` (safetensors, metadatos,
+# checkpoints JSON+binario, fixture versionado y errores capturables).
+add_executable(test_lib_serializacion
+  test_lib_serializacion.cpp
+  ${CMAKE_SOURCE_DIR}/runtime/latino.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/archivo.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/cadena.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/dic.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/ia.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/lista.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/mate.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/paquete.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/serializacion.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/sis.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/tensor.c
+)
+target_include_directories(test_lib_serializacion PRIVATE
+  ${CMAKE_SOURCE_DIR}/runtime
+  ${CMAKE_SOURCE_DIR}/runtime/libs)
+if(TARGET latino_blas)
+  target_link_libraries(test_lib_serializacion PRIVATE latino_blas)
+  latino_copiar_dll_blas(test_lib_serializacion)
+endif()
+add_test(NAME test_lib_serializacion
+         COMMAND test_lib_serializacion "${CMAKE_SOURCE_DIR}/ejemplos/datos")
+
 # PLAN_IA.md (IA4): registro centralizado de librerías nativas y carga
 # selectiva de runtime/libs/*.c (seleccionarFuentesRuntime).
 add_executable(test_librerias_nativas
@@ -822,6 +848,31 @@ add_suite20(test_ffi_e2e)
 add_suite20(test_ia_base_e2e)
 add_suite20(test_lib_binario_e2e)
 add_suite20(test_tensor_e2e)
+# PLAN_IA.md (IA5): E2E de `serializacion` contra el fixture versionado en
+# ejemplos/datos/ y casos de round-trip/corrupción en ambos backends.
+add_executable(test_serializacion_e2e test_serializacion_e2e.cpp)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/serializacion_c")
+add_test(
+  NAME test_serializacion_e2e
+  COMMAND test_serializacion_e2e
+          $<TARGET_FILE:latino>
+          "${CMAKE_SOURCE_DIR}/runtime"
+          "${CMAKE_CURRENT_BINARY_DIR}/serializacion_c"
+          "${CMAKE_SOURCE_DIR}/ejemplos/datos"
+          c
+)
+if(LATINO_LLVM_BACKEND)
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/serializacion_llvm")
+  add_test(
+    NAME test_serializacion_e2e_llvm
+    COMMAND test_serializacion_e2e
+            $<TARGET_FILE:latino>
+            "${CMAKE_SOURCE_DIR}/runtime"
+            "${CMAKE_CURRENT_BINARY_DIR}/serializacion_llvm"
+            "${CMAKE_SOURCE_DIR}/ejemplos/datos"
+            llvm
+  )
+endif()
 # PLAN_IA.md (IA4): con CBLAS activo, FFI directa a cblas_sgemm/dgemm/sdot
 # con "externo enlazar" en ambos backends (los símbolos existen solo si el
 # build se configuró con LATINO_CON_BLAS=ON).

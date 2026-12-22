@@ -295,6 +295,26 @@ int main(int argc, char** argv) {
          "t = tensor.transponer(a)\n"
          "tensor.leer(t, [0, 1])\n",
          "50\nforma\n3\n", nullptr, nullptr, 0},
+        // PLAN_IA.md (IA5): celdas del REPL/JIT con `serializacion` en
+        // latino_runtime_estatico: guardar/cargar safetensors y error capturable
+        // sin perder el estado de la sesión.
+        {"serializacion_celdas_repl",
+         "incluir \"serializacion\"\n"
+         "incluir \"tensor\"\n"
+         "incluir \"archivo\"\n"
+         "w = tensor.desde_lista([[1, 2], [3, 4]], \"f32\")\n"
+         "serializacion.guardar_safetensors(\"_repl_ia5.safetensors\", {\"w\": w}, {\"paso\": 3})\n"
+         "p = serializacion.cargar_safetensors(\"_repl_ia5.safetensors\")\n"
+         "tensor.leer(p[\"w\"], [1, 0])\n"
+         "intentar\n"
+         "    serializacion.cargar_safetensors(\"_no_existe_repl_ia5.safetensors\")\n"
+         "atrapar (e)\n"
+         "    escribir(\"error_ckpt\")\n"
+         "fin\n"
+         "m = serializacion.metadatos(\"_repl_ia5.safetensors\")\n"
+         "m[\"paso\"]\n"
+         "archivo.borrar(\"_repl_ia5.safetensors\")\n",
+         "3\nerror_ckpt\n3\n", nullptr, nullptr, 0},
     };
 
     for (const Caso& caso : casos) ejecutar(caso, latino, dir);
