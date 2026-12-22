@@ -292,6 +292,7 @@ static std::string nombreTipoAst(TipoAnotado t) {
 static std::string nombreTipoFFI(TipoFFI t) {
     switch (t) {
         case TipoFFI::Numero:    return "numero";
+        case TipoFFI::Real32:    return "real32";
         case TipoFFI::Logico:    return "logico";
         case TipoFFI::Cadena:    return "cadena";
         case TipoFFI::Nulo:      return "nulo";

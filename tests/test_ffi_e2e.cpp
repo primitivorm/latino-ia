@@ -86,6 +86,20 @@ static const harness::CasoTest CASOS[] = {
         "fin\n",
         "es letra"
     },
+    // PLAN_IA.md (IA4): tipo FFI real32 (float de C) como parámetro y
+    // retorno; sqrtf está exportada por la CRT (ucrtbase) ya enlazada.
+    {
+        "ffi_real32",
+        "externo\n"
+        "    funcion sqrtf(x: real32): real32\n"
+        "fin\n"
+        "\n"
+        "inseguro\n"
+        "    escribir(sqrtf(9.0))\n"
+        "    escribir(sqrtf(2.25))\n"
+        "fin\n",
+        "3 1.5"
+    },
 };
 
 int main(int argc, char* argv[]) {

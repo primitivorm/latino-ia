@@ -102,6 +102,22 @@ static const harness::CasoTest CASOS[] = {
         "broadcast matmul tipo rango 0",
     },
     {
+        "tensor_direccion_ffi",
+        "incluir \"tensor\"\n"
+        "externo\n"
+        "    funcion memset(p: puntero, v: entero32, n: natural64): puntero\n"
+        "fin\n"
+        "f = tensor.llena([2, 2], \"f32\", 3)\n"
+        "p = tensor.direccion(f)\n"
+        "escribir(tipo(p))\n"
+        "inseguro\n"
+        "    memset(p, 0, 4)\n"
+        "fin\n"
+        "escribir(tensor.leer(f, [0, 0]))\n"
+        "escribir(tensor.leer(f, [1, 1]))\n",
+        "puntero 0 3",
+    },
+    {
         "tensor_ia_rng_determinista",
         "incluir \"tensor\"\n"
         "incluir \"ia\"\n"

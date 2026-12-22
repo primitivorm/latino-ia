@@ -357,6 +357,56 @@ target_include_directories(test_lib_tensor PRIVATE
   ${CMAKE_SOURCE_DIR}/runtime/libs)
 add_test(NAME test_lib_tensor COMMAND test_lib_tensor)
 
+# PLAN_IA.md (IA4): si el build enlaza CBLAS, las suites que compilan
+# tensor.c directamente deben heredar el define/include/enlace, y la DLL de
+# BLAS debe quedar junto al ejecutable de prueba (Windows).
+if(TARGET latino_blas)
+  target_link_libraries(test_runtime_tensor PRIVATE latino_blas)
+  target_link_libraries(test_lib_tensor PRIVATE latino_blas)
+  latino_copiar_dll_blas(test_runtime_tensor)
+  latino_copiar_dll_blas(test_lib_tensor)
+endif()
+
+# PLAN_IA.md (IA4): registro centralizado de librerías nativas y carga
+# selectiva de runtime/libs/*.c (seleccionarFuentesRuntime).
+add_executable(test_librerias_nativas
+  test_librerias_nativas.cpp
+  ${CMAKE_SOURCE_DIR}/src/invocador_c.cpp
+  ${CMAKE_SOURCE_DIR}/src/banderas_compilacion.cpp
+)
+target_include_directories(test_librerias_nativas PRIVATE
+  ${CMAKE_SOURCE_DIR}/include
+  ${CMAKE_BINARY_DIR}/src
+)
+add_test(NAME test_librerias_nativas COMMAND test_librerias_nativas
+         "${CMAKE_SOURCE_DIR}/runtime")
+
+# PLAN_IA.md (IA4): E2E de carga selectiva con el binario real (sabotea
+# tensor.c y comprueba que hola.lat no lo compila). Variantes C y LLVM.
+add_executable(test_carga_selectiva_e2e test_carga_selectiva_e2e.cpp)
+target_include_directories(test_carga_selectiva_e2e PRIVATE
+  ${CMAKE_SOURCE_DIR}/tests)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/carga_selectiva_c")
+add_test(
+  NAME test_carga_selectiva_e2e
+  COMMAND test_carga_selectiva_e2e
+          $<TARGET_FILE:latino>
+          "${CMAKE_SOURCE_DIR}/runtime"
+          "${CMAKE_CURRENT_BINARY_DIR}/carga_selectiva_c"
+          c
+)
+if(LATINO_LLVM_BACKEND)
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/carga_selectiva_llvm")
+  add_test(
+    NAME test_carga_selectiva_e2e_llvm
+    COMMAND test_carga_selectiva_e2e
+            $<TARGET_FILE:latino>
+            "${CMAKE_SOURCE_DIR}/runtime"
+            "${CMAKE_CURRENT_BINARY_DIR}/carga_selectiva_llvm"
+            llvm
+  )
+endif()
+
 # Barrera de recuperacion de errores fatales (PLAN_REPL.md, R0).
 add_executable(test_runtime_repl
   test_runtime_repl.cpp
@@ -475,6 +525,7 @@ if(LATINO_LLVM_BACKEND)
               "$<TARGET_FILE_DIR:test_sesion_jit>"
       COMMENT "R2: copiando latino_runtime_estatico junto a test_sesion_jit.exe")
   endif()
+  latino_copiar_dll_blas(test_sesion_jit)
   add_test(NAME test_sesion_jit COMMAND test_sesion_jit)
 
   # Orquestador de sesion REPL (PLAN_REPL.md, R4).
@@ -529,6 +580,7 @@ if(LATINO_LLVM_BACKEND)
               "$<TARGET_FILE_DIR:test_repl>"
       COMMENT "R4: copiando latino_runtime_estatico junto a test_repl.exe")
   endif()
+  latino_copiar_dll_blas(test_repl)
   add_test(NAME test_repl COMMAND test_repl)
 
   # Front-end interactivo y no interactivo del REPL (PLAN_REPL.md, R5):
@@ -770,3 +822,9 @@ add_suite20(test_ffi_e2e)
 add_suite20(test_ia_base_e2e)
 add_suite20(test_lib_binario_e2e)
 add_suite20(test_tensor_e2e)
+# PLAN_IA.md (IA4): con CBLAS activo, FFI directa a cblas_sgemm/dgemm/sdot
+# con "externo enlazar" en ambos backends (los símbolos existen solo si el
+# build se configuró con LATINO_CON_BLAS=ON).
+if(LATINO_BLAS_ACTIVA)
+  add_suite20(test_blas_e2e)
+endif()

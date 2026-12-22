@@ -7,6 +7,8 @@
 #include <functional>
 #include <iostream>
 
+#include "librerias_nativas.h"
+
 namespace {
 // Una constante es un identificador cuyas letras son todas mayúsculas
 // (p.ej. PI, G). Debe tener al menos una letra mayúscula.
@@ -65,6 +67,7 @@ bool AnalizadorSemantico::analizar(Programa& programa) {
     tipos.clear();
     enums.clear();
     constantes.clear();
+    libreriasUsadas_.clear();
     errores.clear();
     profundidadBucle = profundidadFuncion = profundidadVariadica = profundidadInseguro = 0;
 
@@ -212,6 +215,7 @@ static TipoAnotado tipoDelLiteral(Expresion* e) {
 static std::string nombreTipoFFI(TipoFFI t) {
     switch (t) {
         case TipoFFI::Numero:    return "numero";
+        case TipoFFI::Real32:    return "real32";
         case TipoFFI::Logico:    return "logico";
         case TipoFFI::Cadena:    return "cadena";
         case TipoFFI::Nulo:      return "nulo";
@@ -312,13 +316,6 @@ bool AnalizadorSemantico::esIncorporada(const std::string& nombre) const {
            nombre == "tiempo_ns";  // PLAN_MACROS.md: reloj usado por @tiempo
     // PLAN_HILOS.md: `esperar` es palabra reservada (no una incorporada);
     // las operaciones explícitas viven en la librería `hilos`.
-}
-
-bool AnalizadorSemantico::esLibreria(const std::string& nombre) const {
-    return nombre == "cadena" || nombre == "lista" || nombre == "dic" ||
-           nombre == "diccionario" || nombre == "mate"   || nombre == "sis"   || nombre == "archivo" ||
-           nombre == "paquete" || nombre == "hilos" || nombre == "ia" ||
-           nombre == "binario" || nombre == "tensor";
 }
 
 void AnalizadorSemantico::recolectarFunciones(Programa& programa) {
@@ -907,7 +904,14 @@ void AnalizadorSemantico::visitar(AccesoMiembro& n) {
     // enumerador (acceso a un miembro estático / constante del enumerador),
     // no es una variable; omitir el chequeo de variable no declarada.
     if (auto* id = dynamic_cast<Identificador*>(n.objeto.get())) {
-        if (esLibreria(id->nombre) || estaTipoDefinido(id->nombre)) return;
+        const std::string canonica = nombreCanonicoLibreria(id->nombre);
+        if (!canonica.empty()) {
+            // PLAN_IA.md (IA4): registrar la librería usada (alias incluido)
+            // para la carga selectiva de runtime/libs/*.c.
+            libreriasUsadas_.insert(canonica);
+            return;
+        }
+        if (estaTipoDefinido(id->nombre)) return;
         if (estaEnumDefinida(id->nombre)) {
             const EnumInfo* info = obtenerEnum(id->nombre);
             bool existe = false;
@@ -1243,7 +1247,15 @@ void AnalizadorSemantico::visitar(VarArgs& n) {
 // ---------------------------------------------------------------------------
 // Sentencias
 // ---------------------------------------------------------------------------
-void AnalizadorSemantico::visitar(Incluir&) {}
+void AnalizadorSemantico::visitar(Incluir& n) {
+    // PLAN_IA.md (IA4): `incluir "libreria"` registra la librería usada para
+    // la carga selectiva; los archivos .lat ya se expandieron antes del
+    // análisis semántico (y se ignoran aquí).
+    const std::string& mod = n.modulo;
+    if (mod.size() >= 4 && mod.substr(mod.size() - 4) == ".lat") return;
+    const std::string canonica = nombreCanonicoLibreria(mod);
+    if (!canonica.empty()) libreriasUsadas_.insert(canonica);
+}
 
 void AnalizadorSemantico::visitar(ClaseDef& n) {
     const InfoTipo* tipo = obtenerTipo(n.nombre);

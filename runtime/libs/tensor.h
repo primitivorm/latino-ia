@@ -48,6 +48,12 @@ LatValor lat_tensor_es_contiguo(LatValor t); /* lógico */
 LatValor lat_tensor_a_lista(LatValor t);     /* listas anidadas (depuración) */
 LatValor lat_tensor_copiar(LatValor t);      /* copia contigua independiente */
 
+/* Proyección FFI (IA4): LAT_PUNTERO a la dirección del primer elemento
+ * (base + desplazamiento en elementos * tamaño del dtype). Solo es válido
+ * dentro de un bloque `inseguro` y mientras el tensor (o su dueño, si es una
+ * vista) siga vivo; no debe conservarse tras liberar el buffer. */
+LatValor lat_tensor_direccion(LatValor t);
+
 /* Vistas (no copian datos; mantienen vivo al dueño mediante el GC). */
 LatValor lat_tensor_rebanar(LatValor t, LatValor eje, LatValor inicio, LatValor fin);
 LatValor lat_tensor_remodelar(LatValor t, LatValor forma);
