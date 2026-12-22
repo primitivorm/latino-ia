@@ -25,6 +25,7 @@
 #include "libs/lista.h"
 #include "libs/mate.h"
 #include "libs/paquete.h"
+#include "libs/serializacion.h"
 #include "libs/sis.h"
 #include "libs/tensor.h"
 
@@ -361,6 +362,11 @@ void lat_abi_referenciar_todo(void) {
     (void)lat_paquete_cargar;
     (void)lat_paquete_llamar;
     (void)lat_paquete_llamar_args;
+    (void)lat_serializacion_cargar_checkpoint;
+    (void)lat_serializacion_cargar_safetensors;
+    (void)lat_serializacion_guardar_checkpoint;
+    (void)lat_serializacion_guardar_safetensors;
+    (void)lat_serializacion_metadatos;
     (void)lat_potencia;
     (void)lat_puntero;
     (void)lat_restar;

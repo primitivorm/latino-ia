@@ -93,6 +93,12 @@ std::string libsCSources(const std::string& runtimeDir,
                          const std::vector<std::string>& libreriasUsadas,
                          bool selectiva) {
     std::string result;
+    if (!selectiva) {
+        std::error_code ec;
+        fs::path rutaLatino = fs::path(runtimeDir) / "latino.c";
+        if (fs::exists(rutaLatino, ec))
+            result += " " + entrecomillar(rutaLatino.string());
+    }
     for (const std::string& ruta :
          seleccionarFuentesRuntime(runtimeDir, libreriasUsadas, selectiva))
         result += " " + entrecomillar(ruta);
@@ -133,8 +139,7 @@ int ejecutarMsvc(const std::string& archivoC, const std::string& salidaExe,
         "cl /nologo /utf-8" + banderasCompilar + banderasCompilarBLAS(true) +
         " /I " + entrecomillar(runtimeDir) +
         " /I " + entrecomillar(runtimeDir + "/libs") +
-        " " + entrecomillar(archivoC) +
-        " " + entrecomillar(runtimeDir + "/latino.c") + libs +
+        " " + entrecomillar(archivoC) + libs +
         " /Fe:" + entrecomillar(salidaExe) + " /Fo:" + entrecomillar(objArg) +
         banderasEnlazar + enlazarExtra + enlaceBLASAutomatico() +
         rutaBusquedaBLAS(true);
@@ -180,8 +185,7 @@ int ejecutarGnu(const std::string& cc, const std::string& archivoC,
                           banderasCompilarBLAS(false) + " -I " +
                           entrecomillar(runtimeDir) +
                           " -I " + entrecomillar(runtimeDir + "/libs") +
-                          " " + entrecomillar(archivoC) +
-                          " " + entrecomillar(runtimeDir + "/latino.c") + libs +
+                          " " + entrecomillar(archivoC) + libs +
                           " -o " + entrecomillar(salidaExe) + " -lm -pthread" +
                           rutaBusquedaBLAS(false) + enlazarExtra +
                           enlaceBLASAutomatico();

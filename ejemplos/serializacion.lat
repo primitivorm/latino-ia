@@ -1,0 +1,54 @@
+# PLAN_IA.md (IA5) - serializacion de pesos (safetensors) y checkpoints.
+incluir "serializacion"
+incluir "tensor"
+incluir "archivo"
+
+pesos = {
+    "capa.peso": tensor.desde_lista([[1.5, -2.0], [3.25, 4.0]], "f32"),
+    "capa.sesgo": tensor.desde_lista([0.5, -1.5], "f64"),
+    "tokens": tensor.desde_lista([10, 20, 30], "i32"),
+    "indices": tensor.desde_lista([100, -200], "i64")
+}
+meta = {"autor": "latino", "epocas": 3}
+
+serializacion.guardar_safetensors("_ejemplo_ia5.safetensors", pesos, meta)
+cargados = serializacion.cargar_safetensors("_ejemplo_ia5.safetensors")
+m = serializacion.metadatos("_ejemplo_ia5.safetensors")
+
+escribir(m["autor"])
+escribir(m["epocas"])
+escribir(tensor.forma(cargados["capa.peso"]))
+escribir(tensor.leer(cargados["capa.peso"], [1, 0]))
+escribir(tensor.leer(cargados["capa.sesgo"], [1]))
+escribir(tensor.leer(cargados["tokens"], [2]))
+escribir(tensor.leer(cargados["indices"], [1]))
+
+estado = {
+    "paso": 25,
+    "semilla": 1234,
+    "hiperparametros": {"lr": 0.01, "capas": [2, 4, 2]}
+}
+serializacion.guardar_checkpoint("_ejemplo_ia5.ckpt", pesos, estado)
+ckpt = serializacion.cargar_checkpoint("_ejemplo_ia5.ckpt")
+escribir(ckpt["version"])
+escribir(ckpt["estado"]["paso"])
+escribir(ckpt["estado"]["semilla"])
+escribir(ckpt["estado"]["hiperparametros"]["lr"])
+escribir(tensor.leer(ckpt["tensores"]["capa.peso"], [0, 1]))
+
+archivo.borrar("_ejemplo_ia5.safetensors")
+archivo.borrar("_ejemplo_ia5.ckpt")
+
+#salida:
+# latino
+# 3
+# [2, 2]
+# 3.25
+# -1.5
+# 30
+# -200
+# 1
+# 25
+# 1234
+# 0.01
+# -2

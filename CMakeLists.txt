@@ -214,6 +214,7 @@ if(LATINO_LLVM_BACKEND)
     runtime/libs/lista.c
     runtime/libs/mate.c
     runtime/libs/paquete.c
+    runtime/libs/serializacion.c
     runtime/libs/sis.c
     runtime/libs/tensor.c)
   target_include_directories(latino_runtime_estatico PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/runtime)
@@ -245,6 +246,7 @@ add_library(latino_runtime STATIC
   runtime/libs/lista.c
   runtime/libs/mate.c
   runtime/libs/paquete.c
+  runtime/libs/serializacion.c
   runtime/libs/sis.c
   runtime/libs/tensor.c)
 target_include_directories(latino_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/runtime)
