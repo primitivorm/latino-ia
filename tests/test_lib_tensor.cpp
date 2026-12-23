@@ -718,6 +718,112 @@ static void prueba_ia_rng() {
 }
 
 // ---------------------------------------------------------------------------
+// Retropropagacion nativa (IA6)
+// ---------------------------------------------------------------------------
+static void prueba_retropropagacion() {
+    limpiar();
+
+    LatValor A = lat_tensor_desde_lista(
+        lat_lista_de(2,
+            lat_lista_de(3, lat_numero(1), lat_numero(1), lat_numero(1)),
+            lat_lista_de(3, lat_numero(1), lat_numero(1), lat_numero(1))),
+        lat_cadena("f64"));
+    LatValor B = lat_tensor_desde_lista(
+        lat_lista_de(3,
+            lat_lista_de(2, lat_numero(7), lat_numero(8)),
+            lat_lista_de(2, lat_numero(9), lat_numero(10)),
+            lat_lista_de(2, lat_numero(11), lat_numero(12))),
+        lat_cadena("f64"));
+    LatValor GC = lat_tensor_unos(forma2(2, 2), lat_cadena("f64"));
+
+    LatValor dA = lat_tensor_matmul_retro_a(A, B, GC);
+    CHECK(cerca(lee2(dA, 0, 0), 15.0) && cerca(lee2(dA, 1, 2), 23.0),
+          "matmul_retro_a calcula dA");
+    LatValor dB = lat_tensor_matmul_retro_b(A, B, GC);
+    CHECK(cerca(lee2(dB, 0, 0), 2.0) && cerca(lee2(dB, 2, 1), 2.0),
+          "matmul_retro_b calcula dB");
+
+    LatValor entradaRelu = lat_tensor_desde_lista(
+        lat_lista_de(2, lat_numero(-1), lat_numero(2)), lat_cadena("f64"));
+    LatValor gradRelu = lat_tensor_desde_lista(
+        lat_lista_de(2, lat_numero(3), lat_numero(4)), lat_cadena("f64"));
+    LatValor dRelu = lat_tensor_relu_retro(entradaRelu, gradRelu);
+    CHECK(cerca(lat_tensor_leer(dRelu, lat_lista_de(1, lat_numero(0))).como.numero, 0.0) &&
+              cerca(lat_tensor_leer(dRelu, lat_lista_de(1, lat_numero(1))).como.numero, 4.0),
+          "relu_retro enmascara gradientes negativos");
+
+    LatValor probs = lat_tensor_desde_lista(
+        lat_lista_de(2, lat_numero(0.5), lat_numero(0.5)), lat_cadena("f64"));
+    LatValor gradSm = lat_tensor_desde_lista(
+        lat_lista_de(2, lat_numero(1), lat_numero(2)), lat_cadena("f64"));
+    LatValor dSm = lat_tensor_softmax_retro(probs, gradSm);
+    CHECK(cerca(lat_tensor_leer(dSm, lat_lista_de(1, lat_numero(0))).como.numero, -0.25) &&
+              cerca(lat_tensor_leer(dSm, lat_lista_de(1, lat_numero(1))).como.numero, 0.25),
+          "softmax_retro usa suma ponderada por fila");
+
+    LatValor ceGrad = lat_tensor_entropia_cruzada_retro(
+        probs,
+        lat_tensor_desde_lista(lat_lista_de(2, lat_numero(0), lat_numero(1)),
+                               lat_cadena("f64")));
+    CHECK(cerca(lat_tensor_leer(ceGrad, lat_lista_de(1, lat_numero(0))).como.numero, 0.5) &&
+              cerca(lat_tensor_leer(ceGrad, lat_lista_de(1, lat_numero(1))).como.numero, -0.5),
+          "entropia_cruzada_retro calcula gradiente softmax+CE");
+
+    LatValor normalizada = lat_tensor_normalizacion_capa(
+        lat_tensor_desde_lista(
+            lat_lista_de(2, lat_numero(1), lat_numero(3)), lat_cadena("f64")),
+        lat_numero(1e-5));
+    CHECK(cerca(lat_tensor_leer(normalizada, lat_lista_de(1, lat_numero(0))).como.numero,
+                -0.999995),
+          "normalizacion_capa centra y normaliza");
+    LatValor dNorm = lat_tensor_normalizacion_capa_retro(
+        lat_tensor_desde_lista(
+            lat_lista_de(2, lat_numero(1), lat_numero(3)), lat_cadena("f64")),
+        lat_tensor_unos(lat_lista_de(1, lat_numero(2)), lat_cadena("f64")),
+        lat_numero(1e-5));
+    CHECK(dNorm.tipo == LAT_TENSOR && dNorm.como.tensor->grado == 1,
+          "normalizacion_capa_retro conserva forma");
+
+    LatValor sumaRetro = lat_tensor_suma_total_retro(
+        lat_tensor_desde_lista(
+            lat_lista_de(3, lat_numero(1), lat_numero(2), lat_numero(3)),
+            lat_cadena("f64")));
+    CHECK(lat_tensor_suma_total(sumaRetro).como.numero == 3.0,
+          "suma_total_retro devuelve unos");
+
+    LatValor softmaxOut = lat_tensor_softmax(probs);
+    CHECK(cerca(lat_tensor_suma_total(softmaxOut).como.numero, 1.0),
+          "softmax normaliza filas");
+    LatValor ce = lat_tensor_entropia_cruzada(
+        softmaxOut,
+        lat_tensor_desde_lista(lat_lista_de(1, lat_numero(1)),
+                               lat_cadena("i32")));
+    CHECK(cerca(ce.como.numero, 0.6931471805599453),
+          "entropia_cruzada acepta indices i32");
+
+    probar_error([&] {
+        (void)lat_tensor_normalizacion_capa(
+            lat_tensor_desde_lista(lat_lista_de(2, lat_numero(1), lat_numero(1)),
+                                   lat_cadena("f64")),
+            lat_numero(0));
+    }, "eps", "normalizacion_capa rechaza eps cero");
+    probar_error([&] {
+        (void)lat_tensor_softmax(
+            lat_tensor_ceros(lat_lista_de(2, lat_numero(0), lat_numero(3)),
+                             lat_cadena("f64")));
+    }, "dimensiones vacias", "softmax rechaza dimensiones vacias");
+    probar_error([&] {
+        LatValor mala = lat_tensor_ceros(forma2(2, 2), lat_cadena("f64"));
+        LatValor b = lat_tensor_ceros(forma2(3, 2), lat_cadena("f64"));
+        (void)lat_tensor_matmul_retro_a(mala, b,
+                                        lat_tensor_ceros(forma2(2, 3),
+                                                         lat_cadena("f64")));
+    }, "dimensiones incompatibles", "matmul_retro_a valida gradiente C");
+
+    limpiar();
+}
+
+// ---------------------------------------------------------------------------
 // Direccion (proyeccion FFI, IA4)
 // ---------------------------------------------------------------------------
 static void prueba_direccion() {
@@ -758,6 +864,7 @@ int main() {
     prueba_vistas();
     prueba_operaciones();
     prueba_matmul();
+    prueba_retropropagacion();
     prueba_direccion();
     prueba_reducciones();
     prueba_i32_i64_y_errores();

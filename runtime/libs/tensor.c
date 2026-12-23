@@ -928,6 +928,81 @@ LatValor lat_tensor_relu(LatValor a) {
     return tensor_unaria(a, 1, "tensor.relu");
 }
 
+LatValor lat_tensor_sigmoide(LatValor a_v) {
+    const char* ctx = "tensor.sigmoide";
+    LatTensor* a = tensor_de_valor(a_v, ctx);
+    if (!es_tipo_flotante(a->tipo))
+        lat_lanzar_error("%s: solo admite f32/f64", ctx);
+    size_t total = producto_tensor(a);
+    size_t* forma = copiar_forma(a, ctx);
+    LatTensor* out = tensor_reservar_duena(forma, a->grado, total, a->tipo, ctx);
+    int contig = tensor_es_contiguo_flag(a);
+    for (size_t i = 0; i < total; i++) {
+        double x = tensor_leer_de_offset(a, tensor_offset_logico(a, i, contig));
+        double y = 1.0 / (1.0 + exp(-x));
+        tensor_escribir_en_offset(out, i, y);
+    }
+    return envolver_tensor(out);
+}
+
+LatValor lat_tensor_tanh(LatValor a_v) {
+    const char* ctx = "tensor.tanh";
+    LatTensor* a = tensor_de_valor(a_v, ctx);
+    if (!es_tipo_flotante(a->tipo))
+        lat_lanzar_error("%s: solo admite f32/f64", ctx);
+    size_t total = producto_tensor(a);
+    size_t* forma = copiar_forma(a, ctx);
+    LatTensor* out = tensor_reservar_duena(forma, a->grado, total, a->tipo, ctx);
+    int contig = tensor_es_contiguo_flag(a);
+    for (size_t i = 0; i < total; i++) {
+        double x = tensor_leer_de_offset(a, tensor_offset_logico(a, i, contig));
+        tensor_escribir_en_offset(out, i, tanh(x));
+    }
+    return envolver_tensor(out);
+}
+
+LatValor lat_tensor_softmax(LatValor a_v) {
+    const char* ctx = "tensor.softmax";
+    LatTensor* a = tensor_de_valor(a_v, ctx);
+    if (!es_tipo_flotante(a->tipo))
+        lat_lanzar_error("%s: solo admite f32/f64", ctx);
+    if (a->grado != 1 && a->grado != 2)
+        lat_lanzar_error("%s: se requiere un tensor 1-D o 2-D", ctx);
+
+    size_t filas = a->grado == 1 ? 1 : a->forma[0];
+    size_t columnas = a->grado == 1 ? a->forma[0] : a->forma[1];
+    if (filas == 0 || columnas == 0)
+        lat_lanzar_error("%s: no se admiten dimensiones vacias", ctx);
+    size_t total = producto_tensor(a);
+    size_t* forma = copiar_forma(a, ctx);
+    LatTensor* out = tensor_reservar_duena(forma, a->grado, total, a->tipo, ctx);
+    int contig = tensor_es_contiguo_flag(a);
+    for (size_t fila = 0; fila < filas; fila++) {
+        double maximo = -DBL_MAX;
+        for (size_t columna = 0; columna < columnas; columna++) {
+            size_t i = a->grado == 1 ? columna : fila * columnas + columna;
+            double x = tensor_leer_de_offset(a, tensor_offset_logico(a, i, contig));
+            if (x > maximo) maximo = x;
+        }
+        double suma = 0.0;
+        for (size_t columna = 0; columna < columnas; columna++) {
+            size_t i = a->grado == 1 ? columna : fila * columnas + columna;
+            double x = tensor_leer_de_offset(a, tensor_offset_logico(a, i, contig));
+            double y = exp(x - maximo);
+            suma += y;
+            tensor_escribir_en_offset(out, i, y);
+        }
+        if (suma <= 0.0 || !isfinite(suma))
+            lat_lanzar_error("%s: softmax produjo una normalizacion invalida", ctx);
+        for (size_t columna = 0; columna < columnas; columna++) {
+            size_t i = a->grado == 1 ? columna : fila * columnas + columna;
+            double y = tensor_leer_de_offset(out, i);
+            tensor_escribir_en_offset(out, i, y / suma);
+        }
+    }
+    return envolver_tensor(out);
+}
+
 /* -------------------------------------------------------------------------
  * Matmul (kernel CPU bloqueado ikj)
  * ---------------------------------------------------------------------- */
@@ -1056,6 +1131,371 @@ LatValor lat_tensor_matmul(LatValor a_v, LatValor b_v) {
     else
         matmul_f64(a, b, c, a_contig, b_contig);
     return envolver_tensor(c);
+}
+
+LatValor lat_tensor_matmul_retro_a(LatValor a_v, LatValor b_v,
+                                   LatValor grad_c_v) {
+    const char* ctx = "tensor.matmul_retro_a";
+    LatTensor* a = tensor_de_valor(a_v, ctx);
+    LatTensor* grad_c = tensor_de_valor(grad_c_v, ctx);
+    LatTensor* b = tensor_de_valor(b_v, ctx);
+    if (a->grado != 2 || b->grado != 2 || grad_c->grado != 2)
+        lat_lanzar_error("%s: se requieren tensores 2-D", ctx);
+    size_t m = a->forma[0], k = a->forma[1], n = b->forma[1];
+    if (b->forma[0] != k || grad_c->forma[0] != m || grad_c->forma[1] != n)
+        lat_lanzar_error("%s: dimensiones incompatibles para gradiente de A", ctx);
+    if (grad_c->tipo != b->tipo)
+        lat_lanzar_error("%s: tipos incompatibles", ctx);
+    LatValor bt = lat_tensor_transponer(b_v);
+    return lat_tensor_matmul(grad_c_v, bt);
+}
+
+LatValor lat_tensor_matmul_retro_b(LatValor a_v, LatValor b_v,
+                                   LatValor grad_c_v) {
+    const char* ctx = "tensor.matmul_retro_b";
+    LatTensor* grad_c = tensor_de_valor(grad_c_v, ctx);
+    LatTensor* a = tensor_de_valor(a_v, ctx);
+    LatTensor* b = tensor_de_valor(b_v, ctx);
+    if (grad_c->grado != 2 || a->grado != 2 || b->grado != 2)
+        lat_lanzar_error("%s: se requieren tensores 2-D", ctx);
+    size_t m = a->forma[0], k = a->forma[1], n = b->forma[1];
+    if (b->forma[0] != k || grad_c->forma[0] != m || grad_c->forma[1] != n)
+        lat_lanzar_error("%s: dimensiones incompatibles para gradiente de B", ctx);
+    if (grad_c->tipo != a->tipo)
+        lat_lanzar_error("%s: tipos incompatibles", ctx);
+    LatValor at = lat_tensor_transponer(a_v);
+    return lat_tensor_matmul(at, grad_c_v);
+}
+
+LatValor lat_tensor_relu_retro(LatValor entrada_v, LatValor grad_v) {
+    const char* ctx = "tensor.relu_retro";
+    LatTensor* entrada = tensor_de_valor(entrada_v, ctx);
+    LatTensor* grad = tensor_de_valor(grad_v, ctx);
+    if (entrada->tipo != grad->tipo)
+        lat_lanzar_error("%s: tipos incompatibles", ctx);
+    if (!misma_forma(entrada, grad))
+        lat_lanzar_error("%s: entrada y gradiente deben tener la misma forma", ctx);
+    if (!es_tipo_flotante(entrada->tipo))
+        lat_lanzar_error("%s: solo admite f32/f64", ctx);
+
+    size_t total = producto_tensor(entrada);
+    size_t* forma = copiar_forma(entrada, ctx);
+    LatTensor* out = tensor_reservar_duena(forma, entrada->grado, total,
+                                           entrada->tipo, ctx);
+    int entrada_contig = tensor_es_contiguo_flag(entrada);
+    int grad_contig = tensor_es_contiguo_flag(grad);
+    for (size_t i = 0; i < total; i++) {
+        double x = tensor_leer_de_offset(
+            entrada, tensor_offset_logico(entrada, i, entrada_contig));
+        double g = tensor_leer_de_offset(
+            grad, tensor_offset_logico(grad, i, grad_contig));
+        tensor_escribir_en_offset(out, i, x > 0.0 ? g : 0.0);
+    }
+    return envolver_tensor(out);
+}
+
+LatValor lat_tensor_softmax_retro(LatValor probabilidades_v,
+                                  LatValor grad_v) {
+    const char* ctx = "tensor.softmax_retro";
+    LatTensor* probabilidades = tensor_de_valor(probabilidades_v, ctx);
+    LatTensor* grad = tensor_de_valor(grad_v, ctx);
+    if (probabilidades->tipo != grad->tipo)
+        lat_lanzar_error("%s: tipos incompatibles", ctx);
+    if (!misma_forma(probabilidades, grad))
+        lat_lanzar_error("%s: probabilidades y gradiente deben tener la misma forma", ctx);
+    if (probabilidades->grado != 1 && probabilidades->grado != 2)
+        lat_lanzar_error("%s: se requieren tensores 1-D o 2-D", ctx);
+    if (!es_tipo_flotante(probabilidades->tipo))
+        lat_lanzar_error("%s: solo admite f32/f64", ctx);
+
+    size_t filas = probabilidades->grado == 1 ? 1 : probabilidades->forma[0];
+    size_t columnas = probabilidades->grado == 1
+                          ? probabilidades->forma[0]
+                          : probabilidades->forma[1];
+    size_t total = producto_tensor(probabilidades);
+    size_t* forma = copiar_forma(probabilidades, ctx);
+    LatTensor* out = tensor_reservar_duena(
+        forma, probabilidades->grado, total, probabilidades->tipo, ctx);
+    int p_contig = tensor_es_contiguo_flag(probabilidades);
+    int g_contig = tensor_es_contiguo_flag(grad);
+    for (size_t fila = 0; fila < filas; fila++) {
+        double dot = 0.0;
+        for (size_t columna = 0; columna < columnas; columna++) {
+            size_t i = probabilidades->grado == 1
+                           ? columna
+                           : fila * columnas + columna;
+            double p = tensor_leer_de_offset(
+                probabilidades,
+                tensor_offset_logico(probabilidades, i, p_contig));
+            double g = tensor_leer_de_offset(
+                grad, tensor_offset_logico(grad, i, g_contig));
+            dot += p * g;
+        }
+        for (size_t columna = 0; columna < columnas; columna++) {
+            size_t i = probabilidades->grado == 1
+                           ? columna
+                           : fila * columnas + columna;
+            double p = tensor_leer_de_offset(
+                probabilidades,
+                tensor_offset_logico(probabilidades, i, p_contig));
+            double g = tensor_leer_de_offset(
+                grad, tensor_offset_logico(grad, i, g_contig));
+            tensor_escribir_en_offset(out, i, p * (g - dot));
+        }
+    }
+    return envolver_tensor(out);
+}
+
+LatValor lat_tensor_entropia_cruzada_retro(LatValor probabilidades_v,
+                                           LatValor objetivos_v) {
+    const char* ctx = "tensor.entropia_cruzada_retro";
+    LatTensor* probabilidades = tensor_de_valor(probabilidades_v, ctx);
+    LatTensor* objetivos = tensor_de_valor(objetivos_v, ctx);
+    if (!es_tipo_flotante(probabilidades->tipo))
+        lat_lanzar_error("%s: las probabilidades deben ser f32/f64", ctx);
+
+    size_t filas = probabilidades->grado == 1 ? 1 : probabilidades->forma[0];
+    size_t columnas = probabilidades->grado == 1
+                          ? probabilidades->forma[0]
+                          : probabilidades->forma[1];
+    if (probabilidades->grado != 1 && probabilidades->grado != 2)
+        lat_lanzar_error("%s: se requieren probabilidades 1-D o 2-D", ctx);
+    if (filas == 0 || columnas == 0)
+        lat_lanzar_error("%s: no se admiten dimensiones vacias", ctx);
+
+    size_t total = producto_tensor(probabilidades);
+    size_t* forma = copiar_forma(probabilidades, ctx);
+    LatTensor* out = tensor_reservar_duena(
+        forma, probabilidades->grado, total, probabilidades->tipo, ctx);
+    int p_contig = tensor_es_contiguo_flag(probabilidades);
+    int o_contig = tensor_es_contiguo_flag(objetivos);
+
+    if (misma_forma(probabilidades, objetivos)) {
+        if (objetivos->tipo != probabilidades->tipo)
+            lat_lanzar_error("%s: objetivo y probabilidades deben usar el mismo tipo", ctx);
+        for (size_t i = 0; i < total; i++) {
+            double p = tensor_leer_de_offset(
+                probabilidades,
+                tensor_offset_logico(probabilidades, i, p_contig));
+            double y = tensor_leer_de_offset(
+                objetivos, tensor_offset_logico(objetivos, i, o_contig));
+            tensor_escribir_en_offset(out, i, (p - y) / (double)filas);
+        }
+        return envolver_tensor(out);
+    }
+
+    if (objetivos->grado != 1 || objetivos->forma[0] != filas)
+        lat_lanzar_error("%s: los objetivos deben ser indices 1-D de longitud batch",
+                         ctx);
+    if (objetivos->tipo != LAT_TENSOR_I32 && objetivos->tipo != LAT_TENSOR_I64)
+        lat_lanzar_error("%s: los objetivos por indice deben ser i32/i64", ctx);
+
+    for (size_t i = 0; i < total; i++)
+        tensor_escribir_en_offset(out, i, 0.0);
+    for (size_t fila = 0; fila < filas; fila++) {
+        double indice = tensor_leer_de_offset(
+            objetivos, tensor_offset_logico(objetivos, fila, o_contig));
+        if (!isfinite(indice) || indice < 0.0 || indice >= (double)columnas)
+            lat_lanzar_error("%s: indice de clase fuera de rango", ctx);
+        size_t clase = (size_t)indice;
+        if ((double)clase != indice)
+            lat_lanzar_error("%s: el indice de clase debe ser entero", ctx);
+        size_t i = probabilidades->grado == 1 ? clase : fila * columnas + clase;
+        double p = tensor_leer_de_offset(
+            probabilidades, tensor_offset_logico(probabilidades, i, p_contig));
+        tensor_escribir_en_offset(out, i, (p - 1.0) / (double)filas);
+    }
+    return envolver_tensor(out);
+}
+
+LatValor lat_tensor_normalizacion_capa(LatValor entrada_v, LatValor eps_v) {
+    const char* ctx = "tensor.normalizacion_capa";
+    LatTensor* entrada = tensor_de_valor(entrada_v, ctx);
+    if (!es_tipo_flotante(entrada->tipo))
+        lat_lanzar_error("%s: solo admite f32/f64", ctx);
+    if (eps_v.tipo != LAT_NUMERO || !isfinite(eps_v.como.numero) ||
+        eps_v.como.numero <= 0.0)
+        lat_lanzar_error("%s: eps debe ser un numero finito mayor que cero", ctx);
+
+    if (entrada->grado != 1 && entrada->grado != 2)
+        lat_lanzar_error("%s: se requiere un tensor 1-D o 2-D", ctx);
+    size_t filas = entrada->grado == 1 ? 1 : entrada->forma[0];
+    size_t columnas = entrada->grado == 1 ? entrada->forma[0] : entrada->forma[1];
+    if (filas == 0 || columnas == 0)
+        lat_lanzar_error("%s: no se admiten dimensiones vacias", ctx);
+    size_t total = producto_tensor(entrada);
+    size_t* forma = copiar_forma(entrada, ctx);
+    LatTensor* out = tensor_reservar_duena(
+        forma, entrada->grado, total, entrada->tipo, ctx);
+    int contig = tensor_es_contiguo_flag(entrada);
+    for (size_t fila = 0; fila < filas; fila++) {
+        double media = 0.0;
+        for (size_t columna = 0; columna < columnas; columna++) {
+            size_t i = entrada->grado == 1 ? columna : fila * columnas + columna;
+            media += tensor_leer_de_offset(
+                entrada, tensor_offset_logico(entrada, i, contig));
+        }
+        media /= (double)columnas;
+        double var = 0.0;
+        for (size_t columna = 0; columna < columnas; columna++) {
+            size_t i = entrada->grado == 1 ? columna : fila * columnas + columna;
+            double x = tensor_leer_de_offset(
+                entrada, tensor_offset_logico(entrada, i, contig));
+            double d = x - media;
+            var += d * d;
+        }
+        var /= (double)columnas;
+        double inv = 1.0 / sqrt(var + eps_v.como.numero);
+        for (size_t columna = 0; columna < columnas; columna++) {
+            size_t i = entrada->grado == 1 ? columna : fila * columnas + columna;
+            double x = tensor_leer_de_offset(
+                entrada, tensor_offset_logico(entrada, i, contig));
+            tensor_escribir_en_offset(out, i, (x - media) * inv);
+        }
+    }
+    return envolver_tensor(out);
+}
+
+LatValor lat_tensor_normalizacion_capa_retro(LatValor entrada_v,
+                                             LatValor grad_v,
+                                             LatValor eps_v) {
+    const char* ctx = "tensor.normalizacion_capa_retro";
+    LatTensor* entrada = tensor_de_valor(entrada_v, ctx);
+    LatTensor* grad = tensor_de_valor(grad_v, ctx);
+    if (!misma_forma(entrada, grad))
+        lat_lanzar_error("%s: entrada y gradiente deben tener la misma forma", ctx);
+    if (entrada->tipo != grad->tipo)
+        lat_lanzar_error("%s: tipos incompatibles", ctx);
+    if (!es_tipo_flotante(entrada->tipo) || !es_tipo_flotante(grad->tipo))
+        lat_lanzar_error("%s: entrada y gradiente deben ser f32/f64", ctx);
+    if (eps_v.tipo != LAT_NUMERO || !isfinite(eps_v.como.numero) ||
+        eps_v.como.numero <= 0.0)
+        lat_lanzar_error("%s: eps debe ser un numero finito mayor que cero", ctx);
+    if (entrada->grado != 1 && entrada->grado != 2)
+        lat_lanzar_error("%s: se requiere un tensor 1-D o 2-D", ctx);
+
+    size_t filas = entrada->grado == 1 ? 1 : entrada->forma[0];
+    size_t columnas = entrada->grado == 1 ? entrada->forma[0] : entrada->forma[1];
+    if (filas == 0 || columnas == 0)
+        lat_lanzar_error("%s: no se admiten dimensiones vacias", ctx);
+    size_t total = producto_tensor(entrada);
+    size_t* forma = copiar_forma(entrada, ctx);
+    LatTensor* out = tensor_reservar_duena(
+        forma, entrada->grado, total, entrada->tipo, ctx);
+    int x_contig = tensor_es_contiguo_flag(entrada);
+    int g_contig = tensor_es_contiguo_flag(grad);
+    for (size_t fila = 0; fila < filas; fila++) {
+        double media = 0.0;
+        double suma_g = 0.0;
+        double suma_gx = 0.0;
+        for (size_t columna = 0; columna < columnas; columna++) {
+            size_t i = entrada->grado == 1 ? columna : fila * columnas + columna;
+            double x = tensor_leer_de_offset(
+                entrada, tensor_offset_logico(entrada, i, x_contig));
+            media += x;
+            suma_g += tensor_leer_de_offset(
+                grad, tensor_offset_logico(grad, i, g_contig));
+        }
+        media /= (double)columnas;
+        double var = 0.0;
+        for (size_t columna = 0; columna < columnas; columna++) {
+            size_t i = entrada->grado == 1 ? columna : fila * columnas + columna;
+            double x = tensor_leer_de_offset(
+                entrada, tensor_offset_logico(entrada, i, x_contig));
+            double d = x - media;
+            var += d * d;
+            suma_gx += d * tensor_leer_de_offset(
+                grad, tensor_offset_logico(grad, i, g_contig));
+        }
+        var /= (double)columnas;
+        double inv = 1.0 / sqrt(var + eps_v.como.numero);
+        for (size_t columna = 0; columna < columnas; columna++) {
+            size_t i = entrada->grado == 1 ? columna : fila * columnas + columna;
+            double x = tensor_leer_de_offset(
+                entrada, tensor_offset_logico(entrada, i, x_contig));
+            double g = tensor_leer_de_offset(
+                grad, tensor_offset_logico(grad, i, g_contig));
+            double d = x - media;
+            double dx = inv * (g - suma_g / (double)columnas -
+                               d * inv * inv * suma_gx / (double)columnas);
+            tensor_escribir_en_offset(out, i, dx);
+        }
+    }
+    return envolver_tensor(out);
+}
+
+LatValor lat_tensor_suma_total_retro(LatValor entrada_v) {
+    const char* ctx = "tensor.suma_total_retro";
+    LatTensor* entrada = tensor_de_valor(entrada_v, ctx);
+    if (!es_tipo_flotante(entrada->tipo))
+        lat_lanzar_error("%s: solo admite f32/f64", ctx);
+    size_t total = producto_tensor(entrada);
+    size_t* forma = copiar_forma(entrada, ctx);
+    LatTensor* out = tensor_reservar_duena(
+        forma, entrada->grado, total, entrada->tipo, ctx);
+    for (size_t i = 0; i < total; i++)
+        tensor_escribir_en_offset(out, i, 1.0);
+    return envolver_tensor(out);
+}
+
+LatValor lat_tensor_entropia_cruzada(LatValor probabilidades_v,
+                                     LatValor objetivos_v) {
+    const char* ctx = "tensor.entropia_cruzada";
+    LatTensor* probabilidades = tensor_de_valor(probabilidades_v, ctx);
+    LatTensor* objetivos = tensor_de_valor(objetivos_v, ctx);
+    if (!es_tipo_flotante(probabilidades->tipo))
+        lat_lanzar_error("%s: las probabilidades deben ser f32/f64", ctx);
+
+    size_t filas = probabilidades->grado == 1 ? 1 : probabilidades->forma[0];
+    size_t columnas = probabilidades->grado == 1
+                          ? probabilidades->forma[0]
+                          : probabilidades->forma[1];
+    if (probabilidades->grado != 1 && probabilidades->grado != 2)
+        lat_lanzar_error("%s: se requieren probabilidades 1-D o 2-D", ctx);
+    if (filas == 0 || columnas == 0)
+        lat_lanzar_error("%s: no se admiten dimensiones vacias", ctx);
+
+    int p_contig = tensor_es_contiguo_flag(probabilidades);
+    int o_contig = tensor_es_contiguo_flag(objetivos);
+    double suma = 0.0;
+    if (misma_forma(probabilidades, objetivos)) {
+        if (objetivos->tipo != probabilidades->tipo)
+            lat_lanzar_error("%s: tipos incompatibles", ctx);
+        size_t total = producto_tensor(probabilidades);
+        for (size_t i = 0; i < total; i++) {
+            double p = tensor_leer_de_offset(
+                probabilidades,
+                tensor_offset_logico(probabilidades, i, p_contig));
+            double y = tensor_leer_de_offset(
+                objetivos, tensor_offset_logico(objetivos, i, o_contig));
+            if (y != 0.0) {
+                if (p <= 0.0)
+                    lat_lanzar_error("%s: probabilidad no positiva para objetivo", ctx);
+                suma -= y * log(p);
+            }
+        }
+        return lat_numero(suma / (double)filas);
+    }
+    if (objetivos->grado != 1 || objetivos->forma[0] != filas)
+        lat_lanzar_error("%s: los objetivos deben ser indices 1-D de longitud batch", ctx);
+    if (objetivos->tipo != LAT_TENSOR_I32 && objetivos->tipo != LAT_TENSOR_I64)
+        lat_lanzar_error("%s: los objetivos por indice deben ser i32/i64", ctx);
+    for (size_t fila = 0; fila < filas; fila++) {
+        double indice = tensor_leer_de_offset(
+            objetivos, tensor_offset_logico(objetivos, fila, o_contig));
+        if (!isfinite(indice) || indice < 0.0 || indice >= (double)columnas ||
+            (double)(size_t)indice != indice)
+            lat_lanzar_error("%s: indice de clase fuera de rango o no entero", ctx);
+        size_t i = probabilidades->grado == 1
+                       ? (size_t)indice
+                       : fila * columnas + (size_t)indice;
+        double p = tensor_leer_de_offset(
+            probabilidades, tensor_offset_logico(probabilidades, i, p_contig));
+        if (p <= 0.0)
+            lat_lanzar_error("%s: probabilidad no positiva para objetivo", ctx);
+        suma -= log(p);
+    }
+    return lat_numero(suma / (double)filas);
 }
 
 /* -------------------------------------------------------------------------

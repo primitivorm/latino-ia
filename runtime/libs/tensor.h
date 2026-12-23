@@ -74,9 +74,30 @@ LatValor lat_tensor_multiplicar(LatValor a, LatValor b);
 LatValor lat_tensor_multiplicar_escalar(LatValor a, LatValor escalar);
 LatValor lat_tensor_negativo(LatValor a);
 LatValor lat_tensor_relu(LatValor a);
+LatValor lat_tensor_sigmoide(LatValor a);
+LatValor lat_tensor_tanh(LatValor a);
+LatValor lat_tensor_softmax(LatValor a);
 
 /* Producto matricial 2-D (f32/f64) con kernel CPU bloqueado. */
 LatValor lat_tensor_matmul(LatValor a, LatValor b);
+
+/* --- Retropropagación (f32/f64) ----------------------------------------- */
+
+LatValor lat_tensor_matmul_retro_a(LatValor a, LatValor b, LatValor grad_c);
+LatValor lat_tensor_matmul_retro_b(LatValor a, LatValor b, LatValor grad_c);
+LatValor lat_tensor_relu_retro(LatValor entrada, LatValor gradiente);
+LatValor lat_tensor_softmax_retro(LatValor probabilidades, LatValor gradiente);
+LatValor lat_tensor_entropia_cruzada_retro(LatValor probabilidades,
+                                           LatValor objetivos);
+LatValor lat_tensor_normalizacion_capa(LatValor entrada, LatValor eps);
+LatValor lat_tensor_normalizacion_capa_retro(LatValor entrada,
+                                             LatValor gradiente,
+                                             LatValor eps);
+LatValor lat_tensor_suma_total_retro(LatValor entrada);
+
+/* Pérdida escalar de entropia cruzada para logits convertidos a softmax. */
+LatValor lat_tensor_entropia_cruzada(LatValor probabilidades,
+                                     LatValor objetivos);
 
 /* Reducciones: devuelven un número (double). */
 LatValor lat_tensor_suma_total(LatValor a);

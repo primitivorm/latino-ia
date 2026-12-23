@@ -1,0 +1,105 @@
+incluir "tensor"
+incluir "ia"
+incluir "mate"
+incluir "autodif.lat"
+
+funcion Densa(entrada, salida, tipo = "f64")
+    limite = 1.0 / mate.raiz(entrada)
+    aleatorios = tensor.aleatorio([entrada, salida], tipo)
+    pesos = crear_variable(tensor.multiplicar_escalar(aleatorios, limite))
+    sesgo = crear_variable(tensor.ceros([1, salida], tipo))
+    retornar {"tipo": "densa", "pesos": pesos, "sesgo": sesgo}
+fin
+
+funcion Densa_forward(capa, x)
+    z = matmul(x, capa["pesos"])
+    z["valor"] = tensor.sumar(z["valor"], capa["sesgo"]["valor"])
+    z["op"] = "densa"
+    z["padres"] = [x, capa["pesos"], capa["sesgo"]]
+    retornar z
+fin
+
+funcion Densa_parametros(capa)
+    retornar [capa["pesos"], capa["sesgo"]]
+fin
+
+funcion ReLU()
+    retornar {"tipo": "relu"}
+fin
+
+funcion ReLU_forward(capa, x)
+    retornar relu(x)
+fin
+
+funcion Sigmoide()
+    retornar {"tipo": "sigmoide"}
+fin
+
+funcion Sigmoide_forward(capa, x)
+    retornar sigmoide(x)
+fin
+
+funcion Tanh()
+    retornar {"tipo": "tanh"}
+fin
+
+funcion Tanh_forward(capa, x)
+    retornar tanh(x)
+fin
+
+funcion Softmax()
+    retornar {"tipo": "softmax"}
+fin
+
+funcion Softmax_forward(capa, x)
+    retornar softmax(x)
+fin
+
+funcion NormalizacionCapa(eps = 0.00001)
+    retornar {"tipo": "normalizacion", "eps": eps}
+fin
+
+funcion NormalizacionCapa_forward(capa, x)
+    retornar normalizacion(x, capa["eps"])
+fin
+
+funcion Secuencial(capas)
+    retornar {"capas": capas}
+fin
+
+funcion Secuencial_forward(modelo, x)
+    salida = x
+    n_capas = modelo["capas"].longitud()
+    desde (i = 0; i < n_capas; i++)
+        capa = modelo["capas"][i]
+        tipo_capa = capa["tipo"]
+        si tipo_capa == "relu"
+            salida = ReLU_forward(capa, salida)
+        osi tipo_capa == "sigmoide"
+            salida = Sigmoide_forward(capa, salida)
+        osi tipo_capa == "tanh"
+            salida = Tanh_forward(capa, salida)
+        osi tipo_capa == "softmax"
+            salida = Softmax_forward(capa, salida)
+        osi tipo_capa == "normalizacion"
+            salida = NormalizacionCapa_forward(capa, salida)
+        osi tipo_capa == "densa"
+            salida = Densa_forward(capa, salida)
+        sino
+            error("Secuencial: tipo de capa desconocido")
+        fin
+    fin
+    retornar salida
+fin
+
+funcion Secuencial_parametros(modelo)
+    resultado = []
+    n_capas = modelo["capas"].longitud()
+    desde (i = 0; i < n_capas; i++)
+        capa = modelo["capas"][i]
+        si capa["tipo"] == "densa"
+            resultado = resultado + Densa_parametros(capa)
+        fin
+    fin
+    retornar resultado
+fin
