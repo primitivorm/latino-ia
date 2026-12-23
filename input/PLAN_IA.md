@@ -10,6 +10,10 @@ IA encima de ellos. No empezar IA5 antes de cerrar el gate G0 (ver "Orden de
 implementación y gates"). El detalle de lo implementado y verificado en IA1 e
 IA2 está al final de sus secciones respectivas.
 
+**IA7 completada** (tokenizer BPE byte-level entrenable/serializable,
+datasets, ventanas, lotes, barajado determinista y división) con cobertura
+directa y E2E en backend C y LLVM.
+
 ## Contexto
 
 El objetivo es construir una infraestructura de IA (entrenamiento, datos,
