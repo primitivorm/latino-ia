@@ -28,6 +28,7 @@
 #include "libs/serializacion.h"
 #include "libs/sis.h"
 #include "libs/tensor.h"
+#include "libs/tokenizador.h"
 
 /* Función identidad: fuerza a Clang a materializar el layout completo de
  * LatValor (parámetro y valor de retorno por valor), no solo declararlo. */
@@ -405,6 +406,17 @@ void lat_abi_referenciar_todo(void) {
     (void)lat_sumar;
     (void)lat_tiempo_ns;
     (void)lat_tipo;
+    (void)lat_tokenizador_agregar_especial;
+    (void)lat_tokenizador_cargar;
+    (void)lat_tokenizador_codificar;
+    (void)lat_tokenizador_codificar_bytes;
+    (void)lat_tokenizador_decodificar;
+    (void)lat_tokenizador_decodificar_bytes;
+    (void)lat_tokenizador_entrenar;
+    (void)lat_tokenizador_guardar;
+    (void)lat_tokenizador_nuevo;
+    (void)lat_tokenizador_tokens_especiales;
+    (void)lat_tokenizador_vocabulario;
     (void)lat_liberar_todo;
     (void)lat_raices_empujar;
     (void)lat_raices_empujar_temporal;

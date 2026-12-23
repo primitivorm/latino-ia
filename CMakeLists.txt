@@ -216,7 +216,8 @@ if(LATINO_LLVM_BACKEND)
     runtime/libs/paquete.c
     runtime/libs/serializacion.c
     runtime/libs/sis.c
-    runtime/libs/tensor.c)
+    runtime/libs/tensor.c
+    runtime/libs/tokenizador.c)
   target_include_directories(latino_runtime_estatico PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/runtime)
   if(TARGET latino_blas)
     target_link_libraries(latino_runtime_estatico PUBLIC latino_blas)
@@ -248,7 +249,8 @@ add_library(latino_runtime STATIC
   runtime/libs/paquete.c
   runtime/libs/serializacion.c
   runtime/libs/sis.c
-  runtime/libs/tensor.c)
+  runtime/libs/tensor.c
+  runtime/libs/tokenizador.c)
 target_include_directories(latino_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/runtime)
 if(TARGET latino_blas)
   target_link_libraries(latino_runtime PUBLIC latino_blas)

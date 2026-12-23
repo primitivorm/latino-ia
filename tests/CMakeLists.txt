@@ -393,6 +393,35 @@ endif()
 add_test(NAME test_lib_serializacion
          COMMAND test_lib_serializacion "${CMAKE_SOURCE_DIR}/ejemplos/datos")
 
+# PLAN_IA.md (IA7): librería nativa `tokenizador` (BPE byte-level entrenable,
+# serialización LTOK versionada, tokens especiales, round-trip con NUL).
+add_executable(test_lib_tokenizador
+  test_lib_tokenizador.cpp
+  ${CMAKE_SOURCE_DIR}/runtime/latino.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/archivo.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/binario.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/cadena.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/dic.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/ia.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/lista.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/mate.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/paquete.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/sis.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/tensor.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/tokenizador.c
+)
+target_include_directories(test_lib_tokenizador PRIVATE
+  ${CMAKE_SOURCE_DIR}/runtime
+  ${CMAKE_SOURCE_DIR}/runtime/libs)
+if(TARGET latino_blas)
+  target_link_libraries(test_lib_tokenizador PRIVATE latino_blas)
+  latino_copiar_dll_blas(test_lib_tokenizador)
+endif()
+add_test(NAME test_lib_tokenizador
+         COMMAND test_lib_tokenizador
+                 "${CMAKE_SOURCE_DIR}/ejemplos/datos"
+                 "${CMAKE_CURRENT_BINARY_DIR}")
+
 # PLAN_IA.md (IA4): registro centralizado de librerías nativas y carga
 # selectiva de runtime/libs/*.c (seleccionarFuentesRuntime).
 add_executable(test_librerias_nativas
@@ -869,6 +898,31 @@ if(LATINO_LLVM_BACKEND)
             $<TARGET_FILE:latino>
             "${CMAKE_SOURCE_DIR}/runtime"
             "${CMAKE_CURRENT_BINARY_DIR}/serializacion_llvm"
+            "${CMAKE_SOURCE_DIR}/ejemplos/datos"
+            llvm
+  )
+endif()
+# PLAN_IA.md (IA7): E2E del tokenizer nativo y datasets Latina con el corpus
+# versionado, lotes, barajado, división y errores capturables.
+add_executable(test_ia_datos_e2e test_ia_datos_e2e.cpp)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ia_datos_c")
+add_test(
+  NAME test_ia_datos_e2e
+  COMMAND test_ia_datos_e2e
+          $<TARGET_FILE:latino>
+          "${CMAKE_SOURCE_DIR}/runtime"
+          "${CMAKE_CURRENT_BINARY_DIR}/ia_datos_c"
+          "${CMAKE_SOURCE_DIR}/ejemplos/datos"
+          c
+)
+if(LATINO_LLVM_BACKEND)
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ia_datos_llvm")
+  add_test(
+    NAME test_ia_datos_e2e_llvm
+    COMMAND test_ia_datos_e2e
+            $<TARGET_FILE:latino>
+            "${CMAKE_SOURCE_DIR}/runtime"
+            "${CMAKE_CURRENT_BINARY_DIR}/ia_datos_llvm"
             "${CMAKE_SOURCE_DIR}/ejemplos/datos"
             llvm
   )
