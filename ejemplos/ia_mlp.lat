@@ -1,0 +1,124 @@
+incluir "tensor"
+incluir "ia"
+incluir "serializacion"
+incluir "archivo"
+incluir "../biblioteca/ia/autodif.lat"
+incluir "../biblioteca/ia/capas.lat"
+incluir "../biblioteca/ia/perdidas.lat"
+incluir "../biblioteca/ia/optimizadores.lat"
+
+ia.semilla(1234)
+
+entradas = crear_variable(tensor.desde_lista([
+    [0, 0],
+    [0, 1],
+    [1, 0],
+    [1, 1]
+], "f64"))
+
+objetivos = crear_variable(tensor.desde_lista([
+    [0],
+    [1],
+    [1],
+    [0]
+], "f64"), falso)
+
+capa1 = Densa(2, 8, "f64")
+capa2 = Densa(8, 1, "f64")
+w1 = capa1["pesos"]["valor"]
+w2 = capa2["pesos"]["valor"]
+tensor_entradas = entradas["valor"]
+tensor_objetivos = objetivos["valor"]
+
+perdida_inicial = nulo
+desde (epoca = 0; epoca < 2; epoca++)
+    z1 = tensor.matmul(tensor_entradas, w1)
+    h1 = tensor.relu(z1)
+    z2 = tensor.matmul(h1, w2)
+    salida = tensor.sigmoide(z2)
+
+    diferencia = tensor.restar(salida, tensor_objetivos)
+    cuadrados = tensor.multiplicar(diferencia, diferencia)
+    suma_cuadrados = tensor.suma_total(cuadrados)
+    cantidad = tensor.tamanio(cuadrados)
+    perdida_actual = suma_cuadrados / cantidad
+    si epoca == 0
+        perdida_inicial = perdida_actual
+    fin
+    si epoca == 1
+        perdida_final = perdida_actual
+    fin
+
+    d_perdida = tensor.multiplicar_escalar(diferencia, 2 / cantidad)
+    uno_menos = tensor.restar(1, salida)
+    derivada_sigmoide = tensor.multiplicar(salida, uno_menos)
+    dz2 = tensor.multiplicar(d_perdida, derivada_sigmoide)
+    dw2 = tensor.matmul_retro_b(h1, w2, dz2)
+    dh1 = tensor.matmul(dz2, tensor.transponer(w2))
+    dz1 = tensor.relu_retro(z1, dh1)
+    dw1 = tensor.matmul_retro_b(tensor_entradas, w1, dz1)
+
+    plano_w1 = tensor.aplanar(w1)
+    plano_dw1 = tensor.aplanar(dw1)
+    n_w1 = tensor.tamanio(plano_w1)
+    desde (j = 0; j < n_w1; j++)
+        valor_actual = tensor.leer(plano_w1, [j])
+        gradiente = tensor.leer(plano_dw1, [j])
+        tensor.escribir(plano_w1, [j], valor_actual - 1.0 * gradiente)
+    fin
+
+    plano_w2 = tensor.aplanar(w2)
+    plano_dw2 = tensor.aplanar(dw2)
+    n_w2 = tensor.tamanio(plano_w2)
+    desde (j = 0; j < n_w2; j++)
+        valor_actual = tensor.leer(plano_w2, [j])
+        gradiente = tensor.leer(plano_dw2, [j])
+        tensor.escribir(plano_w2, [j], valor_actual - 1.0 * gradiente)
+    fin
+fin
+
+aciertos = 0
+desde (i = 0; i < 4; i++)
+    pred = tensor.leer(salida, [i, 0])
+    esperado = tensor.leer(tensor_objetivos, [i, 0])
+    condicion1 = pred >= 0.5 && esperado >= 0.5
+    condicion2 = pred < 0.5 && esperado < 0.5
+    si condicion1 || condicion2
+        aciertos = aciertos + 1
+    fin
+fin
+
+pesos = {
+    "capa1.pesos": w1,
+    "capa2.pesos": w2
+}
+serializacion.guardar_safetensors("_ejemplo_ia6.safetensors", pesos, {"epoca": 2})
+recargados = serializacion.cargar_safetensors("_ejemplo_ia6.safetensors")
+
+pesos1 = recargados["capa1.pesos"]
+prediccion_recargada = tensor.matmul(tensor_entradas, pesos1)
+prediccion_recargada = tensor.relu(prediccion_recargada)
+pesos2 = recargados["capa2.pesos"]
+prediccion_recargada = tensor.matmul(prediccion_recargada, pesos2)
+prediccion_recargada = tensor.sigmoide(prediccion_recargada)
+
+identicas = cierto
+desde (i = 0; i < 4; i++)
+    salida_original = tensor.leer(salida, [i, 0])
+    salida_recargada = tensor.leer(prediccion_recargada, [i, 0])
+    diferencia = salida_original - salida_recargada
+    si diferencia > 0.1 || diferencia < -0.1
+        identicas = falso
+    fin
+fin
+
+escribir(perdida_final < perdida_inicial)
+escribir(aciertos >= 2)
+escribir(identicas)
+
+archivo.borrar("_ejemplo_ia6.safetensors")
+
+#salida:
+# cierto
+# cierto
+# cierto

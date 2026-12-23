@@ -220,6 +220,18 @@ void lat_abi_referenciar_todo(void) {
     (void)lat_tensor_maximo;
     (void)lat_tensor_minimo;
     (void)lat_tensor_relu;
+    (void)lat_tensor_sigmoide;
+    (void)lat_tensor_tanh;
+    (void)lat_tensor_softmax;
+    (void)lat_tensor_matmul_retro_a;
+    (void)lat_tensor_matmul_retro_b;
+    (void)lat_tensor_relu_retro;
+    (void)lat_tensor_softmax_retro;
+    (void)lat_tensor_entropia_cruzada_retro;
+    (void)lat_tensor_normalizacion_capa;
+    (void)lat_tensor_normalizacion_capa_retro;
+    (void)lat_tensor_suma_total_retro;
+    (void)lat_tensor_entropia_cruzada;
     (void)lat_bloque_nuevo;
     (void)lat_lanzar_error;
     (void)lat_memoria_alineada_liberar;

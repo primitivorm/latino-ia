@@ -1,0 +1,205 @@
+incluir "tensor"
+incluir "ia"
+incluir "mate"
+
+funcion crear_variable(valor, requiere_gradiente = cierto)
+    retornar {
+        "valor": valor,
+        "gradiente": nulo,
+        "requiere_gradiente": requiere_gradiente,
+        "op": "",
+        "padres": [],
+        "extras": []
+    }
+fin
+
+funcion sumar_gradiente(v, grad)
+    si v["gradiente"] == nulo
+        v["gradiente"] = grad
+    sino
+        v["gradiente"] = tensor.sumar(v["gradiente"], grad)
+    fin
+fin
+
+funcion retropropagar_nodo(v, grad = nulo)
+    si grad != nulo
+        sumar_gradiente(v, grad)
+    fin
+    si v["op"] == ""
+        retornar
+    fin
+
+    padres = v["padres"]
+    si v["op"] == "matmul"
+        da = tensor.matmul_retro_a(padres[0]["valor"], padres[1]["valor"], v["gradiente"])
+        db = tensor.matmul_retro_b(padres[0]["valor"], padres[1]["valor"], v["gradiente"])
+        retropropagar_nodo(padres[0], da)
+        retropropagar_nodo(padres[1], db)
+    osi v["op"] == "densa"
+        da = tensor.matmul_retro_a(padres[0]["valor"], padres[1]["valor"], v["gradiente"])
+        db = tensor.matmul_retro_b(padres[0]["valor"], padres[1]["valor"], v["gradiente"])
+        retropropagar_nodo(padres[0], da)
+        retropropagar_nodo(padres[1], db)
+    osi v["op"] == "relu"
+        dg = tensor.relu_retro(padres[0]["valor"], v["gradiente"])
+        retropropagar_nodo(padres[0], dg)
+    osi v["op"] == "sigmoide"
+        uno_menos_y = tensor.restar(1, v["valor"])
+        dy = tensor.multiplicar(v["valor"], uno_menos_y)
+        dg = tensor.multiplicar(dy, v["gradiente"])
+        retropropagar_nodo(padres[0], dg)
+    osi v["op"] == "tanh"
+        y2 = tensor.multiplicar(v["valor"], v["valor"])
+        dy = tensor.restar(1, y2)
+        dg = tensor.multiplicar(dy, v["gradiente"])
+        retropropagar_nodo(padres[0], dg)
+    osi v["op"] == "softmax"
+        dg = tensor.softmax_retro(v["valor"], v["gradiente"])
+        retropropagar_nodo(padres[0], dg)
+    osi v["op"] == "entropia"
+        dg = tensor.entropia_cruzada_retro(padres[0]["valor"], v["extras"][0])
+        dg = tensor.multiplicar_escalar(dg, v["gradiente"])
+        retropropagar_nodo(padres[0], dg)
+    osi v["op"] == "normalizacion"
+        dg = tensor.normalizacion_capa_retro(padres[0]["valor"], v["gradiente"], v["extras"][0])
+        retropropagar_nodo(padres[0], dg)
+    osi v["op"] == "suma"
+        dg = tensor.suma_total_retro(padres[0]["valor"])
+        dg = tensor.multiplicar_escalar(dg, v["gradiente"])
+        retropropagar_nodo(padres[0], dg)
+    osi v["op"] == "mse"
+        diferencia = tensor.restar(padres[0]["valor"], v["extras"][0])
+        n = tensor.tamanio(diferencia)
+        dg = tensor.multiplicar_escalar(diferencia, 2 / n)
+        dg = tensor.multiplicar(dg, v["gradiente"])
+        retropropagar_nodo(padres[0], dg)
+    fin
+fin
+
+funcion matmul(a, b)
+    v = crear_variable(tensor.matmul(a["valor"], b["valor"]), cierto)
+    v["op"] = "matmul"
+    v["padres"] = [a, b]
+    retornar v
+fin
+
+funcion relu(a)
+    v = crear_variable(tensor.relu(a["valor"]), cierto)
+    v["op"] = "relu"
+    v["padres"] = [a]
+    retornar v
+fin
+
+funcion sigmoide(a)
+    v = crear_variable(tensor.sigmoide(a["valor"]), cierto)
+    v["op"] = "sigmoide"
+    v["padres"] = [a]
+    retornar v
+fin
+
+funcion tanh(a)
+    v = crear_variable(tensor.tanh(a["valor"]), cierto)
+    v["op"] = "tanh"
+    v["padres"] = [a]
+    retornar v
+fin
+
+funcion softmax(a)
+    v = crear_variable(tensor.softmax(a["valor"]), cierto)
+    v["op"] = "softmax"
+    v["padres"] = [a]
+    retornar v
+fin
+
+funcion normalizacion(a, eps = 0.00001)
+    v = crear_variable(tensor.normalizacion_capa(a["valor"], eps), cierto)
+    v["op"] = "normalizacion"
+    v["padres"] = [a]
+    v["extras"] = [eps]
+    retornar v
+fin
+
+funcion suma(a)
+    v = crear_variable(tensor.suma_total(a["valor"]), cierto)
+    v["op"] = "suma"
+    v["padres"] = [a]
+    retornar v
+fin
+
+funcion entropia_cruzada_autodif(probabilidades, objetivos)
+    escalar = tensor.entropia_cruzada(probabilidades["valor"], objetivos["valor"])
+    tipo_p = tensor.tipo(probabilidades["valor"])
+    v = crear_variable(tensor.desde_lista([escalar], tipo_p), cierto)
+    v["op"] = "entropia"
+    v["padres"] = [probabilidades]
+    v["extras"] = [objetivos["valor"]]
+    retornar v
+fin
+
+funcion error_cuadratico_medio_autodif(prediccion, objetivo)
+    diferencia = tensor.restar(prediccion["valor"], objetivo["valor"])
+    cuadrados = tensor.multiplicar(diferencia, diferencia)
+    suma_cuadrados = tensor.suma_total(cuadrados)
+    tamanio_cuadrados = tensor.tamanio(cuadrados)
+    tipo_c = tensor.tipo(cuadrados)
+    valor_mse = suma_cuadrados / tamanio_cuadrados
+    tensor_mse = tensor.desde_lista([valor_mse], tipo_c)
+    v = crear_variable(tensor_mse, cierto)
+    v["op"] = "mse"
+    v["padres"] = [prediccion]
+    v["extras"] = [objetivo["valor"]]
+    retornar v
+fin
+
+funcion retropropagar(v, grad = nulo)
+    si grad == nulo
+        tipo_v = tensor.tipo(v["valor"])
+        grad = tensor.unos([1], tipo_v)
+    fin
+    retropropagar_nodo(v, grad)
+fin
+
+funcion comprobar_gradientes(f, variables, eps = 0.000001)
+    si eps <= 0
+        error("comprobar_gradientes: eps debe ser positivo")
+    fin
+    maxima_diferencia = 0
+    n_variables = variables.longitud()
+    desde (i = 0; i < n_variables; i++)
+        v = variables[i]
+        plano = tensor.aplanar(v["valor"])
+        n_plano = tensor.tamanio(plano)
+        desde (j = 0; j < n_plano; j++)
+            original = tensor.leer(plano, [j])
+            tensor.escribir(plano, [j], original + eps)
+            mas = f()
+            tensor.escribir(plano, [j], original - eps)
+            menos = f()
+            tensor.escribir(plano, [j], original)
+
+            mas_escalar = mas
+            si tipo(mas) == "Variable"
+                mas_escalar = tensor.suma_total(mas["valor"])
+            osi tipo(mas) == "tensor"
+                mas_escalar = tensor.suma_total(mas)
+            fin
+            menos_escalar = menos
+            si tipo(menos) == "Variable"
+                menos_escalar = tensor.suma_total(menos["valor"])
+            osi tipo(menos) == "tensor"
+                menos_escalar = tensor.suma_total(menos)
+            fin
+            numerico = (mas_escalar - menos_escalar) / (2 * eps)
+            analitico = 0
+            si v["gradiente"] != nulo
+                gradiente_plano = tensor.aplanar(v["gradiente"])
+                analitico = tensor.leer(gradiente_plano, [j])
+            fin
+            diferencia = mate.abs(numerico - analitico)
+            si diferencia > maxima_diferencia
+                maxima_diferencia = diferencia
+            fin
+        fin
+    fin
+    retornar maxima_diferencia
+fin
