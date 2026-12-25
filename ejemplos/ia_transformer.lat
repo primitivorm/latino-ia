@@ -1,0 +1,74 @@
+# PLAN_IA.md (IA8) - transformer propio: forward, cache KV, checkpoint y
+# muestreo determinista sobre un modelo diminuto de pesos conocidos.
+incluir "tensor"
+incluir "ia"
+incluir "archivo"
+incluir "../biblioteca/ia/transformer.lat"
+incluir "../biblioteca/ia/muestreo.lat"
+
+m = transformer_crear({
+    "vocabulario": 6,
+    "dimension": 4,
+    "cabezas": 2,
+    "capas": 1,
+    "oculta": 8,
+    "longitud_maxima": 4,
+    "normalizacion": "rmsnorm",
+    "activacion": "tanh",
+    "tipo": "f32"
+})
+
+pesos = m["pesos"]
+pesos["embedding.tokens"] = tensor.llena([6, 4], "f32", 0.25)
+pesos["embedding.posicion"] = tensor.llena([4, 4], "f32", 0.1)
+pesos["capas.0.atencion.q"] = tensor.llena([4, 4], "f32", 0.5)
+pesos["capas.0.atencion.k"] = tensor.llena([4, 4], "f32", 0.5)
+pesos["capas.0.atencion.v"] = tensor.llena([4, 4], "f32", 0.5)
+pesos["capas.0.atencion.o"] = tensor.llena([4, 4], "f32", 0.5)
+pesos["capas.0.mlp.w1"] = tensor.llena([4, 8], "f32", 0.5)
+pesos["capas.0.mlp.w2"] = tensor.llena([8, 4], "f32", 0.5)
+pesos["cabeza.peso"] = tensor.llena([4, 6], "f32", 0.5)
+
+# 1. Forward completo: logits [V] del ultimo token.
+logits = transformer_forward(m, [1, 2, 3])
+escribir(tensor.forma(logits))
+escribir(tensor.tipo(logits))
+escribir(avaricioso(logits))
+
+# 2. Cache incremental por tramos == recalculo completo.
+transformer_reiniciar_cache(m)
+transformer_forward(m, [1], cierto)
+transformer_forward(m, [2], cierto)
+incremental = transformer_forward(m, [3], cierto)
+escribir(m["posicion"])
+diferencia = tensor.leer(incremental, [0]) - tensor.leer(logits, [0])
+escribir(diferencia > -0.0001 && diferencia < 0.0001)
+
+# 3. Guardar/cargar checkpoint conserva los pesos (sin cache ni posicion).
+transformer_guardar_checkpoint(m, "_ejemplo_ia8.ckpt", {"paso": 3})
+recargado = transformer_cargar_checkpoint("_ejemplo_ia8.ckpt")
+escribir(recargado["posicion"])
+logits2 = transformer_forward(recargado, [1, 2, 3])
+diferencia2 = tensor.leer(logits2, [0]) - tensor.leer(logits, [0])
+escribir(diferencia2 > -0.0001 && diferencia2 < 0.0001)
+
+# 4. Muestreo determinista con la misma semilla.
+ia.semilla(7)
+a = muestrear(logits2, 0.8, 3, 0.9, 1.2, [1, 2])
+ia.semilla(7)
+b = muestrear(logits2, 0.8, 3, 0.9, 1.2, [1, 2])
+escribir(a == b)
+escribir(a >= 0 && a < 6)
+
+archivo.borrar("_ejemplo_ia8.ckpt")
+
+#salida:
+# [6]
+# f32
+# 0
+# 3
+# cierto
+# 0
+# cierto
+# cierto
+# cierto

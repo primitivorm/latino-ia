@@ -233,6 +233,11 @@ void lat_abi_referenciar_todo(void) {
     (void)lat_tensor_normalizacion_capa_retro;
     (void)lat_tensor_suma_total_retro;
     (void)lat_tensor_entropia_cruzada;
+    (void)lat_tensor_embedding;
+    (void)lat_tensor_atencion_causal_cache;
+    (void)lat_tensor_rmsnorm;
+    (void)lat_tensor_argmax;
+    (void)lat_tensor_muestrear;
     (void)lat_bloque_nuevo;
     (void)lat_lanzar_error;
     (void)lat_memoria_alineada_liberar;
