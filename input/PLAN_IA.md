@@ -14,6 +14,13 @@ IA2 está al final de sus secciones respectivas.
 datasets, ventanas, lotes, barajado determinista y división) con cobertura
 directa y E2E en backend C y LLVM.
 
+**IA8 completada** (transformer propio: embedding de tokens y posicional,
+atención causal multi-cabeza con caché KV preasignada, LayerNorm/RMSNorm,
+MLP con activación, cabeza de vocabulario, checkpoint LATCKPT y muestreo
+greedy/temperatura/top-k/top-p/penalización) con kernels nativos en
+`runtime/libs/tensor`, fixture versionado, pruebas unitarias/E2E y REPL en
+backend C y LLVM.
+
 ## Contexto
 
 El objetivo es construir una infraestructura de IA (entrenamiento, datos,
@@ -565,6 +572,73 @@ programa .lat (modelo, entrenamiento, datos, serving)
   produce el mismo resultado que recalcular la secuencia completa;
   determinismo con la misma semilla; C/LLVM/REPL; Valgrind 0 en el caso
   curado.
+
+**Estado IA8 (completada):**
+
+- Kernels nativos en `runtime/libs/tensor.{h,c}` (prefijo `lat_tensor_`,
+  declarados en `tools/abi_probe.c` para el ABI LLVM), validando tipos,
+  formas, índices, límites y finitud con `lat_lanzar_error` capturable y
+  liberando temporales C antes de lanzar:
+  - `lat_tensor_embedding(pesos[V,D], indices)` → `[L,D]` (lista o tensor
+    1-D i32/i64; conserva f32/f64 y admite vistas no contiguas).
+  - `lat_tensor_atencion_causal_cache(q,k,v,cache_k,cache_v,pos_inicio,cabezas)`
+    → `[L,D]`: escribe K/V nuevos en la caché en `pos_inicio`, atiende contra
+    todas las claves `0..pos+i` con máscara causal, separa cabezas y rechaza
+    caché que comparta almacenamiento con q/k/v.
+  - `lat_tensor_rmsnorm(x, peso, eps)`: normaliza cada fila por
+    `1/sqrt(media(x^2)+eps)` y aplica `peso` (grado ≥ 1, misma última dim).
+  - `lat_tensor_argmax(a)`: índice aplanado del primer máximo f32/f64.
+  - `lat_tensor_muestrear(logits, temperatura, top_k, top_p, penalizacion,
+    historial)`: greedy si `temperatura == 0` (sin consumir RNG), si no
+    softmax con top-k/top-p, un sorteo `lat_ia_rng_uniforme()` y penalización
+    aplicada una sola vez por token único del historial (`s>0 ? s/p :
+    s*p`); histograma como lista, tensor 1-D i32/i64 o nulo.
+- `biblioteca/ia/transformer.lat`: modelo en diccionario `{"config", "pesos",
+  "cache", "posicion"}`. Config con `vocabulario`, `dimension`, `cabezas`,
+  `capas`, `oculta`, `longitud_maxima` y opcionales `eps` (1e-5),
+  `activacion` (`relu`/`sigmoide`/`tanh`), `normalizacion`
+  (`layernorm`/`rmsnorm`) y `tipo` (`f64`/`f32`). Claves de pesos:
+  `embedding.tokens [V,D]`, `embedding.posicion [Lmax,D]`,
+  `capas.<i>.norm1.{peso,sesgo}`, `capas.<i>.atencion.{q,k,v,o} [D,D]`,
+  `capas.<i>.norm2.{peso,sesgo}`, `capas.<i>.mlp.w1 [D,F]`,
+  `capas.<i>.mlp.w2 [F,D]`, `final.norm.{peso,sesgo}`, `cabeza.peso [D,V]`.
+  API: `transformer_crear`, `transformer_cargar_checkpoint` (lee
+  `estado.config` y valida claves/tipos/formas), `transformer_guardar_checkpoint`
+  (estado `{"config", "extra"?}`, nunca persiste la caché KV),
+  `transformer_reiniciar_cache`, `transformer_forward(modelo, tokens,
+  usar_cache = falso)`; en modo incremental comprueba `pos+L <= Lmax`,
+  actualiza la caché y avanza `posicion` solo si tiene éxito; el modo
+  completo usa caché local en posición 0 sin tocar la del modelo.
+- `biblioteca/ia/muestreo.lat`: `avaricioso`, `por_temperatura`, `top_k`,
+  `top_p`, `con_penalizacion` y `muestrear(logits, temperatura = 1.0,
+  k = 0, p = 1.0, penalizacion = 1.0, historial = [])` (parámetros `k`/`p`
+  para no sombrear los nombres de función).
+- Fixture offline en `tools/referencia_transformer.py` (no se ejecuta en
+  CI; Python de solo biblioteca estándar en la máquina de desarrollo que
+  genera pesos y logits de referencia) y artefactos versionados
+  `ejemplos/datos/ia_transformer.ckpt` (LayerNorm/f64, V=12, D=8, H=2,
+  capas=2, F=16, Lmax=8, relu), `ia_transformer_rmsnorm.ckpt`
+  (RMSNorm/f32, V=8, D=4, H=2, capas=1, F=8, Lmax=6, tanh) y
+  `ia_transformer_ref.txt` (tokens, logits y greedy esperados; el script
+  verifica además que caché incremental coincide con recálculo completo).
+- Pruebas: `tests/test_lib_tensor.cpp` suma `prueba_inferencia_transformer`
+  (291 comprobaciones en total) con matices de embedding, atención causal
+  multi-cabeza e incremental, RMSNorm, argmax, muestreo determinista y
+  errores; `tests/test_ia_transformer_e2e.cpp` (registrado como
+  `test_ia_transformer_e2e` y variante `_llvm`) cubre logits contra fixture,
+  equivalencia caché vs completo, `usar_cache` sin mover posición, round-trip
+  de checkpoint, muestreo y errores capturables; `ejemplos/ia_transformer.lat`
+  entra en `test_e2e` (C y `_llvm`); `tests/test_repl_e2e.cpp` agrega
+  `transformer_celdas_repl` (incluir transformer/muestreo desde
+  `biblioteca/ia`, forward con caché, muestreo reproducible y errores de
+  capacidad/forma recuperados en JIT). `tools/valgrind.sh` incluye
+  `ia_mlp` e `ia_transformer` entre los casos curados.
+- Verificación realizada: `test_lib_tensor`, `test_ia_transformer_e2e` (C y
+  LLVM), `e2e_ia_transformer` (C y LLVM) y `test_repl_e2e` (LLVM/JIT) en
+  verde; la compilación y ejecución manual de los ejemplos y del fixture
+  coinciden con los logits/IDs esperados dentro de tolerancia. El gate de
+  Valgrind debe ejecutarse en Linux/macOS (esta máquina de desarrollo es
+  Windows y no dispone de `tools/valgrind.sh` ejecutable allí).
 
 #### IA9 — Entrenamiento de un transformer pequeño de punta a punta
 

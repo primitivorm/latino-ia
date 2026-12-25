@@ -1,0 +1,365 @@
+// biblioteca/ia/transformer.lat — PLAN_IA.md (IA8): transformer decoder
+// pequeno para inferencia (batch = 1, secuencia acotada) con cache KV.
+//
+// Arquitectura (estilo GPT, pre-norm):
+//   embedding de tokens [V, D] + embedding posicional [Lmax, D]
+//   por capa:
+//     x = x + atencion_causal(LayerNorm|RMSNorm(x)) @ Wo
+//     x = x + MLP(LayerNorm|RMSNorm(x))
+//   LayerNorm|RMSNorm final y cabeza lineal [D, V]
+//
+// Uso:
+//   incluir "tensor"
+//   incluir "../biblioteca/ia/transformer.lat"
+//   modelo = transformer_cargar_checkpoint("modelo.ckpt")
+//   logits = transformer_forward(modelo, [1, 2, 3])           # completa
+//   logits = transformer_forward(modelo, [4], cierto)         # incremental
+//
+// Todos los bucles pesados viven en la libreria nativa `tensor`; aqui solo se
+// orquesta. Los errores de validacion se lanzan con `lanzar` (capturables con
+// intentar/atrapar). La cache KV es transitoria: no se guarda en el checkpoint;
+// al cargar un modelo se parte de `posicion = 0` y cache en ceros.
+
+incluir "tensor"
+incluir "mate"
+incluir "dic"
+incluir "lista"
+incluir "serializacion"
+
+// --- Utilidades internas --------------------------------------------------
+
+funcion _transformer_entero_positivo(v)
+    si tipo(v) != "numero"
+        retornar falso
+    fin
+    si mate.es_finito(v) == falso
+        retornar falso
+    fin
+    si mate.truncar(v) != v
+        retornar falso
+    fin
+    retornar v >= 1
+fin
+
+funcion _transformer_requerir(config, clave, contexto)
+    si dic.contiene(config, clave) == falso
+        lanzar contexto .. ": falta la clave '" .. clave .. "' en config"
+    fin
+fin
+
+funcion _transformer_config(config)
+    si tipo(config) != "dic"
+        lanzar "transformer: config debe ser un diccionario"
+    fin
+    claves = ["vocabulario", "dimension", "cabezas", "capas", "oculta", "longitud_maxima"]
+    desde (i = 0; i < claves.longitud(); i++)
+        _transformer_requerir(config, claves[i], "transformer")
+    fin
+    v = config["vocabulario"]
+    d = config["dimension"]
+    h = config["cabezas"]
+    n = config["capas"]
+    f = config["oculta"]
+    lmax = config["longitud_maxima"]
+    si _transformer_entero_positivo(v) == falso
+        lanzar "transformer: vocabulario debe ser un entero positivo"
+    fin
+    si _transformer_entero_positivo(d) == falso
+        lanzar "transformer: dimension debe ser un entero positivo"
+    fin
+    si _transformer_entero_positivo(h) == falso
+        lanzar "transformer: cabezas debe ser un entero positivo"
+    fin
+    si _transformer_entero_positivo(n) == falso
+        lanzar "transformer: capas debe ser un entero positivo"
+    fin
+    si _transformer_entero_positivo(f) == falso
+        lanzar "transformer: oculta debe ser un entero positivo"
+    fin
+    si _transformer_entero_positivo(lmax) == falso
+        lanzar "transformer: longitud_maxima debe ser un entero positivo"
+    fin
+    si d % h != 0
+        lanzar "transformer: dimension debe ser divisible entre cabezas"
+    fin
+
+    eps = 0.00001
+    si dic.contiene(config, "eps")
+        eps = config["eps"]
+        si tipo(eps) != "numero" || mate.es_finito(eps) == falso || eps <= 0
+            lanzar "transformer: eps debe ser un numero finito mayor que cero"
+        fin
+    fin
+
+    activacion = "relu"
+    si dic.contiene(config, "activacion")
+        activacion = config["activacion"]
+    fin
+    si activacion != "relu" && activacion != "sigmoide" && activacion != "tanh"
+        lanzar "transformer: activacion desconocida (use relu, sigmoide o tanh)"
+    fin
+
+    normalizacion = "layernorm"
+    si dic.contiene(config, "normalizacion")
+        normalizacion = config["normalizacion"]
+    fin
+    si normalizacion != "layernorm" && normalizacion != "rmsnorm"
+        lanzar "transformer: normalizacion desconocida (use layernorm o rmsnorm)"
+    fin
+
+    dt = "f64"
+    si dic.contiene(config, "tipo")
+        dt = config["tipo"]
+    fin
+    si dt != "f32" && dt != "f64"
+        lanzar "transformer: tipo debe ser f32 o f64"
+    fin
+
+    retornar {
+        "vocabulario": v,
+        "dimension": d,
+        "cabezas": h,
+        "capas": n,
+        "oculta": f,
+        "longitud_maxima": lmax,
+        "eps": eps,
+        "activacion": activacion,
+        "normalizacion": normalizacion,
+        "tipo": dt
+    }
+fin
+
+funcion _transformer_misma_forma(a, b)
+    si a.longitud() != b.longitud()
+        retornar falso
+    fin
+    desde (i = 0; i < a.longitud(); i++)
+        si a[i] != b[i]
+            retornar falso
+        fin
+    fin
+    retornar cierto
+fin
+
+funcion _transformer_longitud(tokens, contexto)
+    si tipo(tokens) == "lista"
+        retornar tokens.longitud()
+    fin
+    si tipo(tokens) == "tensor"
+        forma = tensor.forma(tokens)
+        si forma.longitud() != 1
+            lanzar contexto .. ": tokens debe ser un tensor 1-D"
+        fin
+        retornar forma[0]
+    fin
+    lanzar contexto .. ": tokens debe ser una lista o un tensor 1-D"
+    retornar 0
+fin
+
+funcion _transformer_crear_cache(config)
+    caches = []
+    desde (i = 0; i < config["capas"]; i++)
+        forma = [config["longitud_maxima"], config["dimension"]]
+        lista.agregar(caches, {
+            "k": tensor.ceros(forma, config["tipo"]),
+            "v": tensor.ceros(forma, config["tipo"])
+        })
+    fin
+    retornar caches
+fin
+
+funcion _transformer_normalizar(x, pesos, prefijo, config)
+    eps = config["eps"]
+    peso = pesos[prefijo .. ".peso"]
+    si config["normalizacion"] == "rmsnorm"
+        retornar tensor.rmsnorm(x, peso, eps)
+    fin
+    y = tensor.normalizacion_capa(x, eps)
+    y = tensor.multiplicar(y, peso)
+    retornar tensor.sumar(y, pesos[prefijo .. ".sesgo"])
+fin
+
+funcion _transformer_activar(h, nombre)
+    si nombre == "sigmoide"
+        retornar tensor.sigmoide(h)
+    fin
+    si nombre == "tanh"
+        retornar tensor.tanh(h)
+    fin
+    retornar tensor.relu(h)
+fin
+
+// --- API publica ----------------------------------------------------------
+
+// Crea un modelo con pesos en ceros y cache KV preasignada a partir de
+// `config`; devuelve el diccionario del modelo listo para `transformer_forward`.
+funcion transformer_crear(config)
+    c = _transformer_config(config)
+    v = c["vocabulario"]
+    d = c["dimension"]
+    f = c["oculta"]
+    lmax = c["longitud_maxima"]
+    dt = c["tipo"]
+    pesos = {}
+    pesos["embedding.tokens"] = tensor.ceros([v, d], dt)
+    pesos["embedding.posicion"] = tensor.ceros([lmax, d], dt)
+    desde (i = 0; i < c["capas"]; i++)
+        pref = "capas." .. i .. "."
+        pesos[pref .. "norm1.peso"] = tensor.unos([d], dt)
+        pesos[pref .. "norm1.sesgo"] = tensor.ceros([d], dt)
+        pesos[pref .. "atencion.q"] = tensor.ceros([d, d], dt)
+        pesos[pref .. "atencion.k"] = tensor.ceros([d, d], dt)
+        pesos[pref .. "atencion.v"] = tensor.ceros([d, d], dt)
+        pesos[pref .. "atencion.o"] = tensor.ceros([d, d], dt)
+        pesos[pref .. "norm2.peso"] = tensor.unos([d], dt)
+        pesos[pref .. "norm2.sesgo"] = tensor.ceros([d], dt)
+        pesos[pref .. "mlp.w1"] = tensor.ceros([d, f], dt)
+        pesos[pref .. "mlp.w2"] = tensor.ceros([f, d], dt)
+    fin
+    pesos["final.norm.peso"] = tensor.unos([d], dt)
+    pesos["final.norm.sesgo"] = tensor.ceros([d], dt)
+    pesos["cabeza.peso"] = tensor.ceros([d, v], dt)
+    retornar {
+        "config": c,
+        "pesos": pesos,
+        "cache": _transformer_crear_cache(c),
+        "posicion": 0
+    }
+fin
+
+// Carga un checkpoint LATCKPT (IA5) con `estado.config` y los pesos del
+// modelo; valida todas las claves, formas y tipos antes de devolverlo.
+funcion transformer_cargar_checkpoint(ruta)
+    ckpt = serializacion.cargar_checkpoint(ruta)
+    estado = ckpt["estado"]
+    si tipo(estado) != "dic" || dic.contiene(estado, "config") == falso
+        lanzar "transformer_cargar_checkpoint: el checkpoint no contiene estado.config"
+    fin
+    modelo = transformer_crear(estado["config"])
+    tensores = ckpt["tensores"]
+    esperados = modelo["pesos"]
+    claves = dic.llaves(esperados)
+    desde (i = 0; i < claves.longitud(); i++)
+        clave = claves[i]
+        si dic.contiene(tensores, clave) == falso
+            lanzar "transformer_cargar_checkpoint: falta el tensor '" .. clave .. "'"
+        fin
+        t = tensores[clave]
+        e = esperados[clave]
+        si tensor.tipo(t) != tensor.tipo(e)
+            lanzar "transformer_cargar_checkpoint: tipo incompatible en '" .. clave .. "'"
+        fin
+        si _transformer_misma_forma(tensor.forma(t), tensor.forma(e)) == falso
+            lanzar "transformer_cargar_checkpoint: forma incompatible en '" .. clave .. "'"
+        fin
+        esperados[clave] = t
+    fin
+    retornar modelo
+fin
+
+// Guarda los pesos y la configuracion del modelo en un checkpoint LATCKPT.
+// `estado_extra` (diccionario o nulo) se guarda bajo `estado.extra`; la cache
+// KV no se persiste.
+funcion transformer_guardar_checkpoint(modelo, ruta, estado_extra = nulo)
+    si tipo(modelo) != "dic" || dic.contiene(modelo, "pesos") == falso
+        lanzar "transformer_guardar_checkpoint: modelo invalido"
+    fin
+    estado = {"config": modelo["config"]}
+    si estado_extra != nulo
+        si tipo(estado_extra) != "dic"
+            lanzar "transformer_guardar_checkpoint: estado_extra debe ser un diccionario o nulo"
+        fin
+        estado["extra"] = estado_extra
+    fin
+    serializacion.guardar_checkpoint(ruta, modelo["pesos"], estado)
+    retornar nulo
+fin
+
+// Vacia la cache KV y la posicion del modelo (sin tocar los pesos).
+funcion transformer_reiniciar_cache(modelo)
+    si tipo(modelo) != "dic" || dic.contiene(modelo, "config") == falso
+        lanzar "transformer_reiniciar_cache: modelo invalido"
+    fin
+    modelo["cache"] = _transformer_crear_cache(modelo["config"])
+    modelo["posicion"] = 0
+    retornar modelo
+fin
+
+// Ejecuta el transformer sobre `tokens` (lista o tensor 1-D i32/i64) y
+// devuelve los logits [V] del ultimo token.
+//   usar_cache = cierto: continua desde `modelo.posicion` usando/actualizando
+//     las caches KV del modelo y avanza la posicion.
+//   usar_cache = falso: recalcula la secuencia completa desde la posicion 0
+//     con una cache local, sin modificar la del modelo ni su posicion.
+funcion transformer_forward(modelo, tokens, usar_cache = falso)
+    si tipo(modelo) != "dic" || dic.contiene(modelo, "config") == falso || dic.contiene(modelo, "pesos") == falso
+        lanzar "transformer_forward: modelo invalido"
+    fin
+    config = modelo["config"]
+    pesos = modelo["pesos"]
+    d = config["dimension"]
+    lmax = config["longitud_maxima"]
+    n_capas = config["capas"]
+    h = config["cabezas"]
+    v = config["vocabulario"]
+    dt = config["tipo"]
+    L = _transformer_longitud(tokens, "transformer_forward")
+    si L < 1
+        lanzar "transformer_forward: tokens no puede estar vacio"
+    fin
+
+    si usar_cache
+        pos = modelo["posicion"]
+        caches = modelo["cache"]
+        si tipo(pos) != "numero" || pos < 0 || mate.truncar(pos) != pos
+            lanzar "transformer_forward: posicion del modelo invalida"
+        fin
+        si caches.longitud() != n_capas
+            lanzar "transformer_forward: la cache del modelo no coincide con las capas"
+        fin
+    sino
+        pos = 0
+        caches = []
+        desde (i = 0; i < n_capas; i++)
+            lista.agregar(caches, {
+                "k": tensor.ceros([lmax, d], dt),
+                "v": tensor.ceros([lmax, d], dt)
+            })
+        fin
+    fin
+
+    si pos + L > lmax
+        lanzar "transformer_forward: posicion + longitud supera longitud_maxima"
+    fin
+
+    x = tensor.embedding(pesos["embedding.tokens"], tokens)
+    posicional = tensor.rebanar(pesos["embedding.posicion"], 0, pos, pos + L)
+    x = tensor.sumar(x, posicional)
+
+    desde (capa = 0; capa < n_capas; capa++)
+        pref = "capas." .. capa .. "."
+        norm1 = _transformer_normalizar(x, pesos, pref .. "norm1", config)
+        q = tensor.matmul(norm1, pesos[pref .. "atencion.q"])
+        k = tensor.matmul(norm1, pesos[pref .. "atencion.k"])
+        vv = tensor.matmul(norm1, pesos[pref .. "atencion.v"])
+        atencion = tensor.atencion_causal_cache(
+            q, k, vv, caches[capa]["k"], caches[capa]["v"], pos, h)
+        atencion = tensor.matmul(atencion, pesos[pref .. "atencion.o"])
+        x = tensor.sumar(x, atencion)
+
+        norm2 = _transformer_normalizar(x, pesos, pref .. "norm2", config)
+        oculta = tensor.matmul(norm2, pesos[pref .. "mlp.w1"])
+        oculta = _transformer_activar(oculta, config["activacion"])
+        mlp = tensor.matmul(oculta, pesos[pref .. "mlp.w2"])
+        x = tensor.sumar(x, mlp)
+    fin
+
+    x = _transformer_normalizar(x, pesos, "final.norm", config)
+    ultima = tensor.rebanar(x, 0, L - 1, L)
+    logits = tensor.matmul(ultima, pesos["cabeza.peso"])
+    logits = tensor.remodelar(logits, [v])
+    si usar_cache
+        modelo["posicion"] = pos + L
+    fin
+    retornar logits
+fin

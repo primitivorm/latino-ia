@@ -859,6 +859,381 @@ static void prueba_direccion() {
     limpiar();
 }
 
+// ---------------------------------------------------------------------------
+// Inferencia de transformers (IA8): embedding, atencion causal con cache KV,
+// RMSNorm, argmax y muestreo determinista.
+// ---------------------------------------------------------------------------
+static void prueba_inferencia_transformer() {
+    limpiar();
+
+    // --- embedding --------------------------------------------------------
+    LatValor pesos = lat_tensor_desde_lista(
+        lat_lista_de(4,
+            lat_lista_de(2, lat_numero(1), lat_numero(2)),
+            lat_lista_de(2, lat_numero(3), lat_numero(4)),
+            lat_lista_de(2, lat_numero(5), lat_numero(6)),
+            lat_lista_de(2, lat_numero(7), lat_numero(8))),
+        lat_cadena("f64"));
+    LatValor emb = lat_tensor_embedding(
+        pesos, lat_lista_de(3, lat_numero(2), lat_numero(0), lat_numero(3)));
+    CHECK(emb.tipo == LAT_TENSOR && a_std_string(lat_tensor_tipo(emb)) == "f64",
+          "embedding conserva f64");
+    CHECK(a_std_string(lat_tensor_forma(emb)) == "[3, 2]",
+          "embedding devuelve [L, D]");
+    CHECK(lee2(emb, 0, 0) == 5.0 && lee2(emb, 0, 1) == 6.0 &&
+              lee2(emb, 1, 0) == 1.0 && lee2(emb, 1, 1) == 2.0 &&
+              lee2(emb, 2, 0) == 7.0 && lee2(emb, 2, 1) == 8.0,
+          "embedding copia las filas indicadas");
+
+    LatValor ids32 = lat_tensor_desde_lista(
+        lat_lista_de(2, lat_numero(1), lat_numero(3)), lat_cadena("i32"));
+    LatValor emb32 = lat_tensor_embedding(pesos, ids32);
+    CHECK(lee2(emb32, 0, 0) == 3.0 && lee2(emb32, 1, 1) == 8.0,
+          "embedding acepta indices i32");
+
+    // pesos transpuestos (vista no contigua): [2,4]^T -> [4,2]
+    LatValor base = lat_tensor_desde_lista(
+        lat_lista_de(2,
+            lat_lista_de(4, lat_numero(1), lat_numero(2), lat_numero(3), lat_numero(4)),
+            lat_lista_de(4, lat_numero(5), lat_numero(6), lat_numero(7), lat_numero(8))),
+        lat_cadena("f64"));
+    LatValor pesosT = lat_tensor_transponer(base);
+    LatValor embT = lat_tensor_embedding(pesosT, lat_lista_de(2, lat_numero(3), lat_numero(1)));
+    CHECK(a_std_string(lat_tensor_forma(embT)) == "[2, 2]" &&
+              lee2(embT, 0, 0) == 4.0 && lee2(embT, 0, 1) == 8.0 &&
+              lee2(embT, 1, 0) == 2.0 && lee2(embT, 1, 1) == 6.0,
+          "embedding funciona sobre pesos no contiguos");
+
+    LatValor pesosF32 = lat_tensor_desde_lista(
+        lat_lista_de(2,
+            lat_lista_de(2, lat_numero(1), lat_numero(2)),
+            lat_lista_de(2, lat_numero(3), lat_numero(4))),
+        lat_cadena("f32"));
+    LatValor embF32 = lat_tensor_embedding(pesosF32, lat_lista_de(1, lat_numero(1)));
+    CHECK(a_std_string(lat_tensor_tipo(embF32)) == "f32" &&
+              lee2(embF32, 0, 0) == 3.0 && lee2(embF32, 0, 1) == 4.0,
+          "embedding f32 conserva el tipo");
+
+    probar_error([&] {
+        (void)lat_tensor_embedding(pesos, lat_lista_de(0));
+    }, "vacias", "embedding rechaza secuencia vacia");
+    probar_error([&] {
+        (void)lat_tensor_embedding(pesos, lat_lista_de(1, lat_numero(4)));
+    }, "fuera de rango", "embedding rechaza indice fuera de rango");
+    probar_error([&] {
+        (void)lat_tensor_embedding(pesos, lat_lista_de(1, lat_numero(1.5)));
+    }, "fuera de rango", "embedding rechaza indice fraccionario");
+    probar_error([&] {
+        (void)lat_tensor_embedding(lat_tensor_desde_lista(lista3(1, 2, 3), lat_cadena("f64")),
+                                   lat_lista_de(1, lat_numero(0)));
+    }, "2-D", "embedding rechaza pesos 1-D");
+    probar_error([&] {
+        (void)lat_tensor_embedding(
+            pesos,
+            lat_tensor_desde_lista(lat_lista_de(1, lat_numero(0)), lat_cadena("f64")));
+    }, "i32/i64", "embedding rechaza indices f64");
+    probar_error([&] {
+        (void)lat_tensor_embedding(pesos, lat_cadena("x"));
+    }, "lista o un tensor", "embedding rechaza indices no validos");
+
+    // --- atencion causal con cache KV ------------------------------------
+    LatValor cacheK = lat_tensor_ceros(forma2(3, 2), lat_cadena("f64"));
+    LatValor cacheV = lat_tensor_ceros(forma2(3, 2), lat_cadena("f64"));
+
+    LatValor q0 = lat_tensor_desde_lista(lat_lista_de(1, lat_lista_de(2, lat_numero(1), lat_numero(0))),
+                                         lat_cadena("f64"));
+    LatValor k0 = lat_tensor_desde_lista(lat_lista_de(1, lat_lista_de(2, lat_numero(1), lat_numero(0))),
+                                         lat_cadena("f64"));
+    LatValor v0 = lat_tensor_desde_lista(lat_lista_de(1, lat_lista_de(2, lat_numero(2), lat_numero(4))),
+                                         lat_cadena("f64"));
+    LatValor at0 = lat_tensor_atencion_causal_cache(
+        q0, k0, v0, cacheK, cacheV, lat_numero(0), lat_numero(1));
+    CHECK(a_std_string(lat_tensor_forma(at0)) == "[1, 2]" &&
+              cerca(lee2(at0, 0, 0), 2.0) && cerca(lee2(at0, 0, 1), 4.0),
+          "atencion causal con una clave devuelve v");
+    CHECK(lee2(cacheK, 0, 0) == 1.0 && lee2(cacheK, 0, 1) == 0.0 &&
+              lee2(cacheV, 0, 0) == 2.0 && lee2(cacheV, 0, 1) == 4.0,
+          "atencion escribe la fila 0 de la cache KV");
+
+    LatValor q1 = lat_tensor_desde_lista(lat_lista_de(1, lat_lista_de(2, lat_numero(0), lat_numero(1))),
+                                         lat_cadena("f64"));
+    LatValor k1 = lat_tensor_desde_lista(lat_lista_de(1, lat_lista_de(2, lat_numero(0), lat_numero(1))),
+                                         lat_cadena("f64"));
+    LatValor v1 = lat_tensor_desde_lista(lat_lista_de(1, lat_lista_de(2, lat_numero(6), lat_numero(8))),
+                                         lat_cadena("f64"));
+    LatValor at1 = lat_tensor_atencion_causal_cache(
+        q1, k1, v1, cacheK, cacheV, lat_numero(1), lat_numero(1));
+    double e = std::exp(1.0 / std::sqrt(2.0));
+    double p1 = e / (1.0 + e);
+    double p0 = 1.0 / (1.0 + e);
+    CHECK(cerca(lee2(at1, 0, 0), p0 * 2.0 + p1 * 6.0, 1e-9) &&
+              cerca(lee2(at1, 0, 1), p0 * 4.0 + p1 * 8.0, 1e-9),
+          "atencion incremental atiende contra la cache previa");
+    CHECK(lee2(cacheK, 1, 1) == 1.0 && lee2(cacheV, 1, 0) == 6.0 &&
+              lee2(cacheV, 1, 1) == 8.0,
+          "atencion incremental agrega la nueva fila a la cache");
+
+    // Causalidad y multi-cabeza: L=2, D=4, cabezas=2, Lmax=2, pos=0.
+    LatValor qC = lat_tensor_desde_lista(
+        lat_lista_de(2,
+            lat_lista_de(4, lat_numero(1), lat_numero(0), lat_numero(1), lat_numero(0)),
+            lat_lista_de(4, lat_numero(5), lat_numero(0), lat_numero(0), lat_numero(1))),
+        lat_cadena("f64"));
+    LatValor kC = lat_tensor_desde_lista(
+        lat_lista_de(2,
+            lat_lista_de(4, lat_numero(1), lat_numero(0), lat_numero(1), lat_numero(0)),
+            lat_lista_de(4, lat_numero(0), lat_numero(1), lat_numero(1), lat_numero(0))),
+        lat_cadena("f64"));
+    LatValor vC = lat_tensor_desde_lista(
+        lat_lista_de(2,
+            lat_lista_de(4, lat_numero(10), lat_numero(0), lat_numero(1), lat_numero(2)),
+            lat_lista_de(4, lat_numero(20), lat_numero(0), lat_numero(3), lat_numero(4))),
+        lat_cadena("f64"));
+    LatValor ck2 = lat_tensor_ceros(forma2(2, 4), lat_cadena("f64"));
+    LatValor cv2 = lat_tensor_ceros(forma2(2, 4), lat_cadena("f64"));
+    LatValor atC = lat_tensor_atencion_causal_cache(
+        qC, kC, vC, ck2, cv2, lat_numero(0), lat_numero(2));
+    CHECK(cerca(lee2(atC, 0, 0), 10.0) && cerca(lee2(atC, 0, 2), 1.0) &&
+              cerca(lee2(atC, 0, 3), 2.0),
+          "atencion causal: la primera consulta solo ve la primera clave");
+    // cabeza 0: q=[5,0], k0=[1,0], k1=[0,1] -> score [5/sqrt2, 0]
+    // cabeza 1: q=[0,1], k0=[1,0], k1=[1,0] -> empate -> media de v
+    double p1h0 = 1.0 / (1.0 + std::exp(5.0 / std::sqrt(2.0)));
+    double p0h0 = 1.0 - p1h0;
+    CHECK(cerca(lee2(atC, 1, 0), p0h0 * 10.0 + p1h0 * 20.0, 1e-9) &&
+              cerca(lee2(atC, 1, 1), 0.0, 1e-9) &&
+              cerca(lee2(atC, 1, 2), 2.0, 1e-9) &&
+              cerca(lee2(atC, 1, 3), 3.0, 1e-9),
+          "atencion causal multi-cabeza separa cabezas y respeta mascara");
+    CHECK(lee2(ck2, 1, 0) == 0.0 && lee2(ck2, 1, 1) == 1.0 &&
+              lee2(cv2, 1, 0) == 20.0 && lee2(cv2, 1, 3) == 4.0,
+          "atencion causal guarda todas las filas nuevas en la cache");
+
+    // f32
+    LatValor qF = lat_tensor_desde_lista(lat_lista_de(1, lat_lista_de(2, lat_numero(1), lat_numero(0))),
+                                         lat_cadena("f32"));
+    LatValor kF = lat_tensor_desde_lista(lat_lista_de(1, lat_lista_de(2, lat_numero(1), lat_numero(0))),
+                                         lat_cadena("f32"));
+    LatValor vF = lat_tensor_desde_lista(lat_lista_de(1, lat_lista_de(2, lat_numero(7), lat_numero(9))),
+                                         lat_cadena("f32"));
+    LatValor ckF = lat_tensor_ceros(forma2(2, 2), lat_cadena("f32"));
+    LatValor cvF = lat_tensor_ceros(forma2(2, 2), lat_cadena("f32"));
+    LatValor atF = lat_tensor_atencion_causal_cache(
+        qF, kF, vF, ckF, cvF, lat_numero(0), lat_numero(1));
+    CHECK(a_std_string(lat_tensor_tipo(atF)) == "f32" && lee2(atF, 0, 0) == 7.0 &&
+              lee2(atF, 0, 1) == 9.0,
+          "atencion causal funciona con f32");
+
+    probar_error([&] {
+        (void)lat_tensor_atencion_causal_cache(
+            q1, k1, v1, cacheK, cacheV, lat_numero(1), lat_numero(3));
+    }, "divisible entre cabezas", "atencion rechaza D no divisible entre cabezas");
+    probar_error([&] {
+        (void)lat_tensor_atencion_causal_cache(
+            qC, kC, vC, ck2, cv2, lat_numero(1), lat_numero(2));
+    }, "capacidad", "atencion rechaza posicion fuera de capacidad");
+    probar_error([&] {
+        LatValor q32 = lat_tensor_desde_lista(lat_lista_de(1, lat_lista_de(2, lat_numero(1), lat_numero(0))),
+                                              lat_cadena("f32"));
+        (void)lat_tensor_atencion_causal_cache(
+            q32, k0, v0, cacheK, cacheV, lat_numero(0), lat_numero(1));
+    }, "mismo tipo", "atencion rechaza tipos mezclados");
+    probar_error([&] {
+        LatValor nuevoK = lat_tensor_ceros(forma2(1, 2), lat_cadena("f64"));
+        LatValor nuevoV = lat_tensor_ceros(forma2(1, 2), lat_cadena("f64"));
+        (void)lat_tensor_atencion_causal_cache(
+            q0, k0, v0, k0, nuevoV, lat_numero(0), lat_numero(1));
+        (void)nuevoK;
+    }, "compartir almacenamiento", "atencion rechaza cache aliasando k");
+    probar_error([&] {
+        (void)lat_tensor_atencion_causal_cache(
+            lat_tensor_desde_lista(lat_lista_de(2, lat_numero(1), lat_numero(2)), lat_cadena("f64")),
+            k0, v0, cacheK, cacheV, lat_numero(0), lat_numero(1));
+    }, "2-D", "atencion rechaza q 1-D");
+
+    // --- RMSNorm ----------------------------------------------------------
+    LatValor xr = lat_tensor_desde_lista(
+        lat_lista_de(2,
+            lat_lista_de(2, lat_numero(3), lat_numero(4)),
+            lat_lista_de(2, lat_numero(1), lat_numero(1))),
+        lat_cadena("f64"));
+    LatValor pr = lat_tensor_desde_lista(lista2(1, 2), lat_cadena("f64"));
+    LatValor rn = lat_tensor_rmsnorm(xr, pr, lat_numero(1e-5));
+    double inv0 = 1.0 / std::sqrt((9.0 + 16.0) / 2.0 + 1e-5);
+    double inv1 = 1.0 / std::sqrt(1.0 + 1e-5);
+    CHECK(a_std_string(lat_tensor_forma(rn)) == "[2, 2]" &&
+              cerca(lee2(rn, 0, 0), 3.0 * inv0 * 1.0, 1e-12) &&
+              cerca(lee2(rn, 0, 1), 4.0 * inv0 * 2.0, 1e-12) &&
+              cerca(lee2(rn, 1, 0), 1.0 * inv1, 1e-12) &&
+              cerca(lee2(rn, 1, 1), 2.0 * inv1, 1e-12),
+          "rmsnorm normaliza por fila y aplica peso");
+    LatValor x1 = lat_tensor_desde_lista(lista2(3, 4), lat_cadena("f64"));
+    LatValor rn1 = lat_tensor_rmsnorm(x1, pr, lat_numero(1e-5));
+    CHECK(cerca(lee1(rn1, 0), 3.0 * inv0, 1e-12) &&
+              cerca(lee1(rn1, 1), 4.0 * inv0 * 2.0, 1e-12),
+          "rmsnorm acepta tensores 1-D");
+
+    probar_error([&] {
+        LatValor pr32 = lat_tensor_desde_lista(lista2(1, 2), lat_cadena("f32"));
+        (void)lat_tensor_rmsnorm(xr, pr32, lat_numero(1e-5));
+    }, "mismo tipo", "rmsnorm rechaza tipos mezclados");
+    probar_error([&] {
+        LatValor mal = lat_tensor_desde_lista(lista3(1, 2, 3), lat_cadena("f64"));
+        (void)lat_tensor_rmsnorm(xr, mal, lat_numero(1e-5));
+    }, "coincidir", "rmsnorm rechaza peso con dimension distinta");
+    probar_error([&] {
+        (void)lat_tensor_rmsnorm(xr, pr, lat_numero(0));
+    }, "eps", "rmsnorm rechaza eps cero");
+
+    // --- argmax -----------------------------------------------------------
+    LatValor lm = lat_tensor_desde_lista(
+        lat_lista_de(4, lat_numero(0.5), lat_numero(2.0), lat_numero(2.0), lat_numero(-1)),
+        lat_cadena("f64"));
+    LatValor am = lat_tensor_argmax(lm);
+    CHECK(am.tipo == LAT_NUMERO && am.como.numero == 1.0,
+          "argmax devuelve el primer maximo");
+    LatValor lm2 = lat_tensor_desde_lista(
+        lat_lista_de(2,
+            lat_lista_de(2, lat_numero(1), lat_numero(3)),
+            lat_lista_de(2, lat_numero(4), lat_numero(2))),
+        lat_cadena("f32"));
+    LatValor am2 = lat_tensor_argmax(lm2);
+    CHECK(am2.como.numero == 2.0, "argmax aplana tensores de grado > 1");
+    probar_error([&] {
+        (void)lat_tensor_argmax(lat_tensor_ceros(lat_lista_de(1, lat_numero(0)), lat_cadena("f64")));
+    }, "vacio", "argmax rechaza tensor vacio");
+    probar_error([&] {
+        (void)lat_tensor_argmax(lat_tensor_desde_lista(lista2(1, 2), lat_cadena("i32")));
+    }, "f32/f64", "argmax rechaza i32");
+
+    // --- muestrear --------------------------------------------------------
+    LatValor logits = lat_tensor_desde_lista(lista3(2.0, 1.5, 0.5), lat_cadena("f64"));
+
+    // temperatura 0 = avaricioso y no consume RNG
+    LatValor logitsG = lat_tensor_desde_lista(lista3(3.0, 1.0, 2.0), lat_cadena("f64"));
+    lat_ia_semilla(lat_numero(99));
+    LatValor g0 = lat_tensor_muestrear(logitsG, lat_numero(0.0), lat_numero(0),
+                                       lat_numero(1.0), lat_numero(1.0), lat_nulo());
+    LatValor siguio = lat_ia_aleatorio();
+    lat_ia_semilla(lat_numero(99));
+    LatValor directo = lat_ia_aleatorio();
+    CHECK(g0.tipo == LAT_NUMERO && g0.como.numero == 0.0,
+          "temperatura 0 devuelve el argmax");
+    CHECK(siguio.como.numero == directo.como.numero,
+          "temperatura 0 no consume el RNG");
+
+    // top_k = 1 elige el maximo
+    lat_ia_semilla(lat_numero(5));
+    LatValor tk = lat_tensor_muestrear(logitsG, lat_numero(1.0), lat_numero(1),
+                                       lat_numero(1.0), lat_numero(1.0), lat_nulo());
+    CHECK(tk.como.numero == 0.0, "top_k=1 devuelve el token mas probable");
+
+    // top_p muy bajo deja solo el maximo (renormaliza)
+    LatValor logitsConf = lat_tensor_desde_lista(lista2(10.0, 0.0), lat_cadena("f64"));
+    lat_ia_semilla(lat_numero(123));
+    bool topPSiempre0 = true;
+    for (int i = 0; i < 20; i++) {
+        LatValor id = lat_tensor_muestrear(logitsConf, lat_numero(1.0), lat_numero(0),
+                                           lat_numero(0.9), lat_numero(1.0), lat_nulo());
+        if (id.tipo != LAT_NUMERO || id.como.numero != 0.0) topPSiempre0 = false;
+    }
+    CHECK(topPSiempre0, "top_p recorta y renormaliza sobre el nucleo");
+
+    // penalizacion de repeticion
+    LatValor logitsP = lat_tensor_desde_lista(lista2(5.0, 4.0), lat_cadena("f64"));
+    LatValor pen0 = lat_tensor_muestrear(logitsP, lat_numero(0.0), lat_numero(0),
+                                         lat_numero(1.0), lat_numero(1.2),
+                                         lat_lista_de(1, lat_numero(0)));
+    CHECK(pen0.como.numero == 0.0, "penalizacion divide logits positivos");
+    LatValor penDup = lat_tensor_muestrear(
+        logitsP, lat_numero(0.0), lat_numero(0), lat_numero(1.0), lat_numero(1.2),
+        lat_lista_de(2, lat_numero(0), lat_numero(0)));
+    CHECK(penDup.como.numero == 0.0,
+          "penalizacion se aplica una sola vez por token unico");
+    LatValor pen1 = lat_tensor_muestrear(logitsP, lat_numero(0.0), lat_numero(0),
+                                         lat_numero(1.0), lat_numero(3.0),
+                                         lat_lista_de(1, lat_numero(0)));
+    CHECK(pen1.como.numero == 1.0, "penalizacion fuerte cambia el argmax");
+    LatValor logitsN = lat_tensor_desde_lista(lista2(-2.0, -3.0), lat_cadena("f64"));
+    LatValor penN = lat_tensor_muestrear(logitsN, lat_numero(0.0), lat_numero(0),
+                                         lat_numero(1.0), lat_numero(2.0),
+                                         lat_lista_de(1, lat_numero(0)));
+    CHECK(penN.como.numero == 1.0, "penalizacion multiplica logits negativos");
+    LatValor histTensor = lat_tensor_desde_lista(
+        lat_lista_de(1, lat_numero(0)), lat_cadena("i32"));
+    LatValor penT = lat_tensor_muestrear(logitsP, lat_numero(0.0), lat_numero(0),
+                                         lat_numero(1.0), lat_numero(3.0), histTensor);
+    CHECK(penT.como.numero == 1.0, "muestrear acepta historial como tensor i32");
+
+    // determinismo con la misma semilla y diversidad
+    std::vector<int> ids1, ids2;
+    lat_ia_semilla(lat_numero(20260924));
+    for (int i = 0; i < 40; i++) {
+        LatValor id = lat_tensor_muestrear(logits, lat_numero(1.0), lat_numero(0),
+                                           lat_numero(1.0), lat_numero(1.0), lat_nulo());
+        ids1.push_back((int)id.como.numero);
+    }
+    lat_ia_semilla(lat_numero(20260924));
+    for (int i = 0; i < 40; i++) {
+        LatValor id = lat_tensor_muestrear(logits, lat_numero(1.0), lat_numero(0),
+                                           lat_numero(1.0), lat_numero(1.0), lat_nulo());
+        ids2.push_back((int)id.como.numero);
+    }
+    CHECK(ids1 == ids2, "muestrear es determinista con la misma semilla");
+    bool diversos = false;
+    for (int id : ids1) {
+        if (id < 0 || id > 2) diversos = false;
+        if (id != ids1[0]) diversos = true;
+    }
+    CHECK(diversos, "muestrear con temperatura explora varios tokens");
+
+    // errores de muestreo
+    probar_error([&] {
+        (void)lat_tensor_muestrear(logits, lat_numero(-1), lat_numero(0),
+                                   lat_numero(1.0), lat_numero(1.0), lat_nulo());
+    }, "temperatura", "muestrear rechaza temperatura negativa");
+    probar_error([&] {
+        (void)lat_tensor_muestrear(logits, lat_numero(1), lat_numero(1.5),
+                                   lat_numero(1.0), lat_numero(1.0), lat_nulo());
+    }, "top_k", "muestrear rechaza top_k fraccionario");
+    probar_error([&] {
+        (void)lat_tensor_muestrear(logits, lat_numero(1), lat_numero(0),
+                                   lat_numero(0.0), lat_numero(1.0), lat_nulo());
+    }, "top_p", "muestrear rechaza top_p cero");
+    probar_error([&] {
+        (void)lat_tensor_muestrear(logits, lat_numero(1), lat_numero(0),
+                                   lat_numero(1.5), lat_numero(1.0), lat_nulo());
+    }, "top_p", "muestrear rechaza top_p mayor que 1");
+    probar_error([&] {
+        (void)lat_tensor_muestrear(logits, lat_numero(1), lat_numero(0),
+                                   lat_numero(1.0), lat_numero(0.0), lat_nulo());
+    }, "penalizacion", "muestrear rechaza penalizacion cero");
+    probar_error([&] {
+        (void)lat_tensor_muestrear(logits, lat_numero(1), lat_numero(0),
+                                   lat_numero(1.0), lat_numero(1.0),
+                                   lat_lista_de(1, lat_numero(3)));
+    }, "historial", "muestrear rechaza historial fuera de rango");
+    probar_error([&] {
+        (void)lat_tensor_muestrear(logits, lat_numero(1), lat_numero(0),
+                                   lat_numero(1.0), lat_numero(1.0), lat_cadena("x"));
+    }, "historial", "muestrear rechaza historial de tipo invalido");
+    probar_error([&] {
+        LatValor logits2d = lat_tensor_desde_lista(
+            lat_lista_de(2, lat_lista_de(2, lat_numero(1), lat_numero(2)),
+                         lat_lista_de(2, lat_numero(3), lat_numero(4))),
+            lat_cadena("f64"));
+        (void)lat_tensor_muestrear(logits2d, lat_numero(1), lat_numero(0),
+                                   lat_numero(1.0), lat_numero(1.0), lat_nulo());
+    }, "1-D", "muestrear rechaza logits 2-D");
+    probar_error([&] {
+        LatValor vacio = lat_tensor_ceros(lat_lista_de(1, lat_numero(0)), lat_cadena("f64"));
+        (void)lat_tensor_muestrear(vacio, lat_numero(1), lat_numero(0),
+                                   lat_numero(1.0), lat_numero(1.0), lat_nulo());
+    }, "vacios", "muestrear rechaza logits vacios");
+
+    limpiar();
+}
+
 int main() {
     prueba_creacion_y_metadatos();
     prueba_vistas();
@@ -869,6 +1244,7 @@ int main() {
     prueba_reducciones();
     prueba_i32_i64_y_errores();
     prueba_ia_rng();
+    prueba_inferencia_transformer();
     std::cout << "\nResultado: " << g_checks << " comprobaciones, "
               << g_fallos << " fallos.\n";
     return g_fallos == 0 ? 0 : 1;

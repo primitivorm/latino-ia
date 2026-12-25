@@ -648,6 +648,7 @@ if(LATINO_LLVM_BACKEND)
     COMMAND test_repl_e2e
             $<TARGET_FILE:latino>
             "${CMAKE_CURRENT_BINARY_DIR}/repl_e2e"
+            "${CMAKE_SOURCE_DIR}"
   )
 endif()
 
@@ -923,6 +924,32 @@ if(LATINO_LLVM_BACKEND)
             $<TARGET_FILE:latino>
             "${CMAKE_SOURCE_DIR}/runtime"
             "${CMAKE_CURRENT_BINARY_DIR}/ia_datos_llvm"
+            "${CMAKE_SOURCE_DIR}/ejemplos/datos"
+            llvm
+  )
+endif()
+# PLAN_IA.md (IA8): E2E del transformer propio y el muestreo contra el
+# fixture versionado (logits/IDs de referencia offline), cache KV vs
+# recalculo completo, round-trip de checkpoint y errores capturables.
+add_executable(test_ia_transformer_e2e test_ia_transformer_e2e.cpp)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ia_transformer_c")
+add_test(
+  NAME test_ia_transformer_e2e
+  COMMAND test_ia_transformer_e2e
+          $<TARGET_FILE:latino>
+          "${CMAKE_SOURCE_DIR}/runtime"
+          "${CMAKE_CURRENT_BINARY_DIR}/ia_transformer_c"
+          "${CMAKE_SOURCE_DIR}/ejemplos/datos"
+          c
+)
+if(LATINO_LLVM_BACKEND)
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ia_transformer_llvm")
+  add_test(
+    NAME test_ia_transformer_e2e_llvm
+    COMMAND test_ia_transformer_e2e
+            $<TARGET_FILE:latino>
+            "${CMAKE_SOURCE_DIR}/runtime"
+            "${CMAKE_CURRENT_BINARY_DIR}/ia_transformer_llvm"
             "${CMAKE_SOURCE_DIR}/ejemplos/datos"
             llvm
   )

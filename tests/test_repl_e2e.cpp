@@ -44,6 +44,16 @@ int g_fallos = 0;
 
 std::string citar(const std::string& texto) { return "\"" + texto + "\""; }
 
+std::string escaparRutaLat(const std::string& ruta) {
+    std::string r;
+    r.reserve(ruta.size() + 8);
+    for (char c : ruta) {
+        if (c == '\\') r += "\\\\";
+        else r += c;
+    }
+    return r;
+}
+
 int codigoDeSalida(int estado) {
 #ifdef _WIN32
     return estado;
@@ -180,11 +190,11 @@ void ejecutar(const Caso& caso, const std::string& latino, const fs::path& dir) 
 int main(int argc, char** argv) {
     if (argc < 3) {
         std::cerr << "Uso: " << argv[0]
-                  << " <ruta_latino> <directorio_temporal>\n";
+                  << " <ruta_latino> <directorio_temporal> [raiz_repo]\n";
         return 2;
     }
     std::error_code ec;
-    // El cwd de las pruebas puede cambiar (R7), así que el binario debe ser
+    // El cwd de las pruebas puede cambiar (R7), asi que el binario debe ser
     // absoluto antes de anteponer `cd`.
     std::string latino = fs::absolute(fs::path(argv[1]), ec).string();
     if (ec) {
@@ -193,6 +203,54 @@ int main(int argc, char** argv) {
     }
     const fs::path dir = fs::absolute(fs::path(argv[2]), ec);
     fs::create_directories(dir, ec);
+    // Raiz del repo para las pruebas de IA8 que incluyen biblioteca/ia/*.lat
+    // y cargan el fixture de ejemplos/datos/. Sin el argumento, se asume
+    // three niveles por encima del directorio temporal (build/tests/repl_e2e).
+    fs::path raiz = (argc >= 4) ? fs::path(argv[3]) : (dir / ".." / ".." / "..");
+    raiz = fs::absolute(raiz, ec);
+    if (ec) ec.clear();
+
+    // IA8: entrada del REPL con transformer/muestreo (incluye el fixture
+    // versionado y biblioteca/ia; rutas absolutas escapadas para Latino).
+    const std::string entradaTransformerRepl = [&]() {
+        const std::string transformer = escaparRutaLat(
+            (raiz / "biblioteca" / "ia" / "transformer.lat").string());
+        const std::string muestreo = escaparRutaLat(
+            (raiz / "biblioteca" / "ia" / "muestreo.lat").string());
+        const std::string ckpt = escaparRutaLat(
+            (raiz / "ejemplos" / "datos" / "ia_transformer.ckpt").string());
+        std::string entrada;
+        entrada += "incluir \"tensor\"\n";
+        entrada += "incluir \"ia\"\n";
+        entrada += "incluir \"" + transformer + "\"\n";
+        entrada += "incluir \"" + muestreo + "\"\n";
+        entrada += "m = transformer_cargar_checkpoint(\"" + ckpt + "\")\n";
+        entrada += "l = transformer_forward(m, [1, 4, 2, 7, 0, 3])\n";
+        entrada += "avaricioso(l)\n";
+        entrada += "c1 = transformer_forward(m, [1, 4], cierto)\n";
+        entrada += "c2 = transformer_forward(m, [2, 7], cierto)\n";
+        entrada += "c3 = transformer_forward(m, [0], cierto)\n";
+        entrada += "c4 = transformer_forward(m, [3], cierto)\n";
+        entrada += "m[\"posicion\"]\n";
+        entrada += "avaricioso(c4)\n";
+        entrada += "ia.semilla(7)\n";
+        entrada += "a = muestrear(l, 0.8, 3, 0.9, 1.2, [1, 2])\n";
+        entrada += "ia.semilla(7)\n";
+        entrada += "b = muestrear(l, 0.8, 3, 0.9, 1.2, [1, 2])\n";
+        entrada += "a == b && a >= 0 && a < 12\n";
+        entrada += "intentar\n";
+        entrada += "    transformer_forward(m, [1, 2, 3], cierto)\n";
+        entrada += "atrapar (e)\n";
+        entrada += "    escribir(\"capacidad\")\n";
+        entrada += "fin\n";
+        entrada += "intentar\n";
+        entrada += "    tensor.embedding(m[\"pesos\"][\"embedding.tokens\"], [99])\n";
+        entrada += "atrapar (e)\n";
+        entrada += "    escribir(\"forma\")\n";
+        entrada += "fin\n";
+        entrada += "m[\"posicion\"]\n";
+        return entrada;
+    }();
 
     const Caso casos[] = {
         {"expresion", "1 + 2\n", "3\n", nullptr, nullptr, 0},
@@ -295,6 +353,11 @@ int main(int argc, char** argv) {
          "t = tensor.transponer(a)\n"
          "tensor.leer(t, [0, 1])\n",
          "50\nforma\n3\n", nullptr, nullptr, 0},
+        // PLAN_IA.md (IA8): celdas del REPL/JIT con transformer y muestreo:
+        // fixture versionado, cache KV, determinismo del RNG y errores de
+        // capacidad/forma capturados sin perder el estado.
+        {"transformer_celdas_repl", entradaTransformerRepl.c_str(),
+         "8\n6\n8\ncierto\ncapacidad\nforma\n6\n", nullptr, nullptr, 0},
         // PLAN_IA.md (IA5): celdas del REPL/JIT con `serializacion` en
         // latino_runtime_estatico: guardar/cargar safetensors y error capturable
         // sin perder el estado de la sesión.

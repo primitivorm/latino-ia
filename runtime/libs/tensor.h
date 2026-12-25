@@ -105,4 +105,40 @@ LatValor lat_tensor_media(LatValor a);
 LatValor lat_tensor_maximo(LatValor a);
 LatValor lat_tensor_minimo(LatValor a);
 
+/* --- Inferencia de transformers (IA8) ------------------------------------ */
+
+/* Embedding por filas: `pesos` es [V, D] f32/f64 e `indices` es un tensor 1-D
+ * i32/i64 o una lista de enteros en [0, V); devuelve [L, D] del tipo de pesos. */
+LatValor lat_tensor_embedding(LatValor pesos, LatValor indices);
+
+/* Atencion causal multi-cabeza con cache KV preasignada.
+ * q, k y v son [L, D] f32/f64 (D divisible entre `cabezas`); cache_k y cache_v
+ * son [Lmax, D] del mismo tipo. Escribe las filas [pos_inicio, pos_inicio+L)
+ * de ambas caches y atiende causalmente (claves 0..pos_inicio+i) para cada
+ * posicion i de la consulta. Devuelve [L, D]. La cache no puede compartir
+ * almacenamiento con q/k/v. */
+LatValor lat_tensor_atencion_causal_cache(LatValor q, LatValor k, LatValor v,
+                                          LatValor cache_k, LatValor cache_v,
+                                          LatValor pos_inicio, LatValor cabezas);
+
+/* RMSNorm sobre el ultimo eje: y = x / sqrt(media(x^2) + eps) * peso.
+ * `x` es f32/f64 de grado >= 1, `peso` es 1-D [D] del mismo tipo. */
+LatValor lat_tensor_rmsnorm(LatValor x, LatValor peso, LatValor eps);
+
+/* Indice (base 0) del primer maximo de un tensor no vacio f32/f64. */
+LatValor lat_tensor_argmax(LatValor a);
+
+/* Muestreo de un token a partir de logits 1-D f32/f64.
+ *   temperatura: numero finito >= 0 (0 = avaricioso tras penalizar)
+ *   top_k: entero >= 0 (0 desactiva)
+ *   top_p: numero finito en (0, 1] (1 desactiva)
+ *   penalizacion: numero finito > 0 (1 = sin penalizacion; estilo Keskar:
+ *                 logit > 0 ? logit / penalizacion : logit * penalizacion,
+ *                 aplicado una sola vez por token unico del historial)
+ *   historial: lista o tensor 1-D i32/i64 de ids en [0, V) (o nulo)
+ * Consume un numero uniforme de `ia` cuando temperatura > 0. */
+LatValor lat_tensor_muestrear(LatValor logits, LatValor temperatura,
+                              LatValor top_k, LatValor top_p,
+                              LatValor penalizacion, LatValor historial);
+
 #endif /* LATINO_TENSOR_H */
