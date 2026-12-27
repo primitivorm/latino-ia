@@ -89,6 +89,8 @@ LatValor lat_tensor_relu_retro(LatValor entrada, LatValor gradiente);
 LatValor lat_tensor_softmax_retro(LatValor probabilidades, LatValor gradiente);
 LatValor lat_tensor_entropia_cruzada_retro(LatValor probabilidades,
                                            LatValor objetivos);
+LatValor lat_tensor_entropia_cruzada_prob_retro(LatValor probabilidades,
+                                                LatValor objetivos);
 LatValor lat_tensor_normalizacion_capa(LatValor entrada, LatValor eps);
 LatValor lat_tensor_normalizacion_capa_retro(LatValor entrada,
                                              LatValor gradiente,
@@ -127,6 +129,41 @@ LatValor lat_tensor_rmsnorm(LatValor x, LatValor peso, LatValor eps);
 
 /* Indice (base 0) del primer maximo de un tensor no vacio f32/f64. */
 LatValor lat_tensor_argmax(LatValor a);
+
+/* --- Retropropagación de un transformer (IA9) ----------------------------- */
+
+/* Elemento a elemento/binario con broadcasting v1 (mismas reglas que sumar,
+ * restar y multiplicar): cada funcion devuelve el gradiente respecto de A o B
+ * a partir de `grad` (forma de la salida). */
+LatValor lat_tensor_sumar_retro_a(LatValor a, LatValor b, LatValor grad);
+LatValor lat_tensor_sumar_retro_b(LatValor a, LatValor b, LatValor grad);
+LatValor lat_tensor_multiplicar_retro_a(LatValor a, LatValor b, LatValor grad);
+LatValor lat_tensor_multiplicar_retro_b(LatValor a, LatValor b, LatValor grad);
+
+/* Suma todas las dimensiones iniciales (filas) de un tensor de grado >= 1 y
+ * devuelve un tensor 1-D [D] con la suma por ultima dimension. */
+LatValor lat_tensor_sumar_filas(LatValor t);
+
+/* Gradiente de `tensor.embedding` respecto de `pesos` [V, D]: suma dispersa
+ * (scatter-add) de las filas de `grad` [L, D] indicadas por `indices`; devuelve
+ * un tensor [V, D] del tipo de `pesos`. */
+LatValor lat_tensor_embedding_retro(LatValor pesos, LatValor indices, LatValor grad);
+
+/* Gradiente de rebanar filas `[inicio, inicio + L)` de un tensor 2-D de
+ * referencia `t` (solo se usan su forma [N, D] y su tipo): devuelve un tensor
+ * [N, D] en ceros con las filas [inicio, inicio + L) copiadas de `grad` [L, D]. */
+LatValor lat_tensor_rebanar_retro(LatValor t, LatValor inicio, LatValor grad);
+
+/* Gradiente de `tensor.rmsnorm`: devuelve la lista [dx, dpeso] con las formas
+ * de `x` y `peso`; `eps` es un numero finito > 0. */
+LatValor lat_tensor_rmsnorm_retro(LatValor x, LatValor peso, LatValor grad,
+                                  LatValor eps);
+
+/* Gradiente de la atencion causal multi-cabeza de secuencia completa (sin
+ * cache KV): q, k, v y grad son [L, D] del mismo tipo f32/f64 y `cabezas`
+ * divide D. Devuelve la lista [dq, dk, dv] con la forma y tipo de q. */
+LatValor lat_tensor_atencion_causal_retro(LatValor q, LatValor k, LatValor v,
+                                          LatValor grad, LatValor cabezas);
 
 /* Muestreo de un token a partir de logits 1-D f32/f64.
  *   temperatura: numero finito >= 0 (0 = avaricioso tras penalizar)

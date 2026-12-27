@@ -229,6 +229,7 @@ void lat_abi_referenciar_todo(void) {
     (void)lat_tensor_relu_retro;
     (void)lat_tensor_softmax_retro;
     (void)lat_tensor_entropia_cruzada_retro;
+    (void)lat_tensor_entropia_cruzada_prob_retro;
     (void)lat_tensor_normalizacion_capa;
     (void)lat_tensor_normalizacion_capa_retro;
     (void)lat_tensor_suma_total_retro;
@@ -237,6 +238,15 @@ void lat_abi_referenciar_todo(void) {
     (void)lat_tensor_atencion_causal_cache;
     (void)lat_tensor_rmsnorm;
     (void)lat_tensor_argmax;
+    (void)lat_tensor_sumar_retro_a;
+    (void)lat_tensor_sumar_retro_b;
+    (void)lat_tensor_multiplicar_retro_a;
+    (void)lat_tensor_multiplicar_retro_b;
+    (void)lat_tensor_sumar_filas;
+    (void)lat_tensor_embedding_retro;
+    (void)lat_tensor_rebanar_retro;
+    (void)lat_tensor_rmsnorm_retro;
+    (void)lat_tensor_atencion_causal_retro;
     (void)lat_tensor_muestrear;
     (void)lat_bloque_nuevo;
     (void)lat_lanzar_error;

@@ -1,4 +1,4 @@
-// test_lib_tensor.cpp — PLAN_IA.md (IA3).
+﻿// test_lib_tensor.cpp — PLAN_IA.md (IA3).
 //
 // Pruebas directas de la librería nativa `tensor` y de la parte de RNG de
 // `ia`: creación (ceros/unos/llena/aleatorio/desde_lista/a_lista), metadatos,
@@ -769,6 +769,14 @@ static void prueba_retropropagacion() {
               cerca(lat_tensor_leer(ceGrad, lat_lista_de(1, lat_numero(1))).como.numero, -0.5),
           "entropia_cruzada_retro calcula gradiente softmax+CE");
 
+    LatValor ceProbGrad = lat_tensor_entropia_cruzada_prob_retro(
+        probs,
+        lat_tensor_desde_lista(lat_lista_de(1, lat_numero(1)),
+                               lat_cadena("i32")));
+    CHECK(cerca(lat_tensor_leer(ceProbGrad, lat_lista_de(1, lat_numero(0))).como.numero, 0.0) &&
+              cerca(lat_tensor_leer(ceProbGrad, lat_lista_de(1, lat_numero(1))).como.numero, -2.0),
+          "entropia_cruzada_prob_retro devuelve derivada respecto de probabilidades");
+
     LatValor normalizada = lat_tensor_normalizacion_capa(
         lat_tensor_desde_lista(
             lat_lista_de(2, lat_numero(1), lat_numero(3)), lat_cadena("f64")),
@@ -1234,6 +1242,446 @@ static void prueba_inferencia_transformer() {
     limpiar();
 }
 
+// ---------------------------------------------------------------------------
+// Retropropagacion de transformer (IA9): broadcast, filas, embedding, rebana,
+// RMSNorm y atencion causal (con comprobacion por diferencias finitas).
+// ---------------------------------------------------------------------------
+static void prueba_retro_transformer() {
+    limpiar();
+
+    LatValor a2 = lat_tensor_desde_lista(
+        lat_lista_de(2, lat_lista_de(3, lat_numero(1), lat_numero(2), lat_numero(3)),
+                     lat_lista_de(3, lat_numero(4), lat_numero(5), lat_numero(6))),
+        lat_cadena("f64"));
+    LatValor b3 = lat_tensor_desde_lista(
+        lat_lista_de(3, lat_numero(10), lat_numero(20), lat_numero(30)),
+        lat_cadena("f64"));
+    LatValor g23 = lat_tensor_desde_lista(
+        lat_lista_de(2, lat_lista_de(3, lat_numero(1), lat_numero(2), lat_numero(3)),
+                     lat_lista_de(3, lat_numero(4), lat_numero(5), lat_numero(6))),
+        lat_cadena("f64"));
+
+    LatValor sra = lat_tensor_sumar_retro_a(a2, b3, g23);
+    LatValor srb = lat_tensor_sumar_retro_b(a2, b3, g23);
+    CHECK(a_std_string(lat_tensor_forma(sra)) == "[2, 3]" &&
+              lee2(sra, 1, 2) == 6.0,
+          "sumar_retro_a propaga el gradiente tal cual");
+    CHECK(a_std_string(lat_tensor_forma(srb)) == "[3]" &&
+              lee1(srb, 0) == 5.0 && lee1(srb, 1) == 7.0 && lee1(srb, 2) == 9.0,
+          "sumar_retro_b suma las filas del vector broadcast");
+
+    LatValor mra = lat_tensor_multiplicar_retro_a(a2, b3, g23);
+    LatValor mrb = lat_tensor_multiplicar_retro_b(a2, b3, g23);
+    CHECK(lee2(mra, 0, 0) == 10.0 && lee2(mra, 1, 2) == 180.0,
+          "multiplicar_retro_a aplica el factor broadcast");
+    CHECK(a_std_string(lat_tensor_forma(mrb)) == "[3]" &&
+              lee1(mrb, 0) == 17.0 && lee1(mrb, 1) == 29.0 && lee1(mrb, 2) == 45.0,
+          "multiplicar_retro_b suma filas ponderadas");
+
+    LatValor av = lat_tensor_desde_lista(lista2(1, 2), lat_cadena("f64"));
+    LatValor bm = lat_tensor_desde_lista(
+        lat_lista_de(2, lat_lista_de(2, lat_numero(3), lat_numero(4)),
+                     lat_lista_de(2, lat_numero(5), lat_numero(6))),
+        lat_cadena("f64"));
+    LatValor g22 = lat_tensor_unos(forma2(2, 2), lat_cadena("f64"));
+    LatValor mraVec = lat_tensor_multiplicar_retro_a(av, bm, g22);
+    LatValor mrbMat = lat_tensor_multiplicar_retro_b(av, bm, g22);
+    CHECK(a_std_string(lat_tensor_forma(mraVec)) == "[2]" &&
+              lee1(mraVec, 0) == 8.0 && lee1(mraVec, 1) == 10.0,
+          "multiplicar_retro_a suma filas cuando A es el vector broadcast");
+    CHECK(lee2(mrbMat, 0, 0) == 1.0 && lee2(mrbMat, 0, 1) == 2.0 &&
+              lee2(mrbMat, 1, 0) == 1.0 && lee2(mrbMat, 1, 1) == 2.0,
+          "multiplicar_retro_b con A vector broadcast escala por columna");
+
+    LatValor t22 = lat_tensor_desde_lista(
+        lat_lista_de(2, lat_lista_de(2, lat_numero(1), lat_numero(2)),
+                     lat_lista_de(2, lat_numero(3), lat_numero(4))),
+        lat_cadena("f64"));
+    LatValor escalarA = lat_tensor_sumar_retro_a(lat_numero(2.0), t22, g22);
+    LatValor escalarB = lat_tensor_multiplicar_retro_a(t22, lat_numero(2.0), g22);
+    LatValor escalarGrad = lat_tensor_multiplicar_retro_b(t22, lat_numero(2.0), g22);
+    CHECK(escalarA.tipo == LAT_NUMERO && escalarA.como.numero == 4.0,
+          "sumar_retro_a con escalar devuelve la suma del gradiente");
+    CHECK(a_std_string(lat_tensor_forma(escalarB)) == "[2, 2]" &&
+              lee2(escalarB, 1, 1) == 2.0,
+          "multiplicar_retro_a con escalar multiplica por el escalar");
+    CHECK(escalarGrad.tipo == LAT_NUMERO && escalarGrad.como.numero == 10.0,
+          "multiplicar_retro_b con escalar acumula a*grad");
+
+    LatValor sf2 = lat_tensor_sumar_filas(a2);
+    LatValor sf1 = lat_tensor_sumar_filas(b3);
+    LatValor t3d = lat_tensor_desde_lista(
+        lat_lista_de(2,
+            lat_lista_de(2,
+                lat_lista_de(2, lat_numero(1), lat_numero(2)),
+                lat_lista_de(2, lat_numero(3), lat_numero(4))),
+            lat_lista_de(2,
+                lat_lista_de(2, lat_numero(5), lat_numero(6)),
+                lat_lista_de(2, lat_numero(7), lat_numero(8)))),
+        lat_cadena("f64"));
+    LatValor sf3 = lat_tensor_sumar_filas(t3d);
+    LatValor sfT = lat_tensor_sumar_filas(lat_tensor_transponer(a2));
+    CHECK(a_std_string(lat_tensor_forma(sf2)) == "[3]" &&
+              lee1(sf2, 0) == 5.0 && lee1(sf2, 1) == 7.0 && lee1(sf2, 2) == 9.0,
+          "sumar_filas suma las filas 2-D");
+    CHECK(lee1(sf1, 2) == 30.0, "sumar_filas sobre 1-D devuelve una copia");
+    CHECK(lee1(sf3, 0) == 16.0 && lee1(sf3, 1) == 20.0,
+          "sumar_filas suma todas las dimensiones iniciales");
+    CHECK(a_std_string(lat_tensor_forma(sfT)) == "[2]" &&
+              lee1(sfT, 0) == 6.0 && lee1(sfT, 1) == 15.0,
+          "sumar_filas respeta vistas no contiguas");
+
+    // --- embedding_retro --------------------------------------------------
+    LatValor pesos = lat_tensor_desde_lista(
+        lat_lista_de(4,
+            lat_lista_de(2, lat_numero(1), lat_numero(2)),
+            lat_lista_de(2, lat_numero(3), lat_numero(4)),
+            lat_lista_de(2, lat_numero(5), lat_numero(6)),
+            lat_lista_de(2, lat_numero(7), lat_numero(8))),
+        lat_cadena("f64"));
+    LatValor gradEmb = lat_tensor_desde_lista(
+        lat_lista_de(3,
+            lat_lista_de(2, lat_numero(1), lat_numero(2)),
+            lat_lista_de(2, lat_numero(3), lat_numero(4)),
+            lat_lista_de(2, lat_numero(5), lat_numero(6))),
+        lat_cadena("f64"));
+    LatValor demb = lat_tensor_embedding_retro(
+        pesos, lat_lista_de(3, lat_numero(2), lat_numero(0), lat_numero(2)), gradEmb);
+    CHECK(a_std_string(lat_tensor_forma(demb)) == "[4, 2]" &&
+              a_std_string(lat_tensor_tipo(demb)) == "f64",
+          "embedding_retro conserva forma y tipo de pesos");
+    CHECK(lee2(demb, 0, 0) == 3.0 && lee2(demb, 0, 1) == 4.0 &&
+              lee2(demb, 1, 0) == 0.0 && lee2(demb, 1, 1) == 0.0 &&
+              lee2(demb, 2, 0) == 6.0 && lee2(demb, 2, 1) == 8.0 &&
+              lee2(demb, 3, 0) == 0.0 && lee2(demb, 3, 1) == 0.0,
+          "embedding_retro acumula filas repetidas y deja ceros el resto");
+
+    LatValor gradEmbBase = lat_tensor_desde_lista(
+        lat_lista_de(2,
+            lat_lista_de(3, lat_numero(1), lat_numero(3), lat_numero(5)),
+            lat_lista_de(3, lat_numero(2), lat_numero(4), lat_numero(6))),
+        lat_cadena("f64"));
+    LatValor dembT = lat_tensor_embedding_retro(
+        pesos, lat_tensor_desde_lista(lista3(2, 0, 2), lat_cadena("i32")),
+        lat_tensor_transponer(gradEmbBase));
+    CHECK(lee2(dembT, 0, 0) == 3.0 && lee2(dembT, 2, 1) == 8.0,
+          "embedding_retro acepta indices i32 y gradiente no contiguo");
+
+    // --- rebanar_retro ----------------------------------------------------
+    LatValor ref = lat_tensor_ceros(forma2(4, 2), lat_cadena("f64"));
+    LatValor gradReb = lat_tensor_desde_lista(
+        lat_lista_de(2, lat_lista_de(2, lat_numero(7), lat_numero(8)),
+                     lat_lista_de(2, lat_numero(9), lat_numero(10))),
+        lat_cadena("f64"));
+    LatValor dreb = lat_tensor_rebanar_retro(ref, lat_numero(1), gradReb);
+    CHECK(a_std_string(lat_tensor_forma(dreb)) == "[4, 2]" &&
+              lee2(dreb, 0, 0) == 0.0 && lee2(dreb, 1, 0) == 7.0 &&
+              lee2(dreb, 2, 1) == 10.0 && lee2(dreb, 3, 1) == 0.0,
+          "rebanar_retro copia el gradiente en el rango y deja ceros fuera");
+    LatValor gradVacio = lat_tensor_ceros(forma2(0, 2), lat_cadena("f64"));
+    LatValor drebVacio = lat_tensor_rebanar_retro(ref, lat_numero(3), gradVacio);
+    CHECK(a_std_string(lat_tensor_forma(drebVacio)) == "[4, 2]" &&
+              lee2(drebVacio, 2, 1) == 0.0,
+          "rebanar_retro acepta un gradiente vacio [0, D]");
+
+    // --- rmsnorm_retro (diferencias finitas) ------------------------------
+    const double xvals[6] = {0.5, -1.0, 2.0, 1.5, 0.0, -0.5};
+    const double pvals[3] = {1.2, 0.8, -0.3};
+    const double gvals[6] = {0.3, -0.7, 1.1, -0.2, 0.9, 0.4};
+    LatValor xrms = lat_tensor_desde_lista(
+        lat_lista_de(2,
+            lat_lista_de(3, lat_numero(0.5), lat_numero(-1.0), lat_numero(2.0)),
+            lat_lista_de(3, lat_numero(1.5), lat_numero(0.0), lat_numero(-0.5))),
+        lat_cadena("f64"));
+    LatValor prms = lat_tensor_desde_lista(
+        lat_lista_de(3, lat_numero(1.2), lat_numero(0.8), lat_numero(-0.3)),
+        lat_cadena("f64"));
+    LatValor grms = lat_tensor_desde_lista(
+        lat_lista_de(2,
+            lat_lista_de(3, lat_numero(0.3), lat_numero(-0.7), lat_numero(1.1)),
+            lat_lista_de(3, lat_numero(-0.2), lat_numero(0.9), lat_numero(0.4))),
+        lat_cadena("f64"));
+    LatValor listaRms = lat_tensor_rmsnorm_retro(xrms, prms, grms, lat_numero(1e-5));
+    CHECK(listaRms.tipo == LAT_LISTA && listaRms.como.lista->longitud == 2 &&
+              listaRms.como.lista->datos[0].tipo == LAT_TENSOR &&
+              listaRms.como.lista->datos[1].tipo == LAT_TENSOR,
+          "rmsnorm_retro devuelve la lista [dx, dpeso]");
+    LatValor dxrms = listaRms.como.lista->datos[0];
+    LatValor dprms = listaRms.como.lista->datos[1];
+    CHECK(a_std_string(lat_tensor_forma(dxrms)) == "[2, 3]" &&
+              a_std_string(lat_tensor_forma(dprms)) == "[3]",
+          "rmsnorm_retro conserva las formas de x y peso");
+    auto perdidaRms = [&](const std::vector<double>& xv,
+                          const std::vector<double>& pv) {
+        double loss = 0.0;
+        for (int i = 0; i < 2; i++) {
+            double suma = 0.0;
+            for (int d = 0; d < 3; d++) {
+                double v = xv[i * 3 + d];
+                suma += v * v;
+            }
+            double inv = 1.0 / std::sqrt(suma / 3.0 + 1e-5);
+            for (int d = 0; d < 3; d++)
+                loss += (xv[i * 3 + d] * inv * pv[d]) * gvals[i * 3 + d];
+        }
+        return loss;
+    };
+    std::vector<double> xv(xvals, xvals + 6), pv(pvals, pvals + 3);
+    bool dxOk = true, dpOk = true;
+    for (int i = 0; i < 6; i++) {
+        double eps = 1e-6;
+        std::vector<double> mas = xv, menos = xv;
+        mas[i] += eps;
+        menos[i] -= eps;
+        double num = (perdidaRms(mas, pv) - perdidaRms(menos, pv)) / (2 * eps);
+        if (!cerca(lee2(dxrms, i / 3, i % 3), num, 1e-5)) dxOk = false;
+    }
+    for (int i = 0; i < 3; i++) {
+        double eps = 1e-6;
+        std::vector<double> mas = pv, menos = pv;
+        mas[i] += eps;
+        menos[i] -= eps;
+        double num = (perdidaRms(xv, mas) - perdidaRms(xv, menos)) / (2 * eps);
+        if (!cerca(lee1(dprms, i), num, 1e-5)) dpOk = false;
+    }
+    CHECK(dxOk, "rmsnorm_retro dx coincide con diferencias finitas");
+    CHECK(dpOk, "rmsnorm_retro dpeso coincide con diferencias finitas");
+
+    // --- atencion_causal_retro (diferencias finitas) ----------------------
+    const int L = 3, D = 4, H = 2;
+    const double qvals[12] = {0.2, -0.4, 0.7, 0.1, -0.3, 0.5, 0.2, -0.6,
+                              0.9, 0.0, -0.2, 0.4};
+    const double kvals[12] = {0.1, 0.3, -0.5, 0.2, 0.6, -0.1, 0.4, 0.0,
+                              0.2, 0.5, 0.3, -0.4};
+    const double vvals[12] = {1.0, -0.5, 0.2, 0.3, -0.2, 0.8, 0.1, -0.7,
+                              0.5, 0.4, -0.3, 0.6};
+    const double agvals[12] = {0.3, -0.2, 0.5, 0.1, -0.4, 0.7, 0.2, -0.6,
+                               0.8, 0.2, -0.1, 0.4};
+    LatValor qa = lat_tensor_desde_lista(
+        lat_lista_de(3,
+            lat_lista_de(4, lat_numero(0.2), lat_numero(-0.4), lat_numero(0.7), lat_numero(0.1)),
+            lat_lista_de(4, lat_numero(-0.3), lat_numero(0.5), lat_numero(0.2), lat_numero(-0.6)),
+            lat_lista_de(4, lat_numero(0.9), lat_numero(0.0), lat_numero(-0.2), lat_numero(0.4))),
+        lat_cadena("f64"));
+    LatValor ka = lat_tensor_desde_lista(
+        lat_lista_de(3,
+            lat_lista_de(4, lat_numero(0.1), lat_numero(0.3), lat_numero(-0.5), lat_numero(0.2)),
+            lat_lista_de(4, lat_numero(0.6), lat_numero(-0.1), lat_numero(0.4), lat_numero(0.0)),
+            lat_lista_de(4, lat_numero(0.2), lat_numero(0.5), lat_numero(0.3), lat_numero(-0.4))),
+        lat_cadena("f64"));
+    LatValor va = lat_tensor_desde_lista(
+        lat_lista_de(3,
+            lat_lista_de(4, lat_numero(1.0), lat_numero(-0.5), lat_numero(0.2), lat_numero(0.3)),
+            lat_lista_de(4, lat_numero(-0.2), lat_numero(0.8), lat_numero(0.1), lat_numero(-0.7)),
+            lat_lista_de(4, lat_numero(0.5), lat_numero(0.4), lat_numero(-0.3), lat_numero(0.6))),
+        lat_cadena("f64"));
+    LatValor ga = lat_tensor_desde_lista(
+        lat_lista_de(3,
+            lat_lista_de(4, lat_numero(0.3), lat_numero(-0.2), lat_numero(0.5), lat_numero(0.1)),
+            lat_lista_de(4, lat_numero(-0.4), lat_numero(0.7), lat_numero(0.2), lat_numero(-0.6)),
+            lat_lista_de(4, lat_numero(0.8), lat_numero(0.2), lat_numero(-0.1), lat_numero(0.4))),
+        lat_cadena("f64"));
+    LatValor listaAt = lat_tensor_atencion_causal_retro(
+        qa, ka, va, ga, lat_numero(H));
+    CHECK(listaAt.tipo == LAT_LISTA && listaAt.como.lista->longitud == 3,
+          "atencion_causal_retro devuelve la lista [dq, dk, dv]");
+    LatValor dqa = listaAt.como.lista->datos[0];
+    LatValor dka = listaAt.como.lista->datos[1];
+    LatValor dva = listaAt.como.lista->datos[2];
+    CHECK(a_std_string(lat_tensor_forma(dqa)) == "[3, 4]" &&
+              a_std_string(lat_tensor_forma(dka)) == "[3, 4]" &&
+              a_std_string(lat_tensor_forma(dva)) == "[3, 4]",
+          "atencion_causal_retro conserva la forma [L, D]");
+    auto perdidaAtencion = [&](const std::vector<double>& qmv,
+                               const std::vector<double>& kmv,
+                               const std::vector<double>& vmv) {
+        double loss = 0.0;
+        int hd = D / H;
+        double escala = 1.0 / std::sqrt((double)hd);
+        for (int i = 0; i < L; i++) {
+            for (int h = 0; h < H; h++) {
+                int base = h * hd;
+                std::vector<double> pesos(i + 1);
+                double maximo = -1e300;
+                for (int j = 0; j <= i; j++) {
+                    double dot = 0.0;
+                    for (int d = 0; d < hd; d++)
+                        dot += qmv[i * D + base + d] * kmv[j * D + base + d];
+                    pesos[j] = dot * escala;
+                    if (j == 0 || pesos[j] > maximo) maximo = pesos[j];
+                }
+                double suma = 0.0;
+                for (int j = 0; j <= i; j++) {
+                    pesos[j] = std::exp(pesos[j] - maximo);
+                    suma += pesos[j];
+                }
+                for (int j = 0; j <= i; j++) pesos[j] /= suma;
+                for (int d = 0; d < hd; d++) {
+                    double out = 0.0;
+                    for (int j = 0; j <= i; j++) out += pesos[j] * vmv[j * D + base + d];
+                    loss += out * agvals[i * D + base + d];
+                }
+            }
+        }
+        return loss;
+    };
+    std::vector<double> qv(qvals, qvals + 12), kv(kvals, kvals + 12),
+        vv(vvals, vvals + 12);
+    bool dqOk = true, dkOk = true, dvOk = true;
+    double eps = 1e-6;
+    for (int i = 0; i < 12; i++) {
+        int f = i / D, c = i % D;
+        std::vector<double> qmas = qv, qmenos = qv, kmas = kv, kmenos = kv,
+                            vmas = vv, vmenos = vv;
+        qmas[i] += eps; qmenos[i] -= eps;
+        if (!cerca(lee2(dqa, f, c),
+                   (perdidaAtencion(qmas, kv, vv) - perdidaAtencion(qmenos, kv, vv)) / (2 * eps),
+                   1e-5)) dqOk = false;
+        kmas[i] += eps; kmenos[i] -= eps;
+        if (!cerca(lee2(dka, f, c),
+                   (perdidaAtencion(qv, kmas, vv) - perdidaAtencion(qv, kmenos, vv)) / (2 * eps),
+                   1e-5)) dkOk = false;
+        vmas[i] += eps; vmenos[i] -= eps;
+        if (!cerca(lee2(dva, f, c),
+                   (perdidaAtencion(qv, kv, vmas) - perdidaAtencion(qv, kv, vmenos)) / (2 * eps),
+                   1e-5)) dvOk = false;
+    }
+    CHECK(dqOk, "atencion_causal_retro dq coincide con diferencias finitas");
+    CHECK(dkOk, "atencion_causal_retro dk coincide con diferencias finitas");
+    CHECK(dvOk, "atencion_causal_retro dv coincide con diferencias finitas");
+
+    // Vistas transpuestas no contiguas: el gradiente depende de los valores lógicos.
+    LatValor qTbase = lat_tensor_copiar(lat_tensor_transponer(qa));
+    LatValor kTbase = lat_tensor_copiar(lat_tensor_transponer(ka));
+    LatValor vTbase = lat_tensor_copiar(lat_tensor_transponer(va));
+    LatValor qNoContig = lat_tensor_transponer(qTbase);
+    LatValor kNoContig = lat_tensor_transponer(kTbase);
+    LatValor vNoContig = lat_tensor_transponer(vTbase);
+    CHECK(lat_tensor_es_contiguo(qNoContig).como.logico == 0,
+          "la vista transpuesta usada en el test es no contigua");
+    LatValor listaAtT = lat_tensor_atencion_causal_retro(
+        qNoContig, kNoContig, vNoContig, ga, lat_numero(H));
+    LatValor dqaT = listaAtT.como.lista->datos[0];
+    LatValor dkaT = listaAtT.como.lista->datos[1];
+    LatValor dvaT = listaAtT.como.lista->datos[2];
+    CHECK(cerca(lee2(dqaT, 1, 2), lee2(dqa, 1, 2), 1e-12) &&
+              cerca(lee2(dkaT, 2, 3), lee2(dka, 2, 3), 1e-12) &&
+              cerca(lee2(dvaT, 0, 1), lee2(dva, 0, 1), 1e-12),
+          "atencion_causal_retro acepta q/k/v no contiguos");
+
+    // f32 en las nuevas operaciones
+    LatValor a32 = lat_tensor_desde_lista(
+        lat_lista_de(2, lat_lista_de(2, lat_numero(1), lat_numero(2)),
+                     lat_lista_de(2, lat_numero(3), lat_numero(4))),
+        lat_cadena("f32"));
+    LatValor b32 = lat_tensor_desde_lista(lista2(5, 6), lat_cadena("f32"));
+    LatValor sf32 = lat_tensor_sumar_filas(a32);
+    LatValor mr32 = lat_tensor_multiplicar_retro_b(a32, b32,
+                                                   lat_tensor_unos(forma2(2, 2), lat_cadena("f32")));
+    CHECK(a_std_string(lat_tensor_tipo(sf32)) == "f32" &&
+              a_std_string(lat_tensor_tipo(mr32)) == "f32" &&
+              cerca(lee1(sf32, 0), 4.0) && cerca(lee1(mr32, 0), 4.0) &&
+              cerca(lee1(mr32, 1), 6.0),
+          "kernels retro conservan f32");
+
+    // Errores capturables
+    probar_error([&] {
+        (void)lat_tensor_sumar_filas(
+            lat_tensor_crear(lat_lista_de(0), lat_cadena("f64")));
+    }, "grado >= 1",
+                 "sumar_filas rechaza un tensor de grado 0");
+    probar_error([&] {
+        (void)lat_tensor_sumar_filas(lat_tensor_desde_lista(
+            lat_lista_de(2, lat_numero(1), lat_numero(2)), lat_cadena("i32")));
+    }, "f32/f64", "sumar_filas rechaza enteros");
+    probar_error([&] {
+        (void)lat_tensor_sumar_retro_a(
+            lat_tensor_ceros(forma2(2, 3), lat_cadena("f64")),
+            lat_tensor_ceros(lat_lista_de(1, lat_numero(2)), lat_cadena("f64")),
+            lat_tensor_ceros(forma2(2, 3), lat_cadena("f64")));
+    }, "broadcasting", "sumar_retro rechaza formas incompatibles");
+    probar_error([&] {
+        (void)lat_tensor_multiplicar_retro_b(a2, b3,
+            lat_tensor_ceros(forma2(3, 2), lat_cadena("f64")));
+    }, "gradiente", "multiplicar_retro_b valida la forma del gradiente");
+    probar_error([&] {
+        (void)lat_tensor_multiplicar_retro_a(a2, b3,
+            lat_tensor_ceros(forma2(2, 3), lat_cadena("f32")));
+    }, "tipos incompatibles", "multiplicar_retro_a valida tipos");
+    probar_error([&] {
+        (void)lat_tensor_sumar_retro_a(
+            lat_numero(INFINITY), t22, g22);
+    }, "finito", "sumar_retro rechaza escalar no finito");
+    probar_error([&] {
+        (void)lat_tensor_sumar_retro_a(lat_numero(1), lat_numero(2), g22);
+    }, "al menos un tensor", "sumar_retro exige al menos un tensor");
+    probar_error([&] {
+        (void)lat_tensor_embedding_retro(
+            pesos, lat_lista_de(1, lat_numero(4)),
+            lat_tensor_ceros(forma2(1, 2), lat_cadena("f64")));
+    }, "fuera de rango", "embedding_retro valida indices");
+    probar_error([&] {
+        (void)lat_tensor_embedding_retro(
+            pesos, lat_lista_de(1, lat_numero(0)),
+            lat_tensor_ceros(forma2(1, 3), lat_cadena("f64")));
+    }, "2-D [L, D]", "embedding_retro valida la forma del gradiente");
+    probar_error([&] {
+        (void)lat_tensor_embedding_retro(
+            pesos, lat_lista_de(1, lat_numero(0)),
+            lat_tensor_ceros(forma2(1, 2), lat_cadena("f32")));
+    }, "tipos incompatibles", "embedding_retro valida tipos");
+    probar_error([&] {
+        (void)lat_tensor_embedding_retro(
+            pesos, lat_lista_de(0),
+            lat_tensor_ceros(forma2(0, 2), lat_cadena("f64")));
+    }, "vacias", "embedding_retro rechaza indices vacios");
+    probar_error([&] {
+        (void)lat_tensor_rebanar_retro(t22, lat_numero(2), gradReb);
+    }, "no cabe", "rebanar_retro valida rango");
+    probar_error([&] {
+        (void)lat_tensor_rebanar_retro(ref, lat_numero(0),
+            lat_tensor_ceros(forma2(2, 3), lat_cadena("f64")));
+    }, "segunda dimension", "rebanar_retro valida D del gradiente");
+    probar_error([&] {
+        (void)lat_tensor_rebanar_retro(t3d, lat_numero(0),
+            lat_tensor_ceros(forma2(1, 3), lat_cadena("f64")));
+    }, "2-D", "rebanar_retro exige referencia 2-D");
+    probar_error([&] {
+        (void)lat_tensor_rmsnorm_retro(xrms, prms, grms, lat_numero(0));
+    }, "eps", "rmsnorm_retro rechaza eps cero");
+    probar_error([&] {
+        (void)lat_tensor_rmsnorm_retro(
+            xrms, prms, lat_tensor_ceros(forma2(2, 2), lat_cadena("f64")),
+            lat_numero(1e-5));
+    }, "misma forma", "rmsnorm_retro valida la forma del gradiente");
+    probar_error([&] {
+        (void)lat_tensor_rmsnorm_retro(
+            xrms, prms, grms, lat_numero(INFINITY));
+    }, "eps", "rmsnorm_retro rechaza eps no finito");
+    probar_error([&] {
+        (void)lat_tensor_atencion_causal_retro(qa, ka, va, ga, lat_numero(0));
+    }, "cabezas", "atencion_causal_retro rechaza cabezas cero");
+    probar_error([&] {
+        (void)lat_tensor_atencion_causal_retro(qa, ka, va, ga, lat_numero(3));
+    }, "divisible", "atencion_causal_retro valida D % cabezas");
+    probar_error([&] {
+        (void)lat_tensor_atencion_causal_retro(
+            qa, ka, va, lat_tensor_ceros(forma2(3, 2), lat_cadena("f64")),
+            lat_numero(H));
+    }, "misma forma que q", "atencion_causal_retro valida forma de grad");
+    probar_error([&] {
+        (void)lat_tensor_atencion_causal_retro(
+            lat_tensor_ceros(forma2(3, 4), lat_cadena("f32")), ka, va, ga,
+            lat_numero(H));
+    }, "mismo tipo", "atencion_causal_retro valida tipos");
+    probar_error([&] {
+        (void)lat_tensor_atencion_causal_retro(
+            qa, ka, va, ga, lat_numero(-1));
+    }, "negativos", "atencion_causal_retro rechaza cabezas negativas");
+
+    limpiar();
+}
+
 int main() {
     prueba_creacion_y_metadatos();
     prueba_vistas();
@@ -1245,6 +1693,7 @@ int main() {
     prueba_i32_i64_y_errores();
     prueba_ia_rng();
     prueba_inferencia_transformer();
+    prueba_retro_transformer();
     std::cout << "\nResultado: " << g_checks << " comprobaciones, "
               << g_fallos << " fallos.\n";
     return g_fallos == 0 ? 0 : 1;

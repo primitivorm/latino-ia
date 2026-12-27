@@ -486,6 +486,8 @@ typedef struct EntradaRegistro {
     LatBloqueTipo tipo;
     int marcado;
     struct EntradaRegistro* sig;
+    struct EntradaRegistro* ant;
+    struct EntradaRegistro* hashSig;
 } EntradaRegistro;
 
 typedef struct MarcoRaices {
@@ -496,6 +498,13 @@ typedef struct MarcoRaices {
 } MarcoRaices;
 
 static EntradaRegistro* g_registro = NULL;
+/* Índice hash por puntero de g_registro: entrada_de/registrar/dar_de_baja en
+ * O(1), imprescindible cuando un bucle largo (p.ej. entrenamiento IA9) crea
+ * miles de bloques sin volver al statement de nivel superior que barre. */
+static EntradaRegistro** g_registroTabla = NULL;
+static size_t g_registroCap = 0;
+static size_t g_registroTam = 0;
+#define REGISTRO_TABLA_INICIAL 1024u
 static LAT_THREAD_LOCAL MarcoRaices* g_raices = NULL;
 static LAT_THREAD_LOCAL LatValor** g_temporales = NULL;
 static LAT_THREAD_LOCAL size_t g_numTemporales = 0;
@@ -806,8 +815,60 @@ static void gc_bloquear(void)   { pthread_once(&g_gcMutexOnce, gc_inicializar_mu
 static void gc_desbloquear(void) { pthread_mutex_unlock(&g_gcMutex); }
 #endif
 
+static size_t registro_hash(void* ptr) {
+    uintptr_t x = (uintptr_t)ptr;
+    x ^= x >> 16;
+#if UINTPTR_MAX > 0xffffffffu
+    x ^= x >> 32;
+#endif
+    x *= (uintptr_t)0x9e3779b97f4a7c15ULL;
+    x ^= x >> 23;
+    return (size_t)x;
+}
+
+/* Reconstruye la tabla a partir de g_registro (bajo g_gcMutex). Si falla la
+ * asignación, desactiva el índice y entrada_de cae al recorrido lineal. */
+static void registro_tabla_reconstruir(size_t cap) {
+    EntradaRegistro** tabla = (EntradaRegistro**)calloc(cap, sizeof(EntradaRegistro*));
+    if (!tabla) {
+        free(g_registroTabla);
+        g_registroTabla = NULL;
+        g_registroCap = 0;
+        return;
+    }
+    for (EntradaRegistro* e = g_registro; e; e = e->sig) {
+        size_t slot = registro_hash(e->ptr) & (cap - 1);
+        e->hashSig = tabla[slot];
+        tabla[slot] = e;
+    }
+    free(g_registroTabla);
+    g_registroTabla = tabla;
+    g_registroCap = cap;
+}
+
+static void registro_tabla_quitar(EntradaRegistro* e) {
+    if (!g_registroTabla || g_registroCap == 0) return;
+    EntradaRegistro** p = &g_registroTabla[registro_hash(e->ptr) & (g_registroCap - 1)];
+    while (*p) {
+        if (*p == e) {
+            *p = e->hashSig;
+            e->hashSig = NULL;
+            return;
+        }
+        p = &(*p)->hashSig;
+    }
+}
+
 static EntradaRegistro* entrada_de(void* ptr) {
     if (!ptr) return NULL;
+    if (g_registroTabla && g_registroCap) {
+        EntradaRegistro* e = g_registroTabla[registro_hash(ptr) & (g_registroCap - 1)];
+        while (e) {
+            if (e->ptr == ptr) return e;
+            e = e->hashSig;
+        }
+        return NULL;
+    }
     for (EntradaRegistro* e = g_registro; e; e = e->sig)
         if (e->ptr == ptr) return e;
     return NULL;
@@ -1004,23 +1065,37 @@ void lat_registro_registrar(void* ptr, LatBloqueTipo tipo) {
     e->ptr = ptr;
     e->tipo = tipo;
     e->marcado = 0;
+    e->ant = NULL;
+    e->hashSig = NULL;
     e->sig = g_registro;
+    if (g_registro) g_registro->ant = e;
     g_registro = e;
+    g_registroTam++;
+    if (g_registroTabla) {
+        if (g_registroTam > g_registroCap)
+            registro_tabla_reconstruir(g_registroCap * 2);
+        else {
+            size_t slot = registro_hash(ptr) & (g_registroCap - 1);
+            e->hashSig = g_registroTabla[slot];
+            g_registroTabla[slot] = e;
+        }
+    } else if (g_registroCap == 0 && g_registroTam >= REGISTRO_TABLA_INICIAL) {
+        registro_tabla_reconstruir(REGISTRO_TABLA_INICIAL);
+    }
     gc_desbloquear();
 }
 
 void lat_registro_dar_de_baja(void* ptr) {
     if (!ptr) return;
     gc_bloquear();
-    EntradaRegistro* ant = NULL;
-    for (EntradaRegistro* e = g_registro; e; ant = e, e = e->sig) {
-        if (e->ptr == ptr) {
-            if (ant) ant->sig = e->sig;
-            else g_registro = e->sig;
-            free(e);
-            gc_desbloquear();
-            return;
-        }
+    EntradaRegistro* e = entrada_de(ptr);
+    if (e) {
+        registro_tabla_quitar(e);
+        if (e->ant) e->ant->sig = e->sig;
+        else g_registro = e->sig;
+        if (e->sig) e->sig->ant = e->ant;
+        free(e);
+        if (g_registroTam > 0) g_registroTam--;
     }
     gc_desbloquear();
 }
@@ -1103,11 +1178,14 @@ void lat_recoger(LatValor extra) {
     EntradaRegistro* supervivientes = NULL;
     EntradaRegistro** cola = &supervivientes;
     EntradaRegistro* e = g_registro;
+    size_t sobrevivientes_tam = 0;
     while (e) {
         EntradaRegistro* sig = e->sig;
         if (e->marcado) {
+            e->ant = supervivientes;
             *cola = e;
             cola = &e->sig;
+            sobrevivientes_tam++;
         } else {
             liberar_bloque_shallow(e->ptr, e->tipo);
             free(e);
@@ -1116,6 +1194,13 @@ void lat_recoger(LatValor extra) {
     }
     *cola = NULL;
     g_registro = supervivientes;
+    g_registroTam = sobrevivientes_tam;
+    if (g_registroTabla) {
+        size_t nueva_cap = g_registroCap;
+        while (nueva_cap > REGISTRO_TABLA_INICIAL && sobrevivientes_tam * 4 < nueva_cap)
+            nueva_cap /= 2;
+        registro_tabla_reconstruir(nueva_cap);
+    }
     gc_desbloquear();
 }
 
@@ -1130,6 +1215,10 @@ void lat_liberar_todo(void) {
      * reinsertar entradas y los ciclos no producen recursión infinita. */
     EntradaRegistro* snapshot = g_registro;
     g_registro = NULL;
+    g_registroTam = 0;
+    free(g_registroTabla);
+    g_registroTabla = NULL;
+    g_registroCap = 0;
     while (snapshot) {
         EntradaRegistro* e = snapshot;
         snapshot = e->sig;

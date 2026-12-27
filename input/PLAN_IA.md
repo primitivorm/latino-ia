@@ -21,6 +21,12 @@ greedy/temperatura/top-k/top-p/penalización) con kernels nativos en
 `runtime/libs/tensor`, fixture versionado, pruebas unitarias/E2E y REPL en
 backend C y LLVM.
 
+**IA9 completada** (entrenamiento de punta a punta de un transformer pequeño:
+autodif sobre atención causal y embeddings con kernels `_retro` nativos,
+SGD con momento vectorizado, checkpoint reanudable con estado del optimizador,
+generación greedy/muestreo y gate G3) con corpus versionado, ejemplo E2E,
+pruebas unitarias/E2E en backend C y LLVM, y caso curado en Valgrind.
+
 ## Contexto
 
 El objetivo es construir una infraestructura de IA (entrenamiento, datos,
@@ -653,6 +659,65 @@ programa .lat (modelo, entrenamiento, datos, serving)
   entrenamiento reanudable desde checkpoint con la misma semilla; generación
   de una secuencia no vacía; C y LLVM; Valgrind 0 en el caso curado.
 
+**Estado IA9 (completada):**
+
+- Kernels nativos nuevos en `runtime/libs/tensor.{h,c}` (declarados en
+  `tools/abi_probe.c` y cubiertos por `tests/test_lib_tensor.cpp`):
+  `lat_tensor_sumar_retro_a/b` y `lat_tensor_multiplicar_retro_a/b` (con
+  broadcasting), `lat_tensor_sumar_filas`, `lat_tensor_embedding_retro`
+  (scatter-add disperso), `lat_tensor_rebanar_retro`,
+  `lat_tensor_rmsnorm_retro` (`[dx, dpeso]`),
+  `lat_tensor_atencion_causal_retro` (`[dq, dk, dv]` para atención causal
+  multi-cabeza de secuencia completa) y
+  `lat_tensor_entropia_cruzada_prob_retro` (derivada de la entropía cruzada
+  respecto de probabilidades, encadenable tras `softmax_retro`). Se conserva
+  `lat_tensor_entropia_cruzada_retro` (gradiente directo sobre logits).
+- `biblioteca/ia/autodif.lat`: operaciones diferenciables `sumar_b`,
+  `multiplicar_b`, `embedding_ad`, `rebanar_filas_ad`, `rmsnorm_ad` y
+  `atencion_causal_ad`; el retropropagado recorre el DAG en orden topológico
+  inverso (un nodo compartido, como la norma que alimenta q/k/v o la conexión
+  residual, propaga su gradiente acumulado una sola vez) y extrae el valor
+  numérico de los gradientes escalares antes de `multiplicar_escalar`.
+- `biblioteca/ia/entrenamiento.lat`: API `entrenamiento_preparar`,
+  `entrenamiento_inicializar`, `entrenamiento_parametros`,
+  `entrenamiento_forward` (embeddings de tokens/posición + N capas pre-norm
+  con atención causal y MLP + norma final + cabeza + softmax + entropía
+  cruzada media sobre la secuencia), `entrenamiento_paso`/`entrenamiento_perdida`
+  (SGD con momento opcional vectorizado), `entrenamiento_epoca` (barajado
+  determinista derivado de semilla y época), `entrenamiento_validar`,
+  `entrenamiento_generar` (greedy o muestreo, recorta el contexto a
+  `longitud_maxima`, decodifica con fallback a prefijo UTF-8 válido) y
+  checkpoint reanudable `entrenamiento_guardar`/`entrenamiento_cargar`/
+  `entrenamiento_reanudar` (estado escalar en `estado.extra`, momento
+  `__opt.m.<clave>` como tensores del checkpoint).
+- `biblioteca/ia/transformer.lat`: variables internas de `_transformer_config`
+  renombradas (`act_tipo`/`norm_tipo`) para evitar colisiones con funciones de
+  autodif. `runtime/latino.c`: índice hash O(1) sobre el registro de bloques
+  del GC (`g_registroTabla`) para que los bucles de entrenamiento con miles de
+  tensores no degraden a O(n²) en `entrada_de`.
+- Ejemplo `ejemplos/ia_entrenar_transformer.lat` y corpus versionado
+  `ejemplos/datos/corpus_ia9.txt` (vocabulario efectivo 285 con objetivo 300):
+  preparación determinista, 3 épocas con pérdida de validación decreciente,
+  checkpoint reanudable con la misma semilla y continuación idéntica a no
+  reanudar, generación no vacía/determinista y muestreo reproducible.
+- Pruebas: `tests/test_lib_tensor.cpp` amplía `prueba_retro_transformer`
+  (366 comprobaciones en total); `tests/test_ia_entrenamiento_e2e.cpp` se
+  registra como `test_ia_entrenamiento_e2e` y variante `_llvm` con dos casos
+  (G3 + errores capturables; gradientes de embeddings, norma, atención, MLP y
+  cabeza contra diferencias finitas centrales en f64 con tolerancia relativa);
+  `ejemplos/ia_entrenar_transformer.lat` entra en `test_e2e` (C y `_llvm`);
+  `tools/valgrind.sh` lo agrega a los casos curados.
+- Verificación realizada: `test_lib_tensor` (366/366) y
+  `test_ia_entrenamiento_e2e` (2/2) en verde en backend C y LLVM; `ctest`
+  completo en serie: `build/` 126/126 en 2111.13 s y `build-llvm/` 220/220 en
+  4856.37 s (incluye `e2e_ia_entrenar_transformer` y su variante `_llvm`, y
+  `test_ia_entrenamiento_e2e` con su variante `_llvm`); el ejemplo produce la
+  salida esperada en `--backend c`, `--backend llvm` y `--jit`; el REPL/JIT
+  ejecuta celdas con los nuevos kernels nativos. El gate de Valgrind (caso
+  curado agregado a `tools/valgrind.sh`) debe ejecutarse en Linux/macOS (esta
+  máquina de desarrollo es Windows y no dispone de `tools/valgrind.sh`
+  ejecutable allí).
+
 ### Bloque C — Compatibilidad, servicio y ecosistema (IA10–IA11)
 
 #### IA10 — Pesos abiertos GGUF/Llama (subconjunto)
@@ -708,7 +773,8 @@ Reglas de verificación:
   sin LLVM y en `build-llvm` con LLVM real; las nuevas suites E2E se
   registran también con variante `_llvm` cuando aplique.
 - `tools/valgrind.sh` debe incluir los ejemplos curados de IA (`binario`,
-  `tensor`, `ia_mlp`, `ia_transformer`); gate: `definite` e `indirect` = 0.
+  `tensor`, `ia_mlp`, `ia_transformer`, `ia_entrenar_transformer`); gate:
+  `definite` e `indirect` = 0.
 - REPL/JIT: probar `:cargar`/celdas con `tensor` y errores de forma
   capturados; el JIT usa `latino_runtime_estatico`, que debe incluir las
   nuevas librerías y los enlaces BLAS si están habilitados.
