@@ -1308,6 +1308,78 @@ LatValor lat_tensor_entropia_cruzada_retro(LatValor probabilidades_v,
     return envolver_tensor(out);
 }
 
+/* Derivada de la entropia cruzada respecto de las probabilidades (no de los
+ * logits). A diferencia de `entropia_cruzada_retro`, que ya incluye la
+ * derivada del softmax y se aplica directamente sobre logits, esta version se
+ * encadena con `softmax_retro` cuando el grafo contiene un nodo softmax. */
+LatValor lat_tensor_entropia_cruzada_prob_retro(LatValor probabilidades_v,
+                                                LatValor objetivos_v) {
+    const char* ctx = "tensor.entropia_cruzada_prob_retro";
+    LatTensor* probabilidades = tensor_de_valor(probabilidades_v, ctx);
+    LatTensor* objetivos = tensor_de_valor(objetivos_v, ctx);
+    if (!es_tipo_flotante(probabilidades->tipo))
+        lat_lanzar_error("%s: las probabilidades deben ser f32/f64", ctx);
+    if (probabilidades->grado != 1 && probabilidades->grado != 2)
+        lat_lanzar_error("%s: se requieren probabilidades 1-D o 2-D", ctx);
+
+    size_t filas = probabilidades->grado == 1 ? 1 : probabilidades->forma[0];
+    size_t columnas = probabilidades->grado == 1
+                          ? probabilidades->forma[0]
+                          : probabilidades->forma[1];
+    if (filas == 0 || columnas == 0)
+        lat_lanzar_error("%s: no se admiten dimensiones vacias", ctx);
+
+    size_t total = producto_tensor(probabilidades);
+    size_t* forma = copiar_forma(probabilidades, ctx);
+    LatTensor* out = tensor_reservar_duena(
+        forma, probabilidades->grado, total, probabilidades->tipo, ctx);
+    for (size_t i = 0; i < total; i++)
+        tensor_escribir_en_offset(out, i, 0.0);
+
+    int p_contig = tensor_es_contiguo_flag(probabilidades);
+    int o_contig = tensor_es_contiguo_flag(objetivos);
+    if (misma_forma(probabilidades, objetivos)) {
+        if (objetivos->tipo != probabilidades->tipo)
+            lat_lanzar_error("%s: objetivo y probabilidades deben usar el mismo tipo",
+                             ctx);
+        for (size_t i = 0; i < total; i++) {
+            double y = tensor_leer_de_offset(
+                objetivos, tensor_offset_logico(objetivos, i, o_contig));
+            if (y == 0.0)
+                continue;
+            double p = tensor_leer_de_offset(
+                probabilidades,
+                tensor_offset_logico(probabilidades, i, p_contig));
+            if (p <= 0.0)
+                lat_lanzar_error("%s: probabilidad no positiva para objetivo", ctx);
+            tensor_escribir_en_offset(out, i, -y / (p * (double)filas));
+        }
+        return envolver_tensor(out);
+    }
+
+    if (objetivos->grado != 1 || objetivos->forma[0] != filas)
+        lat_lanzar_error("%s: los objetivos deben ser indices 1-D de longitud batch",
+                         ctx);
+    if (objetivos->tipo != LAT_TENSOR_I32 && objetivos->tipo != LAT_TENSOR_I64)
+        lat_lanzar_error("%s: los objetivos por indice deben ser i32/i64", ctx);
+    for (size_t fila = 0; fila < filas; fila++) {
+        double indice = tensor_leer_de_offset(
+            objetivos, tensor_offset_logico(objetivos, fila, o_contig));
+        if (!isfinite(indice) || indice < 0.0 || indice >= (double)columnas)
+            lat_lanzar_error("%s: indice de clase fuera de rango", ctx);
+        size_t clase = (size_t)indice;
+        if ((double)clase != indice)
+            lat_lanzar_error("%s: el indice de clase debe ser entero", ctx);
+        size_t i = probabilidades->grado == 1 ? clase : fila * columnas + clase;
+        double p = tensor_leer_de_offset(
+            probabilidades, tensor_offset_logico(probabilidades, i, p_contig));
+        if (p <= 0.0)
+            lat_lanzar_error("%s: probabilidad no positiva para objetivo", ctx);
+        tensor_escribir_en_offset(out, i, -1.0 / (p * (double)filas));
+    }
+    return envolver_tensor(out);
+}
+
 LatValor lat_tensor_normalizacion_capa(LatValor entrada_v, LatValor eps_v) {
     const char* ctx = "tensor.normalizacion_capa";
     LatTensor* entrada = tensor_de_valor(entrada_v, ctx);
@@ -1885,6 +1957,682 @@ LatValor lat_tensor_rmsnorm(LatValor x_v, LatValor peso_v, LatValor eps_v) {
     for (size_t i = 0; i < total; i++) tensor_escribir_en_offset(out, i, valores[i]);
     free(valores);
     return envolver_tensor(out);
+}
+
+/* -------------------------------------------------------------------------
+ * Retropropagación de un transformer (IA9)
+ * ---------------------------------------------------------------------- */
+
+/* Gradiente de una operación binaria con broadcasting v1 (mismas reglas que
+ * sumar/multiplicar): op 0 = suma (factor 1), op 2 = producto (factor = otro).
+ * lado 0 devuelve el gradiente respecto de A; lado 1 respecto de B. */
+static LatValor tensor_binaria_retro(LatValor a_v, LatValor b_v,
+                                      LatValor grad_v, int op, int lado,
+                                      const char* ctx) {
+    int a_es_tensor = (a_v.tipo == LAT_TENSOR);
+    int b_es_tensor = (b_v.tipo == LAT_TENSOR);
+    if (!a_es_tensor && !b_es_tensor) {
+        lat_lanzar_error("%s: se esperaba al menos un tensor", ctx);
+        return lat_nulo();
+    }
+
+    int lado_es_tensor = lado == 0 ? a_es_tensor : b_es_tensor;
+    LatValor lado_v = lado == 0 ? a_v : b_v;
+    LatValor otro_v = lado == 0 ? b_v : a_v;
+
+    if (!lado_es_tensor) {
+        /* El lado pedido es un escalar: su gradiente es un número. */
+        if (lado_v.tipo != LAT_NUMERO || !isfinite(lado_v.como.numero)) {
+            lat_lanzar_error("%s: el escalar debe ser un número finito", ctx);
+            return lat_nulo();
+        }
+        const LatTensor* otro = tensor_de_valor(otro_v, ctx);
+        if (!es_tipo_flotante(otro->tipo)) {
+            lat_lanzar_error("%s: las operaciones aritméticas solo admiten f32/f64", ctx);
+            return lat_nulo();
+        }
+        const LatTensor* grad = tensor_de_valor(grad_v, ctx);
+        if (grad->tipo != otro->tipo) {
+            lat_lanzar_error("%s: tipos incompatibles (%s y %s)", ctx,
+                             nombre_tipo_tensor(otro->tipo),
+                             nombre_tipo_tensor(grad->tipo));
+            return lat_nulo();
+        }
+        if (!misma_forma(otro, grad))
+            lat_lanzar_error("%s: el gradiente debe tener la forma del tensor", ctx);
+        size_t total = producto_tensor(otro);
+        int o_contig = tensor_es_contiguo_flag(otro);
+        int g_contig = tensor_es_contiguo_flag(grad);
+        double suma = 0.0;
+        for (size_t i = 0; i < total; i++) {
+            double factor = 1.0;
+            if (op == 2)
+                factor = tensor_leer_de_offset(
+                    otro, tensor_offset_logico(otro, i, o_contig));
+            double g = tensor_leer_de_offset(
+                grad, tensor_offset_logico(grad, i, g_contig));
+            suma += factor * g;
+        }
+        return lat_numero(suma);
+    }
+
+    const LatTensor* req = tensor_de_valor(lado_v, ctx);
+    if (!es_tipo_flotante(req->tipo)) {
+        lat_lanzar_error("%s: las operaciones aritméticas solo admiten f32/f64", ctx);
+        return lat_nulo();
+    }
+
+    const LatTensor* otro = NULL;
+    double otro_escalar = 0.0;
+    if (otro_v.tipo == LAT_TENSOR) {
+        otro = tensor_de_valor(otro_v, ctx);
+        if (!es_tipo_flotante(otro->tipo)) {
+            lat_lanzar_error("%s: las operaciones aritméticas solo admiten f32/f64", ctx);
+            return lat_nulo();
+        }
+        if (otro->tipo != req->tipo) {
+            lat_lanzar_error("%s: tipos incompatibles (%s y %s)", ctx,
+                             nombre_tipo_tensor(req->tipo),
+                             nombre_tipo_tensor(otro->tipo));
+            return lat_nulo();
+        }
+    } else {
+        if (otro_v.tipo != LAT_NUMERO || !isfinite(otro_v.como.numero)) {
+            lat_lanzar_error("%s: el escalar debe ser un número finito", ctx);
+            return lat_nulo();
+        }
+        otro_escalar = otro_v.como.numero;
+    }
+
+    const LatTensor* base = req;
+    int req_fila = 0;
+    int otro_fila = 0;
+    if (otro) {
+        if (misma_forma(req, otro)) {
+            base = req;
+        } else if (otro->grado == 1 && req->grado >= 1 &&
+                   otro->forma[0] == req->forma[req->grado - 1]) {
+            base = req;
+            otro_fila = 1;
+        } else if (req->grado == 1 && otro->grado >= 1 &&
+                   req->forma[0] == otro->forma[otro->grado - 1]) {
+            base = otro;
+            req_fila = 1;
+        } else {
+            char fr[128], fo[128];
+            formatear_forma(req, fr, sizeof(fr));
+            formatear_forma(otro, fo, sizeof(fo));
+            lat_lanzar_error("%s: formas incompatibles para broadcasting: %s y %s "
+                             "(se requiere misma forma, escalar o vector de la última dimensión)",
+                             ctx, fr, fo);
+            return lat_nulo();
+        }
+    }
+
+    const LatTensor* grad = tensor_de_valor(grad_v, ctx);
+    if (grad->tipo != req->tipo) {
+        lat_lanzar_error("%s: tipos incompatibles (%s y %s)", ctx,
+                         nombre_tipo_tensor(req->tipo),
+                         nombre_tipo_tensor(grad->tipo));
+        return lat_nulo();
+    }
+    if (!misma_forma(grad, base)) {
+        char fg[128], fb[128];
+        formatear_forma(grad, fg, sizeof(fg));
+        formatear_forma(base, fb, sizeof(fb));
+        lat_lanzar_error("%s: la forma del gradiente %s no coincide con la salida %s",
+                         ctx, fg, fb);
+        return lat_nulo();
+    }
+
+    size_t total = producto_tensor(base);
+    size_t total_req = producto_tensor(req);
+    size_t* forma = copiar_forma(req, ctx);
+    LatTensor* out = tensor_reservar_duena(forma, req->grado, total_req,
+                                           req->tipo, ctx);
+    if (!out) return lat_nulo();
+
+    int otro_contig = otro ? tensor_es_contiguo_flag(otro) : 0;
+    int grad_contig = tensor_es_contiguo_flag(grad);
+    size_t ultima = base->grado ? base->forma[base->grado - 1] : 1;
+
+    for (size_t i = 0; i < total; i++) {
+        double g = tensor_leer_de_offset(
+            grad, tensor_offset_logico(grad, i, grad_contig));
+        double factor = 1.0;
+        if (op == 2) {
+            if (!otro) {
+                factor = otro_escalar;
+            } else {
+                size_t io = otro_fila ? (i % ultima) : i;
+                factor = tensor_leer_de_offset(
+                    otro, tensor_offset_logico(otro, io, otro_contig));
+            }
+        }
+        double contrib = factor * g;
+        if (req_fila) {
+            size_t io = i % ultima;
+            double actual = tensor_leer_de_offset(out, io);
+            tensor_escribir_en_offset(out, io, actual + contrib);
+        } else {
+            tensor_escribir_en_offset(out, i, contrib);
+        }
+    }
+    return envolver_tensor(out);
+}
+
+LatValor lat_tensor_sumar_retro_a(LatValor a, LatValor b, LatValor grad) {
+    return tensor_binaria_retro(a, b, grad, 0, 0, "tensor.sumar_retro_a");
+}
+
+LatValor lat_tensor_sumar_retro_b(LatValor a, LatValor b, LatValor grad) {
+    return tensor_binaria_retro(a, b, grad, 0, 1, "tensor.sumar_retro_b");
+}
+
+LatValor lat_tensor_multiplicar_retro_a(LatValor a, LatValor b, LatValor grad) {
+    return tensor_binaria_retro(a, b, grad, 2, 0, "tensor.multiplicar_retro_a");
+}
+
+LatValor lat_tensor_multiplicar_retro_b(LatValor a, LatValor b, LatValor grad) {
+    return tensor_binaria_retro(a, b, grad, 2, 1, "tensor.multiplicar_retro_b");
+}
+
+LatValor lat_tensor_sumar_filas(LatValor t_v) {
+    const char* ctx = "tensor.sumar_filas";
+    LatTensor* t = tensor_de_valor(t_v, ctx);
+    if (!es_tipo_flotante(t->tipo)) {
+        lat_lanzar_error("%s: solo admite f32/f64", ctx);
+        return lat_nulo();
+    }
+    if (t->grado < 1) {
+        lat_lanzar_error("%s: se requiere un tensor de grado >= 1", ctx);
+        return lat_nulo();
+    }
+    size_t D = t->forma[t->grado - 1];
+    size_t total = producto_tensor(t);
+    size_t* forma = (size_t*)malloc(sizeof(size_t));
+    if (!forma) {
+        lat_lanzar_error("%s: memoria insuficiente", ctx);
+        return lat_nulo();
+    }
+    forma[0] = D;
+    LatTensor* out = tensor_reservar_duena(forma, 1, D, t->tipo, ctx);
+    if (!out) return lat_nulo();
+    if (D == 0) return envolver_tensor(out);
+    int contig = tensor_es_contiguo_flag(t);
+    for (size_t i = 0; i < total; i++) {
+        double x = tensor_leer_de_offset(
+            t, tensor_offset_logico(t, i, contig));
+        size_t col = i % D;
+        double actual = tensor_leer_de_offset(out, col);
+        tensor_escribir_en_offset(out, col, actual + x);
+    }
+    return envolver_tensor(out);
+}
+
+LatValor lat_tensor_embedding_retro(LatValor pesos_v, LatValor indices_v,
+                                    LatValor grad_v) {
+    const char* ctx = "tensor.embedding_retro";
+    LatTensor* pesos = tensor_de_valor(pesos_v, ctx);
+    if (!es_tipo_flotante(pesos->tipo)) {
+        lat_lanzar_error("%s: los pesos deben ser f32/f64", ctx);
+        return lat_nulo();
+    }
+    if (pesos->grado != 2) {
+        lat_lanzar_error("%s: los pesos deben ser un tensor 2-D [V, D]", ctx);
+        return lat_nulo();
+    }
+    size_t V = pesos->forma[0];
+    size_t D = pesos->forma[1];
+    if (V == 0 || D == 0) {
+        lat_lanzar_error("%s: no se admiten dimensiones vacias", ctx);
+        return lat_nulo();
+    }
+    LatTensor* grad = tensor_de_valor(grad_v, ctx);
+    if (grad->tipo != pesos->tipo) {
+        lat_lanzar_error("%s: tipos incompatibles (%s y %s)", ctx,
+                         nombre_tipo_tensor(pesos->tipo),
+                         nombre_tipo_tensor(grad->tipo));
+        return lat_nulo();
+    }
+    if (grad->grado != 2 || grad->forma[1] != D) {
+        lat_lanzar_error("%s: el gradiente debe ser un tensor 2-D [L, D]", ctx);
+        return lat_nulo();
+    }
+
+    size_t L = 0;
+    size_t* ids = NULL;
+    if (indices_v.tipo == LAT_LISTA && indices_v.como.lista) {
+        LatLista* l = indices_v.como.lista;
+        L = l->longitud;
+        if (L == 0) {
+            lat_lanzar_error("%s: no se admiten secuencias vacias", ctx);
+            return lat_nulo();
+        }
+        ids = (size_t*)malloc(L * sizeof(size_t));
+        if (!ids) {
+            lat_lanzar_error("%s: memoria insuficiente", ctx);
+            return lat_nulo();
+        }
+        for (size_t i = 0; i < L; i++) {
+            LatValor v = l->datos[i];
+            if (v.tipo != LAT_NUMERO || !convertir_id_indice(v.como.numero, V, &ids[i])) {
+                free(ids);
+                lat_lanzar_error("%s: indice %zu fuera de rango [0, %zu) o no entero",
+                                 ctx, i, V);
+                return lat_nulo();
+            }
+        }
+    } else if (indices_v.tipo == LAT_TENSOR && indices_v.como.tensor) {
+        LatTensor* ind = indices_v.como.tensor;
+        if (ind->grado != 1) {
+            lat_lanzar_error("%s: los indices deben ser un tensor 1-D", ctx);
+            return lat_nulo();
+        }
+        if (ind->tipo != LAT_TENSOR_I32 && ind->tipo != LAT_TENSOR_I64) {
+            lat_lanzar_error("%s: los indices deben ser i32/i64", ctx);
+            return lat_nulo();
+        }
+        L = ind->forma[0];
+        if (L == 0) {
+            lat_lanzar_error("%s: no se admiten secuencias vacias", ctx);
+            return lat_nulo();
+        }
+        ids = (size_t*)malloc(L * sizeof(size_t));
+        if (!ids) {
+            lat_lanzar_error("%s: memoria insuficiente", ctx);
+            return lat_nulo();
+        }
+        int contig = tensor_es_contiguo_flag(ind);
+        for (size_t i = 0; i < L; i++) {
+            double v = tensor_leer_de_offset(
+                ind, tensor_offset_logico(ind, i, contig));
+            if (!convertir_id_indice(v, V, &ids[i])) {
+                free(ids);
+                lat_lanzar_error("%s: indice %zu fuera de rango [0, %zu) o no entero",
+                                 ctx, i, V);
+                return lat_nulo();
+            }
+        }
+    } else {
+        lat_lanzar_error("%s: los indices deben ser una lista o un tensor 1-D i32/i64", ctx);
+        return lat_nulo();
+    }
+    if (grad->forma[0] != L) {
+        free(ids);
+        lat_lanzar_error("%s: la primera dimension del gradiente (%zu) debe ser L (%zu)",
+                         ctx, grad->forma[0], L);
+        return lat_nulo();
+    }
+
+    size_t total = 0;
+    if (!multiplicar_sin_lanzar(V, D, &total)) {
+        free(ids);
+        lat_lanzar_error("%s: la forma resultante desborda el numero de elementos", ctx);
+        return lat_nulo();
+    }
+    size_t* forma = copiar_forma(pesos, ctx);
+    LatTensor* out = tensor_reservar_duena(forma, 2, total, pesos->tipo, ctx);
+    if (!out) {
+        free(ids);
+        return lat_nulo();
+    }
+    int g_contig = tensor_es_contiguo_flag(grad);
+    for (size_t i = 0; i < L; i++) {
+        size_t fila = ids[i] * D;
+        for (size_t d = 0; d < D; d++) {
+            double g = tensor_leer_de_offset(
+                grad, tensor_offset_logico(grad, i * D + d, g_contig));
+            double actual = tensor_leer_de_offset(out, fila + d);
+            tensor_escribir_en_offset(out, fila + d, actual + g);
+        }
+    }
+    free(ids);
+    return envolver_tensor(out);
+}
+
+LatValor lat_tensor_rebanar_retro(LatValor t_v, LatValor inicio_v,
+                                  LatValor grad_v) {
+    const char* ctx = "tensor.rebanar_retro";
+    LatTensor* t = tensor_de_valor(t_v, ctx);
+    if (t->grado != 2) {
+        lat_lanzar_error("%s: se requiere un tensor 2-D de referencia [N, D]", ctx);
+        return lat_nulo();
+    }
+    size_t N = t->forma[0];
+    size_t D = t->forma[1];
+    size_t inicio = lat_numero_a_tamanio(inicio_v, ctx);
+    LatTensor* grad = tensor_de_valor(grad_v, ctx);
+    if (grad->tipo != t->tipo) {
+        lat_lanzar_error("%s: tipos incompatibles (%s y %s)", ctx,
+                         nombre_tipo_tensor(t->tipo),
+                         nombre_tipo_tensor(grad->tipo));
+        return lat_nulo();
+    }
+    if (grad->grado != 2) {
+        lat_lanzar_error("%s: el gradiente debe ser un tensor 2-D [L, D]", ctx);
+        return lat_nulo();
+    }
+    if (grad->forma[1] != D) {
+        lat_lanzar_error("%s: la segunda dimension del gradiente (%zu) debe ser D (%zu)",
+                         ctx, grad->forma[1], D);
+        return lat_nulo();
+    }
+    size_t L = grad->forma[0];
+    if (inicio > N || L > N - inicio) {
+        lat_lanzar_error("%s: el rango [%zu, %zu) no cabe en N (%zu)",
+                         ctx, inicio, inicio + L, N);
+        return lat_nulo();
+    }
+    size_t total = 0;
+    if (!multiplicar_sin_lanzar(N, D, &total)) {
+        lat_lanzar_error("%s: la forma resultante desborda el numero de elementos", ctx);
+        return lat_nulo();
+    }
+    size_t* forma = copiar_forma(t, ctx);
+    LatTensor* out = tensor_reservar_duena(forma, 2, total, t->tipo, ctx);
+    if (!out) return lat_nulo();
+    int g_contig = tensor_es_contiguo_flag(grad);
+    for (size_t i = 0; i < L; i++) {
+        for (size_t d = 0; d < D; d++) {
+            double v = tensor_leer_de_offset(
+                grad, tensor_offset_logico(grad, i * D + d, g_contig));
+            tensor_escribir_en_offset(out, (inicio + i) * D + d, v);
+        }
+    }
+    return envolver_tensor(out);
+}
+
+LatValor lat_tensor_rmsnorm_retro(LatValor x_v, LatValor peso_v,
+                                  LatValor grad_v, LatValor eps_v) {
+    const char* ctx = "tensor.rmsnorm_retro";
+    LatTensor* x = tensor_de_valor(x_v, ctx);
+    LatTensor* peso = tensor_de_valor(peso_v, ctx);
+    if (!es_tipo_flotante(x->tipo) || !es_tipo_flotante(peso->tipo)) {
+        lat_lanzar_error("%s: solo admite f32/f64", ctx);
+        return lat_nulo();
+    }
+    if (x->tipo != peso->tipo) {
+        lat_lanzar_error("%s: x y peso deben tener el mismo tipo", ctx);
+        return lat_nulo();
+    }
+    if (x->grado < 1) {
+        lat_lanzar_error("%s: x debe tener grado >= 1", ctx);
+        return lat_nulo();
+    }
+    if (peso->grado != 1) {
+        lat_lanzar_error("%s: peso debe ser un tensor 1-D [D]", ctx);
+        return lat_nulo();
+    }
+    size_t D = x->forma[x->grado - 1];
+    if (D == 0 || peso->forma[0] != D) {
+        lat_lanzar_error("%s: la ultima dimension de x (%zu) debe coincidir con peso (%zu)",
+                         ctx, D, peso->forma[0]);
+        return lat_nulo();
+    }
+    LatTensor* grad = tensor_de_valor(grad_v, ctx);
+    if (grad->tipo != x->tipo) {
+        lat_lanzar_error("%s: tipos incompatibles (%s y %s)", ctx,
+                         nombre_tipo_tensor(x->tipo),
+                         nombre_tipo_tensor(grad->tipo));
+        return lat_nulo();
+    }
+    if (!misma_forma(x, grad)) {
+        lat_lanzar_error("%s: el gradiente debe tener la misma forma que x", ctx);
+        return lat_nulo();
+    }
+    if (eps_v.tipo != LAT_NUMERO || !isfinite(eps_v.como.numero) ||
+        eps_v.como.numero <= 0.0) {
+        lat_lanzar_error("%s: eps debe ser un numero finito mayor que cero", ctx);
+        return lat_nulo();
+    }
+    size_t total = producto_tensor(x);
+    if (total == 0) {
+        lat_lanzar_error("%s: no se admiten tensores vacios", ctx);
+        return lat_nulo();
+    }
+    size_t filas = total / D;
+
+    size_t* forma_dx = copiar_forma(x, ctx);
+    LatTensor* out_dx = tensor_reservar_duena(forma_dx, x->grado, total,
+                                               x->tipo, ctx);
+    if (!out_dx) return lat_nulo();
+    size_t* forma_dp = copiar_forma(peso, ctx);
+    LatTensor* out_dp = tensor_reservar_duena(forma_dp, 1, D, peso->tipo, ctx);
+    if (!out_dp) return lat_nulo();
+
+    int x_contig = tensor_es_contiguo_flag(x);
+    int p_contig = tensor_es_contiguo_flag(peso);
+    int g_contig = tensor_es_contiguo_flag(grad);
+    double eps = eps_v.como.numero;
+    for (size_t fila = 0; fila < filas; fila++) {
+        size_t base = fila * D;
+        double suma = 0.0;
+        for (size_t d = 0; d < D; d++) {
+            double xv = tensor_leer_de_offset(
+                x, tensor_offset_logico(x, base + d, x_contig));
+            suma += xv * xv;
+        }
+        double inv = 1.0 / sqrt(suma / (double)D + eps);
+        double suma_gpx = 0.0;
+        for (size_t d = 0; d < D; d++) {
+            double xv = tensor_leer_de_offset(
+                x, tensor_offset_logico(x, base + d, x_contig));
+            double pv = tensor_leer_de_offset(
+                peso, tensor_offset_logico(peso, d, p_contig));
+            double gv = tensor_leer_de_offset(
+                grad, tensor_offset_logico(grad, base + d, g_contig));
+            suma_gpx += gv * pv * xv;
+        }
+        double coef = inv * inv * inv * suma_gpx / (double)D;
+        for (size_t d = 0; d < D; d++) {
+            double xv = tensor_leer_de_offset(
+                x, tensor_offset_logico(x, base + d, x_contig));
+            double pv = tensor_leer_de_offset(
+                peso, tensor_offset_logico(peso, d, p_contig));
+            double gv = tensor_leer_de_offset(
+                grad, tensor_offset_logico(grad, base + d, g_contig));
+            double dx = inv * gv * pv - xv * coef;
+            tensor_escribir_en_offset(out_dx, base + d, dx);
+            double dp_actual = tensor_leer_de_offset(out_dp, d);
+            tensor_escribir_en_offset(out_dp, d,
+                                      dp_actual + gv * xv * inv);
+        }
+    }
+    LatValor resultados[2];
+    resultados[0] = envolver_tensor(out_dx);
+    resultados[1] = envolver_tensor(out_dp);
+    return lat_lista_de_args(2, resultados);
+}
+
+LatValor lat_tensor_atencion_causal_retro(LatValor q_v, LatValor k_v,
+                                          LatValor v_v, LatValor grad_v,
+                                          LatValor cabezas_v) {
+    const char* ctx = "tensor.atencion_causal_retro";
+    LatTensor* q = tensor_de_valor(q_v, ctx);
+    LatTensor* k = tensor_de_valor(k_v, ctx);
+    LatTensor* v = tensor_de_valor(v_v, ctx);
+    LatTensor* grad = tensor_de_valor(grad_v, ctx);
+    if (!es_tipo_flotante(q->tipo) || !es_tipo_flotante(k->tipo) ||
+        !es_tipo_flotante(v->tipo) || !es_tipo_flotante(grad->tipo)) {
+        lat_lanzar_error("%s: q, k, v y grad deben ser f32/f64", ctx);
+        return lat_nulo();
+    }
+    if (k->tipo != q->tipo || v->tipo != q->tipo || grad->tipo != q->tipo) {
+        lat_lanzar_error("%s: todos los tensores deben tener el mismo tipo", ctx);
+        return lat_nulo();
+    }
+    if (q->grado != 2 || k->grado != 2 || v->grado != 2 || grad->grado != 2) {
+        lat_lanzar_error("%s: q, k, v y grad deben ser tensores 2-D", ctx);
+        return lat_nulo();
+    }
+    if (!misma_forma(q, k) || !misma_forma(q, v)) {
+        lat_lanzar_error("%s: q, k y v deben tener la misma forma [L, D]", ctx);
+        return lat_nulo();
+    }
+    if (!misma_forma(q, grad)) {
+        lat_lanzar_error("%s: grad debe tener la misma forma que q [L, D]", ctx);
+        return lat_nulo();
+    }
+    size_t L = q->forma[0];
+    size_t D = q->forma[1];
+    if (L == 0 || D == 0) {
+        lat_lanzar_error("%s: no se admiten dimensiones vacias", ctx);
+        return lat_nulo();
+    }
+    size_t cabezas = lat_numero_a_tamanio(cabezas_v, ctx);
+    if (cabezas == 0) {
+        lat_lanzar_error("%s: cabezas debe ser un entero positivo", ctx);
+        return lat_nulo();
+    }
+    if (D % cabezas != 0) {
+        lat_lanzar_error("%s: D (%zu) debe ser divisible entre cabezas (%zu)",
+                         ctx, D, cabezas);
+        return lat_nulo();
+    }
+    size_t total = 0;
+    if (!multiplicar_sin_lanzar(L, D, &total) ||
+        total > ((size_t)-1) / sizeof(double)) {
+        lat_lanzar_error("%s: la forma resultante desborda el numero de elementos", ctx);
+        return lat_nulo();
+    }
+
+    double* dq = (double*)calloc(total, sizeof(double));
+    double* dk = (double*)calloc(total, sizeof(double));
+    double* dv = (double*)calloc(total, sizeof(double));
+    double* w = (double*)malloc(L * sizeof(double));
+    double* da = (double*)malloc(L * sizeof(double));
+    if (!dq || !dk || !dv || !w || !da) {
+        free(dq); free(dk); free(dv); free(w); free(da);
+        lat_lanzar_error("%s: memoria insuficiente", ctx);
+        return lat_nulo();
+    }
+
+    int q_contig = tensor_es_contiguo_flag(q);
+    int k_contig = tensor_es_contiguo_flag(k);
+    int v_contig = tensor_es_contiguo_flag(v);
+    int g_contig = tensor_es_contiguo_flag(grad);
+    size_t hd = D / cabezas;
+    double escala = 1.0 / sqrt((double)hd);
+    int invalido = 0;
+
+    for (size_t i = 0; i < L && !invalido; i++) {
+        for (size_t h = 0; h < cabezas && !invalido; h++) {
+            size_t base_h = h * hd;
+            double maximo = -DBL_MAX;
+            for (size_t j = 0; j <= i; j++) {
+                double dot = 0.0;
+                for (size_t d = 0; d < hd; d++) {
+                    double qv = tensor_leer_de_offset(
+                        q, tensor_offset_logico(q, i * D + base_h + d, q_contig));
+                    double kv = tensor_leer_de_offset(
+                        k, tensor_offset_logico(k, j * D + base_h + d, k_contig));
+                    dot += qv * kv;
+                }
+                if (!isfinite(dot)) { invalido = 1; break; }
+                double score = dot * escala;
+                w[j] = score;
+                if (j == 0 || score > maximo) maximo = score;
+            }
+            if (invalido) break;
+            double suma = 0.0;
+            for (size_t j = 0; j <= i; j++) {
+                double e = exp(w[j] - maximo);
+                if (!isfinite(e)) { invalido = 1; break; }
+                w[j] = e;
+                suma += e;
+            }
+            if (invalido || !isfinite(suma) || suma <= 0.0) {
+                invalido = 1;
+                break;
+            }
+            for (size_t j = 0; j <= i; j++) w[j] /= suma;
+
+            double dot_out_g = 0.0;
+            for (size_t j = 0; j <= i; j++) {
+                double acc = 0.0;
+                for (size_t d = 0; d < hd; d++) {
+                    double vv = tensor_leer_de_offset(
+                        v, tensor_offset_logico(v, j * D + base_h + d, v_contig));
+                    double gv = tensor_leer_de_offset(
+                        grad, tensor_offset_logico(grad, i * D + base_h + d, g_contig));
+                    acc += vv * gv;
+                }
+                if (!isfinite(acc)) { invalido = 1; break; }
+                da[j] = acc;
+                dot_out_g += w[j] * acc;
+            }
+            if (invalido) break;
+            if (!isfinite(dot_out_g)) { invalido = 1; break; }
+            for (size_t j = 0; j <= i; j++)
+                da[j] = escala * w[j] * (da[j] - dot_out_g);
+
+            for (size_t d = 0; d < hd && !invalido; d++) {
+                double qi = tensor_leer_de_offset(
+                    q, tensor_offset_logico(q, i * D + base_h + d, q_contig));
+                double gi = tensor_leer_de_offset(
+                    grad, tensor_offset_logico(grad, i * D + base_h + d, g_contig));
+                double acum_dq = 0.0;
+                for (size_t j = 0; j <= i; j++) {
+                    double kj = tensor_leer_de_offset(
+                        k, tensor_offset_logico(k, j * D + base_h + d, k_contig));
+                    double factor = da[j];
+                    acum_dq += factor * kj;
+                    size_t idx_j = j * D + base_h + d;
+                    dk[idx_j] += factor * qi;
+                    dv[idx_j] += w[j] * gi;
+                    if (!isfinite(acum_dq) || !isfinite(dk[idx_j]) ||
+                        !isfinite(dv[idx_j])) {
+                        invalido = 1;
+                        break;
+                    }
+                }
+                if (invalido) break;
+                dq[i * D + base_h + d] += acum_dq;
+                if (!isfinite(dq[i * D + base_h + d])) {
+                    invalido = 1;
+                    break;
+                }
+            }
+        }
+    }
+    free(w);
+    free(da);
+    if (invalido) {
+        free(dq); free(dk); free(dv);
+        lat_lanzar_error("%s: el gradiente produjo valores no finitos", ctx);
+        return lat_nulo();
+    }
+
+    size_t* forma_dq = copiar_forma(q, ctx);
+    LatTensor* out_dq = tensor_reservar_duena(forma_dq, 2, total, q->tipo, ctx);
+    if (!out_dq) {
+        free(dq); free(dk); free(dv);
+        return lat_nulo();
+    }
+    size_t* forma_dk = copiar_forma(q, ctx);
+    LatTensor* out_dk = tensor_reservar_duena(forma_dk, 2, total, q->tipo, ctx);
+    if (!out_dk) {
+        free(dq); free(dk); free(dv);
+        return lat_nulo();
+    }
+    size_t* forma_dv = copiar_forma(q, ctx);
+    LatTensor* out_dv = tensor_reservar_duena(forma_dv, 2, total, q->tipo, ctx);
+    if (!out_dv) {
+        free(dq); free(dk); free(dv);
+        return lat_nulo();
+    }
+    for (size_t i = 0; i < total; i++) {
+        tensor_escribir_en_offset(out_dq, i, dq[i]);
+        tensor_escribir_en_offset(out_dk, i, dk[i]);
+        tensor_escribir_en_offset(out_dv, i, dv[i]);
+    }
+    free(dq); free(dk); free(dv);
+    LatValor resultados[3];
+    resultados[0] = envolver_tensor(out_dq);
+    resultados[1] = envolver_tensor(out_dk);
+    resultados[2] = envolver_tensor(out_dv);
+    return lat_lista_de_args(3, resultados);
 }
 
 LatValor lat_tensor_argmax(LatValor a_v) {

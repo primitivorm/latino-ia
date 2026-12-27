@@ -91,19 +91,19 @@ funcion _transformer_config(config)
         fin
     fin
 
-    activacion = "relu"
+    act_tipo = "relu"
     si dic.contiene(config, "activacion")
-        activacion = config["activacion"]
+        act_tipo = config["activacion"]
     fin
-    si activacion != "relu" && activacion != "sigmoide" && activacion != "tanh"
+    si act_tipo != "relu" && act_tipo != "sigmoide" && act_tipo != "tanh"
         lanzar "transformer: activacion desconocida (use relu, sigmoide o tanh)"
     fin
 
-    normalizacion = "layernorm"
+    norm_tipo = "layernorm"
     si dic.contiene(config, "normalizacion")
-        normalizacion = config["normalizacion"]
+        norm_tipo = config["normalizacion"]
     fin
-    si normalizacion != "layernorm" && normalizacion != "rmsnorm"
+    si norm_tipo != "layernorm" && norm_tipo != "rmsnorm"
         lanzar "transformer: normalizacion desconocida (use layernorm o rmsnorm)"
     fin
 
@@ -123,8 +123,8 @@ funcion _transformer_config(config)
         "oculta": f,
         "longitud_maxima": lmax,
         "eps": eps,
-        "activacion": activacion,
-        "normalizacion": normalizacion,
+        "activacion": act_tipo,
+        "normalizacion": norm_tipo,
         "tipo": dt
     }
 fin
