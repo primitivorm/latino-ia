@@ -238,6 +238,8 @@ void lat_abi_referenciar_todo(void) {
     (void)lat_tensor_atencion_causal_cache;
     (void)lat_tensor_rmsnorm;
     (void)lat_tensor_argmax;
+    (void)lat_tensor_rope;
+    (void)lat_tensor_atencion_causal_gqa_cache;
     (void)lat_tensor_sumar_retro_a;
     (void)lat_tensor_sumar_retro_b;
     (void)lat_tensor_multiplicar_retro_a;
@@ -391,6 +393,7 @@ void lat_abi_referenciar_todo(void) {
     (void)lat_paquete_llamar;
     (void)lat_paquete_llamar_args;
     (void)lat_serializacion_cargar_checkpoint;
+    (void)lat_serializacion_cargar_gguf;
     (void)lat_serializacion_cargar_safetensors;
     (void)lat_serializacion_guardar_checkpoint;
     (void)lat_serializacion_guardar_safetensors;

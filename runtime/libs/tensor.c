@@ -1886,6 +1886,250 @@ LatValor lat_tensor_atencion_causal_cache(LatValor q_v, LatValor k_v,
     return envolver_tensor(out);
 }
 
+/* -------------------------------------------------------------------------
+ * Llama / GGUF (IA10): RoPE y atencion causal GQA con cache KV
+ * ---------------------------------------------------------------------- */
+
+LatValor lat_tensor_rope(LatValor x_v, LatValor pos_inicio_v, LatValor cabezas_v,
+                         LatValor n_rot_v, LatValor base_v) {
+    const char* ctx = "tensor.rope";
+    LatTensor* x = tensor_de_valor(x_v, ctx);
+    if (!es_tipo_flotante(x->tipo))
+        lat_lanzar_error("%s: x debe ser f32/f64", ctx);
+    if (x->grado != 2)
+        lat_lanzar_error("%s: x debe ser un tensor 2-D [L, D]", ctx);
+    size_t L = x->forma[0];
+    size_t D = x->forma[1];
+    if (L == 0 || D == 0)
+        lat_lanzar_error("%s: no se admiten dimensiones vacias", ctx);
+
+    size_t cabezas = lat_numero_a_tamanio(cabezas_v, ctx);
+    if (cabezas == 0)
+        lat_lanzar_error("%s: cabezas debe ser un entero positivo", ctx);
+    if (D % cabezas != 0)
+        lat_lanzar_error("%s: D (%zu) debe ser divisible entre cabezas (%zu)",
+                         ctx, D, cabezas);
+    size_t hd = D / cabezas;
+    size_t n_rot = lat_numero_a_tamanio(n_rot_v, ctx);
+    if (n_rot < 2 || n_rot > hd || n_rot % 2 != 0)
+        lat_lanzar_error("%s: n_rot debe ser par y estar en [2, %zu]", ctx, hd);
+    size_t pos_inicio = lat_numero_a_tamanio(pos_inicio_v, ctx);
+    if (base_v.tipo != LAT_NUMERO || !isfinite(base_v.como.numero) ||
+        base_v.como.numero <= 0.0)
+        lat_lanzar_error("%s: base debe ser un numero finito mayor que cero", ctx);
+    double base = base_v.como.numero;
+    if (pos_inicio > SIZE_MAX - L)
+        lat_lanzar_error("%s: pos_inicio desborda el rango de posiciones", ctx);
+
+    size_t total = 0;
+    if (!multiplicar_sin_lanzar(L, D, &total)) {
+        lat_lanzar_error("%s: la forma desborda el numero de elementos", ctx);
+        return lat_nulo();
+    }
+    size_t* forma = copiar_forma(x, ctx);
+    LatTensor* out = tensor_reservar_duena(forma, 2, total, x->tipo, ctx);
+    if (!out) return lat_nulo();
+
+    int contig = tensor_es_contiguo_flag(x);
+    for (size_t i = 0; i < total; i++)
+        tensor_escribir_en_offset(
+            out, i, tensor_leer_de_offset(x, tensor_offset_logico(x, i, contig)));
+
+    size_t half = n_rot / 2;
+    for (size_t fila = 0; fila < L; fila++) {
+        double pos = (double)(pos_inicio + fila);
+        for (size_t c = 0; c < cabezas; c++) {
+            size_t base_fila = fila * D + c * hd;
+            for (size_t j = 0; j < half; j++) {
+                double theta = pos * pow(base, -2.0 * (double)j / (double)n_rot);
+                double co = cos(theta);
+                double si = sin(theta);
+                double x0 = tensor_leer_de_offset(out, base_fila + 2 * j);
+                double x1 = tensor_leer_de_offset(out, base_fila + 2 * j + 1);
+                tensor_escribir_en_offset(out, base_fila + 2 * j,
+                                          x0 * co - x1 * si);
+                tensor_escribir_en_offset(out, base_fila + 2 * j + 1,
+                                          x0 * si + x1 * co);
+            }
+        }
+    }
+    return envolver_tensor(out);
+}
+
+LatValor lat_tensor_atencion_causal_gqa_cache(
+    LatValor q_v, LatValor k_v, LatValor v_v, LatValor cache_k_v,
+    LatValor cache_v_v, LatValor pos_inicio_v, LatValor cabezas_v,
+    LatValor cabezas_kv_v) {
+    const char* ctx = "tensor.atencion_causal_gqa_cache";
+    LatTensor* q = tensor_de_valor(q_v, ctx);
+    LatTensor* k = tensor_de_valor(k_v, ctx);
+    LatTensor* v = tensor_de_valor(v_v, ctx);
+    LatTensor* cache_k = tensor_de_valor(cache_k_v, ctx);
+    LatTensor* cache_v = tensor_de_valor(cache_v_v, ctx);
+
+    if (!es_tipo_flotante(q->tipo) || !es_tipo_flotante(k->tipo) ||
+        !es_tipo_flotante(v->tipo) || !es_tipo_flotante(cache_k->tipo) ||
+        !es_tipo_flotante(cache_v->tipo))
+        lat_lanzar_error("%s: q, k, v y las cache deben ser f32/f64", ctx);
+    if (k->tipo != q->tipo || v->tipo != q->tipo ||
+        cache_k->tipo != q->tipo || cache_v->tipo != q->tipo)
+        lat_lanzar_error("%s: todos los tensores deben tener el mismo tipo", ctx);
+    if (q->grado != 2 || k->grado != 2 || v->grado != 2 ||
+        cache_k->grado != 2 || cache_v->grado != 2)
+        lat_lanzar_error("%s: q, k, v y las cache deben ser tensores 2-D", ctx);
+    if (k->forma[0] != q->forma[0] || v->forma[0] != q->forma[0])
+        lat_lanzar_error("%s: q, k y v deben tener el mismo numero de filas L", ctx);
+    if (k->forma[1] != v->forma[1])
+        lat_lanzar_error("%s: k y v deben tener la misma dimension Dkv", ctx);
+    if (!misma_forma(cache_k, cache_v))
+        lat_lanzar_error("%s: cache_k y cache_v deben tener la misma forma [Lmax, Dkv]", ctx);
+
+    size_t L = q->forma[0];
+    size_t Dq = q->forma[1];
+    size_t Dkv = k->forma[1];
+    size_t Lmax = cache_k->forma[0];
+    size_t Dcache = cache_k->forma[1];
+    if (L == 0 || Dq == 0 || Dkv == 0 || Lmax == 0)
+        lat_lanzar_error("%s: no se admiten dimensiones vacias", ctx);
+    if (Dcache != Dkv)
+        lat_lanzar_error("%s: la dimension de las cache (%zu) no coincide con Dkv (%zu)",
+                         ctx, Dcache, Dkv);
+
+    size_t pos_inicio = lat_numero_a_tamanio(pos_inicio_v, ctx);
+    size_t cabezas = lat_numero_a_tamanio(cabezas_v, ctx);
+    size_t cabezas_kv = lat_numero_a_tamanio(cabezas_kv_v, ctx);
+    if (cabezas == 0 || cabezas_kv == 0)
+        lat_lanzar_error("%s: cabezas y cabezas_kv deben ser enteros positivos", ctx);
+    if (Dq % cabezas != 0 || Dkv % cabezas_kv != 0)
+        lat_lanzar_error("%s: Dq y Dkv deben ser divisibles entre sus cabezas", ctx);
+    size_t hd = Dq / cabezas;
+    if (hd != Dkv / cabezas_kv)
+        lat_lanzar_error("%s: la dimension por cabeza de q y de k/v no coincide", ctx);
+    if (cabezas % cabezas_kv != 0)
+        lat_lanzar_error("%s: cabezas (%zu) debe ser multiplo de cabezas_kv (%zu)",
+                         ctx, cabezas, cabezas_kv);
+    if (pos_inicio > Lmax || L > Lmax - pos_inicio)
+        lat_lanzar_error("%s: la cache no tiene capacidad para L=%zu en pos_inicio=%zu (Lmax=%zu)",
+                         ctx, L, pos_inicio, Lmax);
+
+    if (cache_k->datos == cache_v->datos || cache_k->datos == q->datos ||
+        cache_k->datos == k->datos || cache_k->datos == v->datos ||
+        cache_v->datos == q->datos || cache_v->datos == k->datos ||
+        cache_v->datos == v->datos)
+        lat_lanzar_error("%s: la cache no puede compartir almacenamiento con q, k o v", ctx);
+
+    int k_contig = tensor_es_contiguo_flag(k);
+    int v_contig = tensor_es_contiguo_flag(v);
+    int ck_contig = tensor_es_contiguo_flag(cache_k);
+    int cv_contig = tensor_es_contiguo_flag(cache_v);
+    int q_contig = tensor_es_contiguo_flag(q);
+
+    size_t total_salida = 0;
+    if (!multiplicar_sin_lanzar(L, Dq, &total_salida)) {
+        lat_lanzar_error("%s: la forma resultante desborda el numero de elementos", ctx);
+        return lat_nulo();
+    }
+    double* salida = (double*)malloc(total_salida * sizeof(double));
+    double* pesos_at = (double*)malloc(Lmax * sizeof(double));
+    if (!salida || !pesos_at) {
+        free(salida);
+        free(pesos_at);
+        lat_lanzar_error("%s: memoria insuficiente", ctx);
+        return lat_nulo();
+    }
+
+    /* Almacenar K/V de la posicion actual en la cache (antes de atender). */
+    for (size_t i = 0; i < L; i++) {
+        for (size_t d = 0; d < Dkv; d++) {
+            size_t fila_k = tensor_offset_logico(k, i * Dkv + d, k_contig);
+            size_t fila_v = tensor_offset_logico(v, i * Dkv + d, v_contig);
+            tensor_escribir_en_offset(
+                cache_k, tensor_offset_logico(cache_k, (pos_inicio + i) * Dkv + d, ck_contig),
+                tensor_leer_de_offset(k, fila_k));
+            tensor_escribir_en_offset(
+                cache_v, tensor_offset_logico(cache_v, (pos_inicio + i) * Dkv + d, cv_contig),
+                tensor_leer_de_offset(v, fila_v));
+        }
+    }
+
+    const double escala = 1.0 / sqrt((double)hd);
+    const size_t repeticiones = cabezas / cabezas_kv;
+    int invalido = 0;
+
+    for (size_t i = 0; i < L && !invalido; i++) {
+        size_t p = pos_inicio + i;
+        size_t n_claves = p + 1;
+        for (size_t h = 0; h < cabezas && !invalido; h++) {
+            size_t kvh = h / repeticiones;
+            size_t base_q = h * hd;
+            size_t base_kv = kvh * hd;
+            double maximo = 0.0;
+            for (size_t j = 0; j < n_claves; j++) {
+                double dot = 0.0;
+                for (size_t d = 0; d < hd; d++) {
+                    double qv = tensor_leer_de_offset(
+                        q, tensor_offset_logico(q, i * Dq + base_q + d, q_contig));
+                    double kv = tensor_leer_de_offset(
+                        cache_k,
+                        tensor_offset_logico(cache_k, j * Dkv + base_kv + d, ck_contig));
+                    dot += qv * kv;
+                }
+                if (!isfinite(dot)) { invalido = 1; break; }
+                double score = dot * escala;
+                pesos_at[j] = score;
+                if (j == 0 || score > maximo) maximo = score;
+            }
+            if (invalido) break;
+            double suma = 0.0;
+            for (size_t j = 0; j < n_claves; j++) {
+                double w = exp(pesos_at[j] - maximo);
+                if (!isfinite(w)) { invalido = 1; break; }
+                pesos_at[j] = w;
+                suma += w;
+            }
+            if (invalido || !isfinite(suma) || suma <= 0.0) {
+                invalido = 1;
+                break;
+            }
+            for (size_t d = 0; d < hd; d++) {
+                double acc = 0.0;
+                for (size_t j = 0; j < n_claves; j++) {
+                    double vv = tensor_leer_de_offset(
+                        cache_v,
+                        tensor_offset_logico(cache_v, j * Dkv + base_kv + d, cv_contig));
+                    acc += (pesos_at[j] / suma) * vv;
+                }
+                if (!isfinite(acc)) { invalido = 1; break; }
+                salida[i * Dq + base_q + d] = acc;
+            }
+        }
+    }
+    free(pesos_at);
+    if (invalido) {
+        free(salida);
+        lat_lanzar_error("%s: la atencion produjo valores no finitos", ctx);
+        return lat_nulo();
+    }
+
+    size_t* forma = (size_t*)malloc(2 * sizeof(size_t));
+    if (!forma) {
+        free(salida);
+        lat_lanzar_error("%s: memoria insuficiente", ctx);
+        return lat_nulo();
+    }
+    forma[0] = L;
+    forma[1] = Dq;
+    LatTensor* out = tensor_reservar_duena(forma, 2, total_salida, q->tipo, ctx);
+    if (!out) {
+        free(salida);
+        return lat_nulo();
+    }
+    for (size_t i = 0; i < total_salida; i++)
+        tensor_escribir_en_offset(out, i, salida[i]);
+    free(salida);
+    return envolver_tensor(out);
+}
+
 LatValor lat_tensor_rmsnorm(LatValor x_v, LatValor peso_v, LatValor eps_v) {
     const char* ctx = "tensor.rmsnorm";
     LatTensor* x = tensor_de_valor(x_v, ctx);

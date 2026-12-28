@@ -1,0 +1,103 @@
+# PLAN_IA.md (IA10) - inferencia Llama desde un GGUF diminuto versionado:
+# carga de hiperparametros/pesos/vocabulario, logits, generacion greedy,
+# cache KV incremental, tokenizador SPM simplificado y muestreo reproducible.
+incluir "tensor"
+incluir "ia"
+incluir "mate"
+incluir "dic"
+incluir "lista"
+incluir "cadena"
+incluir "archivo"
+incluir "serializacion"
+incluir "../biblioteca/ia/llama.lat"
+
+# El fixture vive versionado en ejemplos/datos/llama_tiny.gguf; se busca
+# relativo al directorio de trabajo para funcionar desde la raiz, build/ o
+# build/tests/.
+funcion _ejemplo_buscar_gguf()
+    candidatos = [
+        "ejemplos/datos/llama_tiny.gguf",
+        "../ejemplos/datos/llama_tiny.gguf",
+        "../../ejemplos/datos/llama_tiny.gguf",
+        "../../../ejemplos/datos/llama_tiny.gguf",
+        "datos/llama_tiny.gguf"
+    ]
+    desde (i = 0; i < candidatos.longitud(); i++)
+        si archivo.existe(candidatos[i])
+            retornar candidatos[i]
+        fin
+    fin
+    lanzar "ia_llama: no se encontro ejemplos/datos/llama_tiny.gguf"
+fin
+
+ruta = _ejemplo_buscar_gguf()
+m = llama_cargar(ruta)
+c = m["config"]
+escribir("arquitectura=" .. c["arquitectura"])
+escribir("vocabulario=" .. c["vocabulario"])
+escribir("dimension=" .. c["dimension"])
+escribir("cabezas=" .. c["cabezas"] .. "/" .. c["cabezas_kv"])
+escribir("capas=" .. c["capas"])
+escribir("cuantizaciones=" .. m["cuantizacion"].longitud())
+
+# 1. Tokenizador SPM simplificado (espacio -> '▁', tokens byte si hace falta).
+texto = "hola mundo"
+ids = llama_tokenizar(m, texto)
+escribir("ids=" .. acadena(ids))
+escribir("texto=" .. llama_detokenizar(m, ids))
+escribir("ids_cafe=" .. acadena(llama_tokenizar(m, "café")))
+
+# 2. Forward completo contra la referencia de ejemplos/datos/llama_ref.txt.
+referencia_logit0 = 1.3119496638
+referencia_logit147 = 2.5978107390
+logits = llama_forward(m, [1, 262, 261])
+ok_logits = mate.abs(tensor.leer(logits, [0]) - referencia_logit0) < 0.001 && mate.abs(tensor.leer(logits, [147]) - referencia_logit147) < 0.001
+escribir("logits_ref=" .. ok_logits)
+escribir("argmax=" .. tensor.argmax(logits))
+
+# 3. Cache KV incremental: alimentar el prompt token a token equivale al
+#    recalculo completo desde la posicion 0.
+llama_reiniciar_cache(m)
+llama_forward(m, [1], cierto)
+llama_forward(m, [262], cierto)
+l3 = llama_forward(m, [261], cierto)
+dif = 0.0
+desde (i = 0; i < 264; i++)
+    d = tensor.leer(l3, [i]) - tensor.leer(logits, [i])
+    si d < 0
+        d = -d
+    fin
+    si d > dif
+        dif = d
+    fin
+fin
+escribir("posicion_cache=" .. m["posicion"])
+escribir("cache_equivalente=" .. (dif < 0.000001))
+
+# 4. Generacion greedy y muestreo reproducible con ia.semilla.
+gen = llama_generar(m, [1, 262, 261], 6)
+escribir("generacion=" .. acadena(gen))
+ia.semilla(20261010)
+s1 = llama_generar(m, [1], 8, 0.8, 5, 0.9, 1.1)
+ia.semilla(20261010)
+s2 = llama_generar(m, [1], 8, 0.8, 5, 0.9, 1.1)
+escribir("muestreo_reproducible=" .. (acadena(s1) == acadena(s2)))
+escribir("muestreo_longitud=" .. s1.longitud())
+
+#salida:
+# arquitectura=llama
+# vocabulario=264
+# dimension=64
+# cabezas=4/2
+# capas=2
+# cuantizaciones=21
+# ids=[262, 261]
+# texto=hola mundo
+# ids_cafe=[102, 100, 105, 198, 172]
+# logits_ref=cierto
+# argmax=147
+# posicion_cache=3
+# cache_equivalente=cierto
+# generacion=[1, 262, 261, 147, 6, 53, 24, 190, 135]
+# muestreo_reproducible=cierto
+# muestreo_longitud=9

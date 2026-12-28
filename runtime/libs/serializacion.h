@@ -39,8 +39,9 @@
 LatValor lat_serializacion_cargar_safetensors(LatValor ruta);
 
 /* Lee y valida la cabecera del archivo (sin cargar los tensores) y devuelve el
- * diccionario de metadatos ("__metadata__" en safetensors, o "estado" si es un
- * checkpoint LATCKPT). Devuelve {} si no hay metadatos. */
+ * diccionario de metadatos ("__metadata__" en safetensors, "estado" si es un
+ * checkpoint LATCKPT, o los metadatos GGUF si el archivo empieza por "GGUF").
+ * Devuelve {} si no hay metadatos. */
 LatValor lat_serializacion_metadatos(LatValor ruta);
 
 /* Guarda un diccionario nombre -> tensor en formato .safetensors. `metadatos`
@@ -63,5 +64,24 @@ LatValor lat_serializacion_guardar_checkpoint(LatValor ruta, LatValor tensores,
  *   - "estado": diccionario con los metadatos JSON guardados
  */
 LatValor lat_serializacion_cargar_checkpoint(LatValor ruta);
+
+/* --- GGUF v3 (IA10) ------------------------------------------------------- */
+
+/* Carga un archivo GGUF v3 (little-endian) y devuelve un diccionario con:
+ *   - "version": numero (3)
+ *   - "alineacion": numero (general.alignment, 32 por defecto)
+ *   - "metadatos": diccionario clave -> valor (cadenas, numeros, logicos y
+ *     listas; los enteros y flotantes se convierten a numero)
+ *   - "tensores": diccionario nombre -> tensor f32 (F16 se convierte a
+ *     f32; Q8_0 y Q4_0 se decuantizan a f32)
+ *   - "cuantizacion": diccionario nombre -> cadena ("F32", "F16",
+ *     "Q4_0" o "Q8_0")
+ * Las dimensiones GGUF `ne` se devuelven invertidas a la forma convencional
+ * row-major (p.ej. ne=[in, out] -> forma [out, in]), que coincide con el
+ * orden de los datos en el archivo. Soporta tensores de hasta 4 dimensiones.
+ * Lanza excepcion capturable ante archivo ausente, firma/version invalida,
+ * truncado, metadatos/tensores corruptos, tipo ggml no soportado o
+ * desalineacion. */
+LatValor lat_serializacion_cargar_gguf(LatValor ruta);
 
 #endif /* LATINO_SERIALIZACION_H */
