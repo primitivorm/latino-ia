@@ -1682,6 +1682,259 @@ static void prueba_retro_transformer() {
     limpiar();
 }
 
+static void prueba_llama_kernels() {
+    limpiar();
+
+    // --- RoPE (pares adyacentes, estilo Llama/GGUF) ------------------------
+    LatValor x = lat_tensor_desde_lista(
+        lat_lista_de(2,
+            lat_lista_de(4, lat_numero(1), lat_numero(2), lat_numero(3), lat_numero(4)),
+            lat_lista_de(4, lat_numero(0.5), lat_numero(-1), lat_numero(2), lat_numero(0))),
+        lat_cadena("f64"));
+    // cabezas=2 (hd=2), n_rot=2 => cada cabeza rota su unico par (j=0) con
+    // theta = pos (base^0 = 1).
+    LatValor y = lat_tensor_rope(
+        x, lat_numero(1), lat_numero(2), lat_numero(2), lat_numero(10000.0));
+    CHECK(a_std_string(lat_tensor_forma(y)) == "[2, 4]" &&
+              a_std_string(lat_tensor_tipo(y)) == "f64",
+          "rope conserva forma y tipo");
+    bool ropeOk = true;
+    double valoresX[2][4] = {{1.0, 2.0, 3.0, 4.0}, {0.5, -1.0, 2.0, 0.0}};
+    for (int fila = 0; fila < 2; fila++) {
+        double pos = 1.0 + fila;
+        double theta = pos;
+        double c = std::cos(theta), s = std::sin(theta);
+        for (int cabeza = 0; cabeza < 2; cabeza++) {
+            double x0 = valoresX[fila][cabeza * 2];
+            double x1 = valoresX[fila][cabeza * 2 + 1];
+            if (!cerca(lee2(y, fila, cabeza * 2), x0 * c - x1 * s, 1e-12) ||
+                !cerca(lee2(y, fila, cabeza * 2 + 1), x0 * s + x1 * c, 1e-12))
+                ropeOk = false;
+        }
+    }
+    CHECK(ropeOk, "rope rota pares adyacentes por cabeza con theta = pos");
+
+    // n_rot=4 con D=4, cabezas=1: j=0 usa theta=pos, j=1 usa theta=pos*base^(-1/2).
+    LatValor xfila = lat_tensor_desde_lista(
+        lat_lista_de(1, lat_lista_de(4, lat_numero(1), lat_numero(2), lat_numero(3), lat_numero(4))),
+        lat_cadena("f64"));
+    LatValor y4 = lat_tensor_rope(
+        xfila, lat_numero(2), lat_numero(1), lat_numero(4), lat_numero(10000.0));
+    bool rope4Ok = true;
+    for (int j = 0; j < 2; j++) {
+        double theta = 2.0 * std::pow(10000.0, -2.0 * j / 4.0);
+        double c = std::cos(theta), s = std::sin(theta);
+        double x0 = j == 0 ? 1.0 : 3.0;
+        double x1 = j == 0 ? 2.0 : 4.0;
+        if (!cerca(lee2(y4, 0, 2 * j), x0 * c - x1 * s, 1e-12) ||
+            !cerca(lee2(y4, 0, 2 * j + 1), x0 * s + x1 * c, 1e-12))
+            rope4Ok = false;
+    }
+    CHECK(rope4Ok, "rope n_rot=4 usa frecuencias base^(-2j/n_rot)");
+
+    // n_rot=2 con D=4 deja sin rotar las dimensiones fuera de n_rot.
+    LatValor yParcial = lat_tensor_rope(
+        xfila, lat_numero(1), lat_numero(1), lat_numero(2), lat_numero(10000.0));
+    double c1 = std::cos(1.0), s1 = std::sin(1.0);
+    CHECK(cerca(lee2(yParcial, 0, 0), 1.0 * c1 - 2.0 * s1, 1e-12) &&
+              cerca(lee2(yParcial, 0, 1), 1.0 * s1 + 2.0 * c1, 1e-12) &&
+              lee2(yParcial, 0, 2) == 3.0 && lee2(yParcial, 0, 3) == 4.0,
+          "rope copia sin cambios las dimensiones fuera de n_rot");
+
+    // Entrada no contigua: transponer una base [4,2] da una vista [2,4].
+    LatValor baseNoContig = lat_tensor_desde_lista(
+        lat_lista_de(4,
+            lat_lista_de(2, lat_numero(1), lat_numero(0.5)),
+            lat_lista_de(2, lat_numero(2), lat_numero(-1)),
+            lat_lista_de(2, lat_numero(3), lat_numero(2)),
+            lat_lista_de(2, lat_numero(4), lat_numero(0))),
+        lat_cadena("f64"));
+    LatValor xTransp = lat_tensor_transponer(baseNoContig);
+    CHECK(lat_tensor_es_contiguo(xTransp).como.logico == 0,
+          "la vista transpuesta del test de rope es no contigua");
+    LatValor yTransp = lat_tensor_rope(
+        xTransp, lat_numero(1), lat_numero(2), lat_numero(2), lat_numero(10000.0));
+    bool ropeTranspOk = true;
+    for (int fila = 0; fila < 2; fila++)
+        for (int c = 0; c < 4; c++)
+            if (!cerca(lee2(yTransp, fila, c), lee2(y, fila, c), 1e-12))
+                ropeTranspOk = false;
+    CHECK(ropeTranspOk, "rope acepta x no contiguo");
+
+    LatValor x32 = lat_tensor_desde_lista(
+        lat_lista_de(1, lat_lista_de(2, lat_numero(1), lat_numero(2))),
+        lat_cadena("f32"));
+    LatValor y32 = lat_tensor_rope(
+        x32, lat_numero(1), lat_numero(1), lat_numero(2), lat_numero(10000.0));
+    CHECK(a_std_string(lat_tensor_tipo(y32)) == "f32" &&
+              cerca(lee2(y32, 0, 0), (float)(std::cos(1.0) - 2.0 * std::sin(1.0)), 1e-6),
+          "rope funciona con f32");
+    CHECK(lee2(x, 0, 0) == 1.0 && lee2(x, 0, 1) == 2.0,
+          "rope no modifica la entrada");
+
+    probar_error([&] {
+        (void)lat_tensor_rope(lat_tensor_desde_lista(lista2(1, 2), lat_cadena("f64")),
+                              lat_numero(0), lat_numero(1), lat_numero(2), lat_numero(10000.0));
+    }, "2-D", "rope rechaza x 1-D");
+    probar_error([&] {
+        (void)lat_tensor_rope(x, lat_numero(0), lat_numero(2), lat_numero(3), lat_numero(10000.0));
+    }, "par", "rope rechaza n_rot impar");
+    probar_error([&] {
+        (void)lat_tensor_rope(x, lat_numero(0), lat_numero(2), lat_numero(4), lat_numero(10000.0));
+    }, "n_rot", "rope rechaza n_rot mayor que la dimension por cabeza");
+    probar_error([&] {
+        (void)lat_tensor_rope(x, lat_numero(0), lat_numero(0), lat_numero(2), lat_numero(10000.0));
+    }, "positivo", "rope rechaza cabezas cero");
+    probar_error([&] {
+        (void)lat_tensor_rope(x, lat_numero(0), lat_numero(2), lat_numero(2), lat_numero(0.0));
+    }, "base", "rope rechaza base cero");
+    probar_error([&] {
+        (void)lat_tensor_rope(x, lat_numero(-1), lat_numero(2), lat_numero(2), lat_numero(10000.0));
+    }, "negativos", "rope rechaza posicion negativa");
+
+    // --- Atencion causal GQA con cache KV ---------------------------------
+    // L=2, Dq=4, H=2 (hd=2); Dkv=2, Hkv=1 => ambas cabezas comparten la
+    // misma cabeza KV. Lmax=4.
+    LatValor qg = lat_tensor_desde_lista(
+        lat_lista_de(2,
+            lat_lista_de(4, lat_numero(1), lat_numero(0), lat_numero(0), lat_numero(1)),
+            lat_lista_de(4, lat_numero(0), lat_numero(1), lat_numero(2), lat_numero(0))),
+        lat_cadena("f64"));
+    LatValor kg = lat_tensor_desde_lista(
+        lat_lista_de(2,
+            lat_lista_de(2, lat_numero(1), lat_numero(0)),
+            lat_lista_de(2, lat_numero(0), lat_numero(1))),
+        lat_cadena("f64"));
+    LatValor vg = lat_tensor_desde_lista(
+        lat_lista_de(2,
+            lat_lista_de(2, lat_numero(10), lat_numero(20)),
+            lat_lista_de(2, lat_numero(30), lat_numero(40))),
+        lat_cadena("f64"));
+    LatValor ckg = lat_tensor_ceros(forma2(4, 2), lat_cadena("f64"));
+    LatValor cvg = lat_tensor_ceros(forma2(4, 2), lat_cadena("f64"));
+    LatValor atg = lat_tensor_atencion_causal_gqa_cache(
+        qg, kg, vg, ckg, cvg, lat_numero(0), lat_numero(2), lat_numero(1));
+    CHECK(a_std_string(lat_tensor_forma(atg)) == "[2, 4]" &&
+              a_std_string(lat_tensor_tipo(atg)) == "f64",
+          "atencion GQA devuelve [L, Dq] del tipo de q");
+    double sq = 1.0 / std::sqrt(2.0);
+    double e1 = std::exp(sq);
+    double p1_H0 = e1 / (1.0 + e1), p0_H0 = 1.0 / (1.0 + e1);
+    double e2 = std::exp(2.0 * sq);
+    double p0_H1 = e2 / (1.0 + e2), p1_H1 = 1.0 / (1.0 + e2);
+    CHECK(cerca(lee2(atg, 0, 0), 10.0, 1e-9) && cerca(lee2(atg, 0, 1), 20.0, 1e-9) &&
+              cerca(lee2(atg, 0, 2), 10.0, 1e-9) && cerca(lee2(atg, 0, 3), 20.0, 1e-9),
+          "atencion GQA: en pos 0 ambas cabezas ven la primera clave KV");
+    CHECK(cerca(lee2(atg, 1, 0), p0_H0 * 10.0 + p1_H0 * 30.0, 1e-9) &&
+              cerca(lee2(atg, 1, 1), p0_H0 * 20.0 + p1_H0 * 40.0, 1e-9) &&
+              cerca(lee2(atg, 1, 2), p0_H1 * 10.0 + p1_H1 * 30.0, 1e-9) &&
+              cerca(lee2(atg, 1, 3), p0_H1 * 20.0 + p1_H1 * 40.0, 1e-9),
+          "atencion GQA: cada cabeza de consulta atiende con su cabeza KV compartida");
+    CHECK(lee2(ckg, 0, 0) == 1.0 && lee2(ckg, 0, 1) == 0.0 &&
+              lee2(ckg, 1, 0) == 0.0 && lee2(ckg, 1, 1) == 1.0 &&
+              lee2(cvg, 1, 0) == 30.0 && lee2(cvg, 1, 1) == 40.0,
+          "atencion GQA escribe K/V en la cache en las posiciones correctas");
+
+    // Incremental: pos=1 con L=1 debe reutilizar la fila 0 ya en cache.
+    LatValor cki = lat_tensor_ceros(forma2(3, 2), lat_cadena("f64"));
+    LatValor cvi = lat_tensor_ceros(forma2(3, 2), lat_cadena("f64"));
+    LatValor q0i = lat_tensor_desde_lista(
+        lat_lista_de(1, lat_lista_de(4, lat_numero(1), lat_numero(0), lat_numero(0), lat_numero(1))),
+        lat_cadena("f64"));
+    LatValor k0i = lat_tensor_desde_lista(
+        lat_lista_de(1, lat_lista_de(2, lat_numero(1), lat_numero(0))), lat_cadena("f64"));
+    LatValor v0i = lat_tensor_desde_lista(
+        lat_lista_de(1, lat_lista_de(2, lat_numero(10), lat_numero(20))), lat_cadena("f64"));
+    LatValor at0i = lat_tensor_atencion_causal_gqa_cache(
+        q0i, k0i, v0i, cki, cvi, lat_numero(0), lat_numero(2), lat_numero(1));
+    CHECK(cerca(lee2(at0i, 0, 0), 10.0, 1e-9) && cerca(lee2(at0i, 0, 2), 10.0, 1e-9),
+          "atencion GQA incremental: paso 0");
+    LatValor q1i = lat_tensor_desde_lista(
+        lat_lista_de(1, lat_lista_de(4, lat_numero(0), lat_numero(1), lat_numero(2), lat_numero(0))),
+        lat_cadena("f64"));
+    LatValor k1i = lat_tensor_desde_lista(
+        lat_lista_de(1, lat_lista_de(2, lat_numero(0), lat_numero(1))), lat_cadena("f64"));
+    LatValor v1i = lat_tensor_desde_lista(
+        lat_lista_de(1, lat_lista_de(2, lat_numero(30), lat_numero(40))), lat_cadena("f64"));
+    LatValor at1i = lat_tensor_atencion_causal_gqa_cache(
+        q1i, k1i, v1i, cki, cvi, lat_numero(1), lat_numero(2), lat_numero(1));
+    CHECK(cerca(lee2(at1i, 0, 0), p0_H0 * 10.0 + p1_H0 * 30.0, 1e-9) &&
+              cerca(lee2(at1i, 0, 2), p0_H1 * 10.0 + p1_H1 * 30.0, 1e-9) &&
+              lee2(cki, 1, 1) == 1.0 && lee2(cvi, 1, 1) == 40.0,
+          "atencion GQA incremental coincide con el calculo completo");
+
+    // q/k/v no contiguos (vistas transpuestas).
+    LatValor qTbase = lat_tensor_desde_lista(
+        lat_lista_de(4,
+            lat_lista_de(2, lat_numero(1), lat_numero(0)),
+            lat_lista_de(2, lat_numero(0), lat_numero(1)),
+            lat_lista_de(2, lat_numero(0), lat_numero(2)),
+            lat_lista_de(2, lat_numero(1), lat_numero(0))),
+        lat_cadena("f64"));
+    LatValor qNoContig = lat_tensor_transponer(qTbase);  // [2,4] = qg
+    LatValor ckNo = lat_tensor_ceros(forma2(4, 2), lat_cadena("f64"));
+    LatValor cvNo = lat_tensor_ceros(forma2(4, 2), lat_cadena("f64"));
+    LatValor atNo = lat_tensor_atencion_causal_gqa_cache(
+        qNoContig, kg, vg, ckNo, cvNo, lat_numero(0), lat_numero(2), lat_numero(1));
+    CHECK(cerca(lee2(atNo, 1, 1), lee2(atg, 1, 1), 1e-12) &&
+              cerca(lee2(atNo, 1, 2), lee2(atg, 1, 2), 1e-12),
+          "atencion GQA acepta q no contiguo");
+
+    // f32
+    LatValor q32g = lat_tensor_desde_lista(
+        lat_lista_de(1, lat_lista_de(4, lat_numero(1), lat_numero(0), lat_numero(0), lat_numero(1))),
+        lat_cadena("f32"));
+    LatValor k32g = lat_tensor_desde_lista(
+        lat_lista_de(1, lat_lista_de(2, lat_numero(1), lat_numero(0))), lat_cadena("f32"));
+    LatValor v32g = lat_tensor_desde_lista(
+        lat_lista_de(1, lat_lista_de(2, lat_numero(7), lat_numero(9))), lat_cadena("f32"));
+    LatValor ck32 = lat_tensor_ceros(forma2(2, 2), lat_cadena("f32"));
+    LatValor cv32 = lat_tensor_ceros(forma2(2, 2), lat_cadena("f32"));
+    LatValor at32 = lat_tensor_atencion_causal_gqa_cache(
+        q32g, k32g, v32g, ck32, cv32, lat_numero(0), lat_numero(2), lat_numero(1));
+    CHECK(a_std_string(lat_tensor_tipo(at32)) == "f32" &&
+              lee2(at32, 0, 0) == 7.0 && lee2(at32, 0, 2) == 7.0,
+          "atencion GQA funciona con f32");
+
+    probar_error([&] {
+        (void)lat_tensor_atencion_causal_gqa_cache(
+            qg, kg, vg, ckg, cvg, lat_numero(0), lat_numero(2), lat_numero(0));
+    }, "positivos", "atencion GQA rechaza cabezas_kv cero");
+    probar_error([&] {
+        LatValor k8 = lat_tensor_ceros(forma2(2, 8), lat_cadena("f64"));
+        LatValor v8 = lat_tensor_ceros(forma2(2, 8), lat_cadena("f64"));
+        LatValor ck8 = lat_tensor_ceros(forma2(4, 8), lat_cadena("f64"));
+        LatValor cv8 = lat_tensor_ceros(forma2(4, 8), lat_cadena("f64"));
+        (void)lat_tensor_atencion_causal_gqa_cache(
+            qg, k8, v8, ck8, cv8, lat_numero(0), lat_numero(2), lat_numero(4));
+    }, "multiplo", "atencion GQA rechaza cabezas no multiplo de cabezas_kv");
+    probar_error([&] {
+        LatValor k6 = lat_tensor_ceros(forma2(2, 6), lat_cadena("f64"));
+        LatValor v6 = lat_tensor_ceros(forma2(2, 6), lat_cadena("f64"));
+        LatValor ck6 = lat_tensor_ceros(forma2(4, 6), lat_cadena("f64"));
+        LatValor cv6 = lat_tensor_ceros(forma2(4, 6), lat_cadena("f64"));
+        (void)lat_tensor_atencion_causal_gqa_cache(
+            qg, k6, v6, ck6, cv6, lat_numero(0), lat_numero(2), lat_numero(2));
+    }, "no coincide", "atencion GQA valida dimension por cabeza");
+    probar_error([&] {
+        (void)lat_tensor_atencion_causal_gqa_cache(
+            qg, kg, vg, ckg, cvg, lat_numero(3), lat_numero(2), lat_numero(1));
+    }, "capacidad", "atencion GQA valida capacidad de la cache");
+    probar_error([&] {
+        LatValor q4 = lat_tensor_ceros(forma2(4, 4), lat_cadena("f64"));
+        LatValor k4 = lat_tensor_ceros(forma2(4, 2), lat_cadena("f64"));
+        LatValor v4 = lat_tensor_ceros(forma2(4, 2), lat_cadena("f64"));
+        (void)lat_tensor_atencion_causal_gqa_cache(
+            q4, k4, v4, k4, v4, lat_numero(0), lat_numero(2), lat_numero(1));
+    }, "compartir almacenamiento", "atencion GQA rechaza cache aliase k");
+    probar_error([&] {
+        (void)lat_tensor_atencion_causal_gqa_cache(
+            q32g, k32g, v32g, ckg, cvg, lat_numero(0), lat_numero(2), lat_numero(1));
+    }, "mismo tipo", "atencion GQA rechaza tipos mezclados");
+
+    limpiar();
+}
+
 int main() {
     prueba_creacion_y_metadatos();
     prueba_vistas();
@@ -1694,6 +1947,7 @@ int main() {
     prueba_ia_rng();
     prueba_inferencia_transformer();
     prueba_retro_transformer();
+    prueba_llama_kernels();
     std::cout << "\nResultado: " << g_checks << " comprobaciones, "
               << g_fallos << " fallos.\n";
     return g_fallos == 0 ? 0 : 1;

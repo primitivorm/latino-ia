@@ -27,6 +27,13 @@ SGD con momento vectorizado, checkpoint reanudable con estado del optimizador,
 generación greedy/muestreo y gate G3) con corpus versionado, ejemplo E2E,
 pruebas unitarias/E2E en backend C y LLVM, y caso curado en Valgrind.
 
+**IA10 completada** (pesos abiertos GGUF v3 y arquitectura Llama en
+`biblioteca/ia/llama.lat`: lector GGUF con F32/F16/Q8_0/Q4_0, RMSNorm, RoPE,
+SwiGLU, atención causal GQA con caché KV, tokenizer SPM simplificado desde el
+vocabulario GGUF, fixture diminuto versionado con referencia, muestreo
+reproducible y gate G4) con pruebas unitarias/E2E en backend C y LLVM,
+ejemplo E2E y caso curado en Valgrind.
+
 ## Contexto
 
 El objetivo es construir una infraestructura de IA (entrenamiento, datos,
@@ -737,6 +744,96 @@ programa .lat (modelo, entrenamiento, datos, serving)
   referencia dentro de tolerancia; generación de tokens con muestreo
   reproducible; C/LLVM; Valgrind 0.
 
+**Estado IA10 (completada):**
+
+- `runtime/libs/serializacion.{h,c}`: `lat_serializacion_cargar_gguf(ruta)`
+  lee archivos GGUF v3 (cabecera, `metadatos` con todos los tipos GGUF
+  —enteros, f32/f64, bool, cadenas UTF-8 y arrays anidados hasta 16 niveles—,
+  tabla de tensores, `general.alignment` potencia de dos 1..1048576 con
+  default 32 y sección de datos alineada) y devuelve
+  `{"version": 3, "alineacion", "metadatos", "tensores", "cuantizacion"}`.
+  Los tensores se decuantizan a `f32` row-major (se invierte `ne`; p. ej.
+  `ne=[in,out]` queda `[out,in]`), soporta `F32`, `F16`→`f32`, `Q8_0`
+  (bloque de 32: escala fp16 + 32 int8) y `Q4_0` (bloque de 32: escala fp16
+  + 16 bytes con nibbles bajos/altos), y rechaza tipos ggml no soportados
+  (`F64` incluido) con error claro. `lat_serializacion_metadatos(ruta)`
+  detecta la firma `GGUF` además de safetensors. Validaciones con errores
+  recuperables (`serializacion.cargar_gguf`): firma, versión exacta 3,
+  truncamientos, cadenas >256 MiB, UTF-8 inválido o con NUL, claves/tensores
+  duplicados, tipos desconocidos, floats no finitos, bool fuera de `{0,1}`,
+  alineación inválida, `ndim` fuera de 1..4, dimensiones 0, overflow de
+  `numel`/bytes, offsets desalineados o fuera de rango, y cantidades Q no
+  múltiplos de 32.
+- `runtime/libs/tensor.{h,c}`: kernels nuevos `lat_tensor_rope` (RoPE estilo
+  Llama/GGUF modo 0 sobre pares adyacentes `(x[2j], x[2j+1])`, `theta =
+  pos * base^(-2j/n_rot)`, admite `n_rot` parcial, posiciones múltiples,
+  f32/f64 y vistas no contiguas) y `lat_tensor_atencion_causal_gqa_cache`
+  (atención causal multi-cabeza con GQA `cabezas`/`cabezas_kv`, caché KV
+  `[longitud_maxima, dimension_kv]` y posición inicial, tanto incremental
+  como en lote). `tools/abi_probe.c` declara estas dos funciones y
+  `lat_serializacion_cargar_gguf` para el backend LLVM.
+- `biblioteca/ia/llama.lat`: API `llama_cargar`, `llama_reiniciar_cache`,
+  `llama_forward(modelo, tokens, usar_cache = falso)`,
+  `llama_generar(modelo, tokens, max_nuevos, temperatura = 0.0, top_k = 0,
+  top_p = 1.0, penalizacion = 1.0)`, `llama_tokenizar` y `llama_detokenizar`.
+  El modelo es un diccionario `{"config", "pesos", "cache", "posicion",
+  "tokenizador", "cuantizacion"}`; `llama_cargar` valida arquitectura
+  `"llama"`, hiperparámetros (`vocabulario`, `dimension`, `capas`, `cabezas`,
+  `cabezas_kv` con fallback a `cabezas`, `feed_forward_length`,
+  `context_length`, `eps`, `n_rot`, `base_rope`, `bos`/`eos` desde
+  `llama.*` o `tokenizer.ggml.*`, pudiendo ser `nulo`) y la forma/tipo f32
+  de cada tensor requerido; `output.weight` cae a `token_embd.weight` si
+  falta. `llama_forward` con `usar_cache = falso` recalcula con una caché
+  local sin tocar `posicion`; con `cierto` usa y actualiza `cache`/`posicion`
+  y falla si `posicion + longitud > longitud_maxima`. `llama_generar` parte
+  de una caché vacía, hace forward del prompt y avanza token a token usando
+  el muestreo nativo `tensor.muestrear` (reproducible con `ia.semilla`).
+  El tokenizador SPM simplificado normaliza espacios a `▁`, elige el token
+  más largo del vocabulario en cada posición y cae al token byte `<0xHH>`
+  del primer byte; la detokenización reemplaza `▁` por espacio, expande los
+  tokens byte y valida NUL/UTF-8. Todos los errores de API son recuperables
+  con `lanzar` (`llama_cargar: ...`, `llama_forward: ...`, etc.).
+- Fixture y referencia: `ejemplos/datos/llama_tiny.gguf` (V=264, D=64,
+  2 capas, H=4, Hkv=2, F=128, Lmax=32, `n_rot=16`, base 10000, eps 1e-5,
+  alineación 32; 19 metadatos, 21 tensores con F32/F16/Q8_0/Q4_0; 147 488
+  bytes; semilla 20261010) y `ejemplos/datos/llama_ref.txt`, ambos generados
+  offline por `tools/referencia_llama.py` (especificación ejecutable de la
+  referencia). Prompt `[1, 262, 261]` → argmax 147, logit0 1.311950,
+  logit147 2.597811; generación `[1, 262, 261, 147, 6, 53, 24, 190, 135]`;
+  referencias de tokenización/detokenización `"hola mundo"` → `[262, 261]`,
+  `"mundo hola"` → `[263, 260]`, `"hola  mundo"` → `[262, 259, 261]`,
+  `"hola!"` → `[262, 36]`, `" hola"` → `[260]`, `"café"` →
+  `[102, 100, 105, 198, 172]`.
+- Pruebas: `tests/test_lib_tensor.cpp` agrega `prueba_llama_kernels`
+  (RoPE adyacente/parcial/no contiguo/f32/errores y GQA con caché
+  incremental/no contiguo/errores; 406 comprobaciones totales);
+  `tests/test_lib_serializacion.cpp` agrega fixture GGUF, GGUF sintético con
+  todos los tipos de metadato/formas 3-D/decuantización exacta/alineación por
+  defecto y una batería de errores capturables (277 comprobaciones totales);
+  `tests/test_ia_llama_e2e.cpp` se registra como `test_ia_llama_e2e` y
+  variante `_llvm` con 3 casos (carga + configuración + cuantizaciones +
+  logits contra la referencia, tensor 1-D de tokens, caché incremental sin
+  mover/desde posición parcial vs recálculo completo, capacidad; muestreo
+  reproducible con `ia.semilla`, top-k/top-p/penalización, límites y errores
+  de parámetros/modelo; tokenizador/detokenizador, errores de argumentos y
+  GGUF malformados derivados del fixture), más un caso opcional cuando
+  `LATINO_IA10_GGUF` apunta a un modelo real (nunca descarga nada).
+  `ejemplos/ia_llama.lat` entra en `test_e2e` (C y `_llvm`) y
+  `tools/valgrind.sh` lo agrega a los casos curados.
+- Verificación realizada: `test_lib_tensor` (406/406) y
+  `test_lib_serializacion` (277/277) en verde en backend C y LLVM;
+  `test_ia_llama_e2e` (3/3 casos, más el opcional omitido sin variable de
+  entorno) en verde en backend C y LLVM. `ctest -C Release` en serie sobre el
+  subconjunto de regresión de IA (`e2e_ia_llama`/`_llvm`,
+  `e2e_ia_mlp`/`_llvm`, `e2e_ia_transformer`/`_llvm`,
+  `e2e_ia_entrenar_transformer`/`_llvm`, `test_ia_transformer_e2e`/`_llvm`,
+  `test_ia_llama_e2e`/`_llvm`, `test_lib_tensor`, `test_lib_serializacion`):
+  `build-llvm/` 14/14 y `build/` 8/8 en verde. `ejemplos/ia_llama.lat`
+  produce la salida esperada en `--backend c`, `--backend llvm` y `--jit`.
+  El gate de Valgrind (`ia_llama` agregado a `tools/valgrind.sh`) debe
+  ejecutarse en Linux/macOS (esta máquina de desarrollo es Windows y no
+  dispone de `tools/valgrind.sh` ejecutable allí).
+
 #### IA11 — Servicio, paquetes locales y rendimiento
 
 - **Servicio:** `runtime/libs/http.{h,c}` mínimo HTTP/1.1 (socket, parseo de
@@ -773,8 +870,8 @@ Reglas de verificación:
   sin LLVM y en `build-llvm` con LLVM real; las nuevas suites E2E se
   registran también con variante `_llvm` cuando aplique.
 - `tools/valgrind.sh` debe incluir los ejemplos curados de IA (`binario`,
-  `tensor`, `ia_mlp`, `ia_transformer`, `ia_entrenar_transformer`); gate:
-  `definite` e `indirect` = 0.
+  `tensor`, `ia_mlp`, `ia_transformer`, `ia_entrenar_transformer`,
+  `ia_llama`); gate: `definite` e `indirect` = 0.
 - REPL/JIT: probar `:cargar`/celdas con `tensor` y errores de forma
   capturados; el JIT usa `latino_runtime_estatico`, que debe incluir las
   nuevas librerías y los enlaces BLAS si están habilitados.

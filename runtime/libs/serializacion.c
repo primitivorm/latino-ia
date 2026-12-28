@@ -13,6 +13,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1810,8 +1811,807 @@ static void sb_pad_8bytes(StrBuf* sb, size_t base_offset) {
 }
 
 /* -------------------------------------------------------------------------
+ * Lector GGUF v3 (IA10)
+ *
+ * Formato (little-endian):
+ *   "GGUF" | version:u32 (=3) | tensor_count:u64 | metadata_kv_count:u64
+ *   metadata_kv_count x { clave:string | tipo:u32 | valor }
+ *   tensor_count x { nombre:string | n_dim:u32 | ne:u64[n_dim] | tipo:u32
+ *                    | offset:u64 (relativo a la seccion de datos) }
+ *   <relleno hasta general.alignment (32 por defecto)> | datos alineados
+ *
+ * Los strings GGUF son u64 longitud + bytes UTF-8 (sin NUL). Los tipos de
+ * metadato 0..12 son uint8/int8/uint16/int16/uint32/int32/float32/bool/
+ * string/array/uint64/int64/float64. Los enteros y flotantes se convierten a
+ * numero de Latino, los bool a logico y los arrays a lista.
+ *
+ * Tipos ggml soportados: F32 (0), F16 (1), Q4_0 (2) y Q8_0 (8). Todos se
+ * exponen como tensores f32 (F16 se convierte y Q4_0/Q8_0 se decuantizan),
+ * con las dimensiones `ne` invertidas a la forma row-major convencional
+ * (ne=[in, out] -> forma [out, in], que es el orden de los datos).
+ * ---------------------------------------------------------------------- */
+
+#define GGUF_VERSION_ESPERADA 3U
+#define GGUF_MAX_CADENA ((uint64_t)(256ULL * 1024ULL * 1024ULL))
+#define GGUF_MAX_METADATOS 1000000ULL
+#define GGUF_MAX_TENSORES 1000000ULL
+#define GGUF_MAX_DIMENSIONES 4U
+#define GGUF_MAX_LISTA_ELEMENTOS 100000000ULL
+#define GGUF_MAX_PROFUNDIDAD 16
+
+#define GGML_TIPO_F32 0U
+#define GGML_TIPO_F16 1U
+#define GGML_TIPO_Q4_0 2U
+#define GGML_TIPO_Q8_0 8U
+
+typedef struct {
+    char* clave;
+    size_t clave_len;
+    LatValor valor;
+} GgufMetaPar;
+
+typedef struct {
+    uint32_t ggml_tipo;
+    uint64_t offset;
+    uint64_t bytes_archivo;
+} GgufTensorInfo;
+
+typedef struct {
+    FILE* f;
+    const char* ctx;
+    uint64_t size;
+    uint64_t pos;
+    char err[512];
+    GgufMetaPar* meta;
+    size_t n_meta;
+    size_t cap_meta;
+    SerTensorDesc* descs;
+    size_t n_descs;
+    GgufTensorInfo* infos;
+    size_t n_infos;
+    uint32_t alineacion;
+    uint64_t data_start;
+} GgufLectura;
+
+static void gguf_lectura_limpiar(GgufLectura* g, int cerrar_archivo) {
+    if (g->meta) {
+        for (size_t i = 0; i < g->n_meta; i++) {
+            free(g->meta[i].clave);
+            lat_valor_liberar(g->meta[i].valor);
+        }
+        free(g->meta);
+    }
+    g->meta = NULL;
+    g->n_meta = 0;
+    g->cap_meta = 0;
+    if (g->descs) {
+        ser_tensor_desc_limpiar(g->descs, g->n_descs);
+        g->descs = NULL;
+        g->n_descs = 0;
+    }
+    free(g->infos);
+    g->infos = NULL;
+    g->n_infos = 0;
+    if (cerrar_archivo && g->f) {
+        fclose(g->f);
+        g->f = NULL;
+    }
+}
+
+static int gguf_fijar_error(GgufLectura* g, const char* fmt, ...) {
+    if (g->err[0] == '\0') {
+        va_list ap;
+        va_start(ap, fmt);
+        vsnprintf(g->err, sizeof(g->err), fmt, ap);
+        va_end(ap);
+    }
+    return 0;
+}
+
+static void gguf_abortar(GgufLectura* g) {
+    char msg[600];
+    snprintf(msg, sizeof(msg), "%s: %s", g->ctx,
+             g->err[0] ? g->err : "error desconocido en archivo GGUF");
+    gguf_lectura_limpiar(g, 1);
+    lat_lanzar_error("%s", msg);
+}
+
+static int gguf_leer_bytes(GgufLectura* g, void* dst, size_t n) {
+    if (g->pos > g->size || (uint64_t)n > g->size - g->pos)
+        return gguf_fijar_error(g, "archivo truncado (faltan datos en offset %llu)",
+                                (unsigned long long)g->pos);
+    if (n > 0 && fread(dst, 1, n, g->f) != n)
+        return gguf_fijar_error(g, "error de lectura en offset %llu",
+                                (unsigned long long)g->pos);
+    g->pos += (uint64_t)n;
+    return 1;
+}
+
+static int gguf_u8(GgufLectura* g, uint8_t* out) {
+    uint8_t b = 0;
+    if (!gguf_leer_bytes(g, &b, 1)) return 0;
+    *out = b;
+    return 1;
+}
+
+static int gguf_u16(GgufLectura* g, uint16_t* out) {
+    uint8_t b[2];
+    if (!gguf_leer_bytes(g, b, 2)) return 0;
+    *out = leer_u16_le(b);
+    return 1;
+}
+
+static int gguf_u32(GgufLectura* g, uint32_t* out) {
+    uint8_t b[4];
+    if (!gguf_leer_bytes(g, b, 4)) return 0;
+    *out = leer_u32_le(b);
+    return 1;
+}
+
+static int gguf_u64(GgufLectura* g, uint64_t* out) {
+    uint8_t b[8];
+    if (!gguf_leer_bytes(g, b, 8)) return 0;
+    *out = leer_u64_le(b);
+    return 1;
+}
+
+static int gguf_f32(GgufLectura* g, float* out) {
+    uint32_t bits = 0;
+    if (!gguf_u32(g, &bits)) return 0;
+    memcpy(out, &bits, sizeof(*out));
+    return 1;
+}
+
+static int gguf_f64(GgufLectura* g, double* out) {
+    uint64_t bits = 0;
+    if (!gguf_u64(g, &bits)) return 0;
+    memcpy(out, &bits, sizeof(*out));
+    return 1;
+}
+
+static int gguf_cadena(GgufLectura* g, char** out, size_t* len_out,
+                       const char* que) {
+    uint64_t len = 0;
+    if (!gguf_u64(g, &len)) return 0;
+    if (len > GGUF_MAX_CADENA)
+        return gguf_fijar_error(g, "%s: cadena demasiado larga (%llu bytes)",
+                                que, (unsigned long long)len);
+    if (g->pos > g->size || len > g->size - g->pos)
+        return gguf_fijar_error(g, "%s: cadena truncada (%llu bytes)",
+                                que, (unsigned long long)len);
+    char* s = (char*)malloc((size_t)len + 1);
+    if (!s)
+        return gguf_fijar_error(g, "memoria insuficiente para %s", que);
+    if (len > 0 && fread(s, 1, (size_t)len, g->f) != (size_t)len) {
+        free(s);
+        return gguf_fijar_error(g, "%s: error de lectura", que);
+    }
+    g->pos += len;
+    s[(size_t)len] = '\0';
+    if (!validar_utf8((const uint8_t*)s, (size_t)len)) {
+        free(s);
+        return gguf_fijar_error(g, "%s: texto UTF-8 invalido o con NUL", que);
+    }
+    *out = s;
+    if (len_out) *len_out = (size_t)len;
+    return 1;
+}
+
+/* Bytes minimos que consume un valor de tipo `tipo` (0 si no se soporta). */
+static int gguf_tipo_meta_min_bytes(uint32_t tipo) {
+    switch (tipo) {
+        case 0: case 1: case 7: return 1;
+        case 2: case 3: return 2;
+        case 4: case 5: case 6: return 4;
+        case 8: case 10: case 11: case 12: return 8;
+        case 9: return 12;
+        default: return 0;
+    }
+}
+
+static int gguf_valor_meta(GgufLectura* g, uint32_t tipo, LatValor* out,
+                           int prof, const char* clave) {
+    switch (tipo) {
+        case 0: {
+            uint8_t v = 0;
+            if (!gguf_u8(g, &v)) return 0;
+            *out = lat_numero((double)v);
+            return 1;
+        }
+        case 1: {
+            uint8_t v = 0;
+            if (!gguf_u8(g, &v)) return 0;
+            *out = lat_numero((double)(int8_t)v);
+            return 1;
+        }
+        case 2: {
+            uint16_t v = 0;
+            if (!gguf_u16(g, &v)) return 0;
+            *out = lat_numero((double)v);
+            return 1;
+        }
+        case 3: {
+            uint16_t v = 0;
+            if (!gguf_u16(g, &v)) return 0;
+            *out = lat_numero((double)(int16_t)v);
+            return 1;
+        }
+        case 4: {
+            uint32_t v = 0;
+            if (!gguf_u32(g, &v)) return 0;
+            *out = lat_numero((double)v);
+            return 1;
+        }
+        case 5: {
+            uint32_t v = 0;
+            if (!gguf_u32(g, &v)) return 0;
+            *out = lat_numero((double)(int32_t)v);
+            return 1;
+        }
+        case 6: {
+            float v = 0.0f;
+            if (!gguf_f32(g, &v)) return 0;
+            if (!isfinite(v))
+                return gguf_fijar_error(g, "metadato '%s': flotante f32 no finito", clave);
+            *out = lat_numero((double)v);
+            return 1;
+        }
+        case 7: {
+            uint8_t v = 0;
+            if (!gguf_u8(g, &v)) return 0;
+            if (v > 1)
+                return gguf_fijar_error(g, "metadato '%s': booleano invalido (%u)",
+                                        clave, (unsigned)v);
+            *out = lat_logico(v != 0);
+            return 1;
+        }
+        case 8: {
+            char* s = NULL;
+            size_t slen = 0;
+            if (!gguf_cadena(g, &s, &slen, "cadena de metadato")) return 0;
+            *out = lat_cadena_desde_bytes(s, slen);
+            free(s);
+            return 1;
+        }
+        case 9: {
+            if (prof >= GGUF_MAX_PROFUNDIDAD)
+                return gguf_fijar_error(g, "metadato '%s': listas anidadas demasiado profundas", clave);
+            uint32_t elem_tipo = 0;
+            uint64_t n = 0;
+            if (!gguf_u32(g, &elem_tipo)) return 0;
+            int min_bytes = gguf_tipo_meta_min_bytes(elem_tipo);
+            if (min_bytes == 0)
+                return gguf_fijar_error(g, "metadato '%s': tipo de elemento %u no soportado",
+                                        clave, elem_tipo);
+            if (!gguf_u64(g, &n)) return 0;
+            uint64_t restante = g->size - g->pos;
+            if (n > GGUF_MAX_LISTA_ELEMENTOS ||
+                n > restante / (uint64_t)min_bytes)
+                return gguf_fijar_error(g, "metadato '%s': lista invalida (largo %llu)",
+                                        clave, (unsigned long long)n);
+            LatValor* items = NULL;
+            if (n > 0) {
+                if (n > (uint64_t)(SIZE_MAX / sizeof(LatValor)))
+                    return gguf_fijar_error(g, "metadato '%s': lista demasiado grande", clave);
+                items = (LatValor*)calloc((size_t)n, sizeof(LatValor));
+                if (!items)
+                    return gguf_fijar_error(g, "metadato '%s': memoria insuficiente para la lista", clave);
+            }
+            uint64_t hechos = 0;
+            for (; hechos < n; hechos++) {
+                if (!gguf_valor_meta(g, elem_tipo, &items[hechos], prof + 1, clave)) {
+                    for (uint64_t k = 0; k < hechos; k++)
+                        lat_valor_liberar(items[k]);
+                    free(items);
+                    return 0;
+                }
+            }
+            *out = lat_lista_de_args((size_t)n, items);
+            free(items);
+            return 1;
+        }
+        case 10: {
+            uint64_t v = 0;
+            if (!gguf_u64(g, &v)) return 0;
+            *out = lat_numero((double)v);
+            return 1;
+        }
+        case 11: {
+            uint64_t v = 0;
+            if (!gguf_u64(g, &v)) return 0;
+            *out = lat_numero((double)(int64_t)v);
+            return 1;
+        }
+        case 12: {
+            double v = 0.0;
+            if (!gguf_f64(g, &v)) return 0;
+            if (!isfinite(v))
+                return gguf_fijar_error(g, "metadato '%s': flotante f64 no finito", clave);
+            *out = lat_numero(v);
+            return 1;
+        }
+    }
+    return gguf_fijar_error(g, "metadato '%s': tipo %u no soportado", clave, tipo);
+}
+
+static int gguf_meta_agregar(GgufLectura* g, char* clave, size_t clave_len,
+                             LatValor valor) {
+    if (g->n_meta == g->cap_meta) {
+        size_t nueva = g->cap_meta ? g->cap_meta * 2 : 16;
+        if (nueva > (size_t)GGUF_MAX_METADATOS)
+            nueva = (size_t)GGUF_MAX_METADATOS;
+        if (nueva <= g->n_meta || nueva > SIZE_MAX / sizeof(GgufMetaPar)) {
+            free(clave);
+            lat_valor_liberar(valor);
+            return gguf_fijar_error(g, "demasiados metadatos");
+        }
+        GgufMetaPar* p = (GgufMetaPar*)realloc(g->meta, nueva * sizeof(GgufMetaPar));
+        if (!p) {
+            free(clave);
+            lat_valor_liberar(valor);
+            return gguf_fijar_error(g, "memoria insuficiente para metadatos");
+        }
+        g->meta = p;
+        g->cap_meta = nueva;
+    }
+    g->meta[g->n_meta].clave = clave;
+    g->meta[g->n_meta].clave_len = clave_len;
+    g->meta[g->n_meta].valor = valor;
+    g->n_meta++;
+    return 1;
+}
+
+static int gguf_leer_metadatos(GgufLectura* g, uint64_t count) {
+    if (count > GGUF_MAX_METADATOS)
+        return gguf_fijar_error(g, "cantidad de metadatos excesiva (%llu)",
+                                (unsigned long long)count);
+    if (count > (g->size - g->pos) / 13ULL)
+        return gguf_fijar_error(g, "cantidad de metadatos (%llu) supera el tamano del archivo",
+                                (unsigned long long)count);
+
+    for (uint64_t i = 0; i < count; i++) {
+        char* clave = NULL;
+        size_t clave_len = 0;
+        if (!gguf_cadena(g, &clave, &clave_len, "clave de metadato")) return 0;
+        if (clave_len == 0) {
+            free(clave);
+            return gguf_fijar_error(g, "clave de metadato vacia");
+        }
+        uint32_t tipo = 0;
+        if (!gguf_u32(g, &tipo)) {
+            free(clave);
+            return 0;
+        }
+        if (gguf_tipo_meta_min_bytes(tipo) == 0) {
+            int ok = gguf_fijar_error(g, "metadato '%s': tipo %u no soportado", clave, tipo);
+            free(clave);
+            return ok;
+        }
+        LatValor valor;
+        memset(&valor, 0, sizeof(valor));
+        valor.tipo = LAT_NULO;
+        if (!gguf_valor_meta(g, tipo, &valor, 0, clave)) {
+            free(clave);
+            return 0;
+        }
+        for (size_t k = 0; k < g->n_meta; k++) {
+            if (strcmp(g->meta[k].clave, clave) == 0) {
+                int ok = gguf_fijar_error(g, "metadato duplicado '%s'", clave);
+                free(clave);
+                lat_valor_liberar(valor);
+                return ok;
+            }
+        }
+        if (strcmp(clave, "general.alignment") == 0) {
+            if (valor.tipo != LAT_NUMERO || !isfinite(valor.como.numero) ||
+                valor.como.numero != floor(valor.como.numero) ||
+                valor.como.numero < 1.0 || valor.como.numero > 1048576.0) {
+                int ok = gguf_fijar_error(g,
+                    "general.alignment invalido (debe ser un entero entre 1 y 1048576)");
+                free(clave);
+                lat_valor_liberar(valor);
+                return ok;
+            }
+            uint32_t al = (uint32_t)valor.como.numero;
+            if ((al & (al - 1U)) != 0U) {
+                int ok = gguf_fijar_error(g,
+                    "general.alignment (%u) debe ser potencia de dos", al);
+                free(clave);
+                lat_valor_liberar(valor);
+                return ok;
+            }
+            g->alineacion = al;
+        }
+        if (!gguf_meta_agregar(g, clave, clave_len, valor)) return 0;
+    }
+    return 1;
+}
+
+static int gguf_leer_tabla_tensores(GgufLectura* g, uint64_t count) {
+    if (count > GGUF_MAX_TENSORES)
+        return gguf_fijar_error(g, "cantidad de tensores excesiva (%llu)",
+                                (unsigned long long)count);
+    if (count > (g->size - g->pos) / 32ULL)
+        return gguf_fijar_error(g, "cantidad de tensores (%llu) supera el tamano del archivo",
+                                (unsigned long long)count);
+
+    size_t nt = (size_t)count;
+    g->descs = nt ? (SerTensorDesc*)calloc(nt, sizeof(SerTensorDesc)) : NULL;
+    g->infos = nt ? (GgufTensorInfo*)calloc(nt, sizeof(GgufTensorInfo)) : NULL;
+    if (nt && (!g->descs || !g->infos))
+        return gguf_fijar_error(g, "memoria insuficiente para la tabla de tensores");
+    g->n_descs = 0;
+    g->n_infos = nt;
+
+    for (size_t i = 0; i < nt; i++) {
+        char* nombre = NULL;
+        size_t nombre_len = 0;
+        if (!gguf_cadena(g, &nombre, &nombre_len, "nombre de tensor")) {
+            g->n_infos = i;
+            return 0;
+        }
+        if (nombre_len == 0) {
+            free(nombre);
+            g->n_infos = i;
+            return gguf_fijar_error(g, "nombre de tensor vacio");
+        }
+        for (size_t k = 0; k < i; k++) {
+            if (strcmp(g->descs[k].nombre, nombre) == 0) {
+                int ok = gguf_fijar_error(g, "tensor duplicado '%s'", nombre);
+                free(nombre);
+                g->n_infos = i;
+                return ok;
+            }
+        }
+        SerTensorDesc* d = &g->descs[i];
+        GgufTensorInfo* info = &g->infos[i];
+        d->nombre = nombre;
+        d->nombre_len = nombre_len;
+        g->n_descs = i + 1;
+
+        uint32_t ndim = 0;
+        if (!gguf_u32(g, &ndim)) return 0;
+        if (ndim < 1 || ndim > GGUF_MAX_DIMENSIONES)
+            return gguf_fijar_error(g, "tensor '%s': cantidad de dimensiones %u no soportada (1..4)",
+                                    nombre, ndim);
+        uint64_t ne[GGUF_MAX_DIMENSIONES];
+        for (uint32_t k = 0; k < ndim; k++) {
+            if (!gguf_u64(g, &ne[k])) return 0;
+            if (ne[k] == 0)
+                return gguf_fijar_error(g, "tensor '%s': dimension %u igual a cero",
+                                        nombre, k);
+        }
+
+        d->grado = ndim;
+        d->forma = (size_t*)malloc(ndim * sizeof(size_t));
+        d->pasos = (size_t*)malloc(ndim * sizeof(size_t));
+        if (!d->forma || !d->pasos)
+            return gguf_fijar_error(g, "memoria insuficiente para tensor '%s'", nombre);
+        uint64_t numel64 = 1;
+        for (size_t k = 0; k < ndim; k++) {
+            uint64_t dim = ne[ndim - 1 - k];
+            if (dim > (uint64_t)SIZE_MAX)
+                return gguf_fijar_error(g, "tensor '%s': dimension desborda size_t", nombre);
+            d->forma[k] = (size_t)dim;
+            if (!mul_u64(numel64, dim, &numel64))
+                return gguf_fijar_error(g, "tensor '%s': numero de elementos desborda", nombre);
+        }
+        if (numel64 > (uint64_t)SIZE_MAX)
+            return gguf_fijar_error(g, "tensor '%s': numero de elementos desborda size_t", nombre);
+        if (!calcular_pasos(d->forma, ndim, d->pasos))
+            return gguf_fijar_error(g, "tensor '%s': forma desborda size_t", nombre);
+
+        uint64_t bytes_destino = 0;
+        if (!mul_u64(numel64, 4ULL, &bytes_destino) ||
+            bytes_destino > (uint64_t)SIZE_MAX)
+            return gguf_fijar_error(g, "tensor '%s': tamano en bytes desborda", nombre);
+        d->numel = (size_t)numel64;
+        d->bytes_destino = (size_t)bytes_destino;
+        d->tipo_lat = LAT_TENSOR_F32;
+        d->esz_destino = 4;
+        d->desde_f16 = 0;
+
+        uint32_t gtype = 0;
+        if (!gguf_u32(g, &gtype)) return 0;
+        uint64_t bytes_archivo = 0;
+        switch (gtype) {
+            case GGML_TIPO_F32:
+                d->esz_archivo = 4;
+                if (!mul_u64(numel64, 4ULL, &bytes_archivo))
+                    return gguf_fijar_error(g, "tensor '%s': tamano en bytes desborda", nombre);
+                break;
+            case GGML_TIPO_F16:
+                d->esz_archivo = 2;
+                d->desde_f16 = 1;
+                if (!mul_u64(numel64, 2ULL, &bytes_archivo))
+                    return gguf_fijar_error(g, "tensor '%s': tamano en bytes desborda", nombre);
+                break;
+            case GGML_TIPO_Q4_0:
+            case GGML_TIPO_Q8_0: {
+                if (numel64 % 32ULL != 0ULL)
+                    return gguf_fijar_error(g,
+                        "tensor '%s': los tensores cuantizados requieren un numero de elementos multiplo de 32",
+                        nombre);
+                uint64_t nbloques = numel64 / 32ULL;
+                uint64_t bytes_bloque = (gtype == GGML_TIPO_Q4_0) ? 18ULL : 34ULL;
+                if (!mul_u64(nbloques, bytes_bloque, &bytes_archivo))
+                    return gguf_fijar_error(g, "tensor '%s': tamano en bytes desborda", nombre);
+                d->esz_archivo = (size_t)bytes_bloque;
+                break;
+            }
+            default:
+                return gguf_fijar_error(g,
+                    "tensor '%s': tipo ggml %u no soportado (solo F32, F16, Q4_0 y Q8_0)",
+                    nombre, gtype);
+        }
+
+        uint64_t offset = 0;
+        if (!gguf_u64(g, &offset)) return 0;
+        info->ggml_tipo = gtype;
+        info->offset = offset;
+        info->bytes_archivo = bytes_archivo;
+    }
+
+    uint64_t al = g->alineacion;
+    uint64_t rem = g->pos % al;
+    uint64_t data_start = g->pos;
+    if (rem != 0) {
+        uint64_t pad = al - rem;
+        if (g->pos > UINT64_MAX - pad)
+            return gguf_fijar_error(g, "desborde al alinear la seccion de datos");
+        data_start = g->pos + pad;
+    }
+    if (data_start > g->size)
+        return gguf_fijar_error(g, "archivo truncado antes de la seccion de datos");
+    g->data_start = data_start;
+
+    uint64_t disponible = g->size - data_start;
+    for (size_t i = 0; i < nt; i++) {
+        GgufTensorInfo* info = &g->infos[i];
+        const char* nombre = g->descs[i].nombre;
+        if (info->offset % al != 0ULL)
+            return gguf_fijar_error(g, "tensor '%s': desplazamiento %llu no alineado a %u",
+                                    nombre, (unsigned long long)info->offset, g->alineacion);
+        if (info->offset > disponible ||
+            info->bytes_archivo > disponible - info->offset)
+            return gguf_fijar_error(g, "tensor '%s': datos truncados (offset %llu, %llu bytes)",
+                                    nombre, (unsigned long long)info->offset,
+                                    (unsigned long long)info->bytes_archivo);
+    }
+    return 1;
+}
+
+static int gguf_leer_tensor_datos(GgufLectura* g, size_t i) {
+    SerTensorDesc* d = &g->descs[i];
+    GgufTensorInfo* info = &g->infos[i];
+    const char* nombre = d->nombre;
+    d->buf = lat_memoria_alineada_reservar(d->bytes_destino);
+    if (!d->buf)
+        return gguf_fijar_error(g, "memoria insuficiente para tensor '%s' (%zu bytes)",
+                                nombre, d->bytes_destino);
+    if (d->bytes_destino > 0) memset(d->buf, 0, d->bytes_destino);
+
+    uint64_t pos_abs = g->data_start + info->offset;
+    if (pos_abs > (uint64_t)INT64_MAX)
+        return gguf_fijar_error(g, "tensor '%s': desplazamiento fuera de rango", nombre);
+    if (SER_FSEEK(g->f, (SerOff)pos_abs, SEEK_SET) != 0)
+        return gguf_fijar_error(g, "tensor '%s': error al posicionar los datos", nombre);
+
+    switch (info->ggml_tipo) {
+        case GGML_TIPO_F32: {
+            if (d->bytes_destino > 0 &&
+                fread(d->buf, 1, d->bytes_destino, g->f) != d->bytes_destino)
+                return gguf_fijar_error(g, "tensor '%s': archivo truncado al leer datos", nombre);
+            if (!host_es_little_endian())
+                invertir_bytes_elem((uint8_t*)d->buf, d->numel, sizeof(float));
+            return 1;
+        }
+        case GGML_TIPO_F16: {
+            float* dst = (float*)d->buf;
+            uint8_t tmp[2048]; /* 1024 elementos f16 por lote */
+            size_t restante = d->numel;
+            size_t hechos = 0;
+            while (restante > 0) {
+                size_t n = restante > 1024 ? 1024 : restante;
+                if (fread(tmp, 1, n * 2, g->f) != n * 2)
+                    return gguf_fijar_error(g, "tensor '%s': archivo truncado al leer datos", nombre);
+                for (size_t k = 0; k < n; k++)
+                    dst[hechos + k] = f16_a_f32(leer_u16_le(tmp + k * 2));
+                hechos += n;
+                restante -= n;
+            }
+            return 1;
+        }
+        case GGML_TIPO_Q4_0: {
+            float* dst = (float*)d->buf;
+            size_t nbloques = d->numel / 32;
+            uint8_t blk[18];
+            for (size_t b = 0; b < nbloques; b++) {
+                if (fread(blk, 1, 18, g->f) != 18)
+                    return gguf_fijar_error(g, "tensor '%s': archivo truncado al leer datos", nombre);
+                float escala = f16_a_f32(leer_u16_le(blk));
+                for (size_t j = 0; j < 16; j++) {
+                    int x0 = (int)(blk[2 + j] & 0x0FU) - 8;
+                    int x1 = (int)(blk[2 + j] >> 4) - 8;
+                    dst[b * 32 + j] = (float)x0 * escala;
+                    dst[b * 32 + j + 16] = (float)x1 * escala;
+                }
+            }
+            return 1;
+        }
+        case GGML_TIPO_Q8_0: {
+            float* dst = (float*)d->buf;
+            size_t nbloques = d->numel / 32;
+            uint8_t blk[34];
+            for (size_t b = 0; b < nbloques; b++) {
+                if (fread(blk, 1, 34, g->f) != 34)
+                    return gguf_fijar_error(g, "tensor '%s': archivo truncado al leer datos", nombre);
+                float escala = f16_a_f32(leer_u16_le(blk));
+                for (size_t j = 0; j < 32; j++) {
+                    int8_t q = (int8_t)blk[2 + j];
+                    dst[b * 32 + j] = (float)q * escala;
+                }
+            }
+            return 1;
+        }
+        default:
+            return gguf_fijar_error(g, "tensor '%s': tipo ggml %u no soportado",
+                                    nombre, info->ggml_tipo);
+    }
+}
+
+static int gguf_cargar_datos(GgufLectura* g) {
+    for (size_t i = 0; i < g->n_descs; i++) {
+        if (!gguf_leer_tensor_datos(g, i)) return 0;
+    }
+    return 1;
+}
+
+static const char* gguf_nombre_cuantizacion(uint32_t tipo) {
+    switch (tipo) {
+        case GGML_TIPO_F32: return "F32";
+        case GGML_TIPO_F16: return "F16";
+        case GGML_TIPO_Q4_0: return "Q4_0";
+        case GGML_TIPO_Q8_0: return "Q8_0";
+    }
+    return "desconocido";
+}
+
+static int gguf_dic_cuantizacion(GgufLectura* g, LatValor* out) {
+    size_t n = g->n_descs;
+    LatValor* args = n ? (LatValor*)malloc(n * 2 * sizeof(LatValor)) : NULL;
+    if (n && !args)
+        return gguf_fijar_error(g, "memoria insuficiente para el diccionario de cuantizacion");
+    for (size_t i = 0; i < n; i++) {
+        args[i * 2] = lat_cadena_desde_bytes(g->descs[i].nombre, g->descs[i].nombre_len);
+        args[i * 2 + 1] = lat_cadena(gguf_nombre_cuantizacion(g->infos[i].ggml_tipo));
+    }
+    *out = lat_dic_de_args(n, args);
+    free(args);
+    return 1;
+}
+
+/* Transfiere los metadatos al diccionario Latino y libera las claves C. */
+static int gguf_meta_a_dic(GgufLectura* g, LatValor* out) {
+    size_t n = g->n_meta;
+    LatValor* args = n ? (LatValor*)malloc(n * 2 * sizeof(LatValor)) : NULL;
+    if (n && !args)
+        return gguf_fijar_error(g, "memoria insuficiente para construir metadatos");
+    for (size_t i = 0; i < n; i++) {
+        args[i * 2] = lat_cadena_desde_bytes(g->meta[i].clave, g->meta[i].clave_len);
+        args[i * 2 + 1] = g->meta[i].valor;
+    }
+    *out = lat_dic_de_args(n, args);
+    free(args);
+    for (size_t i = 0; i < n; i++) free(g->meta[i].clave);
+    free(g->meta);
+    g->meta = NULL;
+    g->n_meta = 0;
+    g->cap_meta = 0;
+    return 1;
+}
+
+static LatValor gguf_cargar_impl(const char* ruta, int solo_metadatos,
+                                 const char* ctx) {
+    uint64_t file_size = 0;
+    FILE* f = abrir_y_medir_lectura(ruta, &file_size, ctx);
+    GgufLectura g;
+    memset(&g, 0, sizeof(g));
+    g.f = f;
+    g.ctx = ctx;
+    g.size = file_size;
+    g.alineacion = 32;
+
+    uint8_t magic[4];
+    if (!gguf_leer_bytes(&g, magic, 4)) {
+        gguf_abortar(&g);
+        return lat_nulo();
+    }
+    if (memcmp(magic, "GGUF", 4) != 0) {
+        gguf_fijar_error(&g, "firma magica invalida (se esperaba 'GGUF')");
+        gguf_abortar(&g);
+        return lat_nulo();
+    }
+    uint32_t version = 0;
+    if (!gguf_u32(&g, &version)) {
+        gguf_abortar(&g);
+        return lat_nulo();
+    }
+    if (version != GGUF_VERSION_ESPERADA) {
+        gguf_fijar_error(&g, "version GGUF %u no soportada (se requiere %u)",
+                         version, (unsigned)GGUF_VERSION_ESPERADA);
+        gguf_abortar(&g);
+        return lat_nulo();
+    }
+    uint64_t n_tensores = 0;
+    uint64_t n_metadatos = 0;
+    if (!gguf_u64(&g, &n_tensores) || !gguf_u64(&g, &n_metadatos)) {
+        gguf_abortar(&g);
+        return lat_nulo();
+    }
+    if (!gguf_leer_metadatos(&g, n_metadatos) ||
+        !gguf_leer_tabla_tensores(&g, n_tensores)) {
+        gguf_abortar(&g);
+        return lat_nulo();
+    }
+
+    LatValor metadatos;
+    memset(&metadatos, 0, sizeof(metadatos));
+    metadatos.tipo = LAT_NULO;
+    if (!gguf_meta_a_dic(&g, &metadatos)) {
+        gguf_abortar(&g);
+        return lat_nulo();
+    }
+    if (solo_metadatos) {
+        gguf_lectura_limpiar(&g, 1);
+        return metadatos;
+    }
+    if (!gguf_cargar_datos(&g)) {
+        lat_valor_liberar(metadatos);
+        gguf_abortar(&g);
+        return lat_nulo();
+    }
+
+    uint32_t alineacion = g.alineacion;
+    LatValor cuantizacion;
+    memset(&cuantizacion, 0, sizeof(cuantizacion));
+    cuantizacion.tipo = LAT_NULO;
+    if (!gguf_dic_cuantizacion(&g, &cuantizacion)) {
+        lat_valor_liberar(metadatos);
+        gguf_abortar(&g);
+        return lat_nulo();
+    }
+
+    SerTensorDesc* descs = g.descs;
+    size_t n_descs = g.n_descs;
+    g.descs = NULL;
+    g.n_descs = 0;
+    LatValor tensores = construir_dic_tensores(descs, n_descs, ctx);
+    gguf_lectura_limpiar(&g, 1);
+
+    LatValor args[10];
+    args[0] = lat_cadena("version");
+    args[1] = lat_numero((double)GGUF_VERSION_ESPERADA);
+    args[2] = lat_cadena("alineacion");
+    args[3] = lat_numero((double)alineacion);
+    args[4] = lat_cadena("metadatos");
+    args[5] = metadatos;
+    args[6] = lat_cadena("tensores");
+    args[7] = tensores;
+    args[8] = lat_cadena("cuantizacion");
+    args[9] = cuantizacion;
+    return lat_dic_de_args(5, args);
+}
+
+/* -------------------------------------------------------------------------
  * API pública
  * ---------------------------------------------------------------------- */
+
+LatValor lat_serializacion_cargar_gguf(LatValor ruta_v) {
+    const char* ctx = "serializacion.cargar_gguf";
+    const char* ruta = ruta_de_valor(ruta_v, ctx);
+    return gguf_cargar_impl(ruta, 0, ctx);
+}
 
 LatValor lat_serializacion_cargar_safetensors(LatValor ruta_v) {
     const char* ctx = "serializacion.cargar_safetensors";
@@ -1838,9 +2638,10 @@ LatValor lat_serializacion_metadatos(LatValor ruta_v) {
     uint64_t file_size = 0;
     FILE* f = abrir_y_medir_lectura(ruta, &file_size, ctx);
 
-    if (file_size >= 8ULL) {
+    if (file_size >= 4ULL) {
         uint8_t probe[8];
-        if (fread(probe, 1, 8, f) != 8) {
+        size_t probe_len = file_size < 8ULL ? (size_t)file_size : 8;
+        if (fread(probe, 1, probe_len, f) != probe_len) {
             fclose(f);
             lat_lanzar_error("%s: error al leer '%s'", ctx, ruta);
             return lat_nulo();
@@ -1850,7 +2651,11 @@ LatValor lat_serializacion_metadatos(LatValor ruta_v) {
             lat_lanzar_error("%s: error al reposicionar '%s'", ctx, ruta);
             return lat_nulo();
         }
-        if (memcmp(probe, SER_CKPT_MAGIC, 8) == 0) {
+        if (memcmp(probe, "GGUF", 4) == 0) {
+            fclose(f);
+            return gguf_cargar_impl(ruta, 1, ctx);
+        }
+        if (probe_len == 8 && memcmp(probe, SER_CKPT_MAGIC, 8) == 0) {
             uint64_t jlen = 0;
             JsonVal* raiz = NULL;
             const JsonVal* jestado = NULL;

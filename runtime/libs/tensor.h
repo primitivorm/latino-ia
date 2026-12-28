@@ -130,6 +130,31 @@ LatValor lat_tensor_rmsnorm(LatValor x, LatValor peso, LatValor eps);
 /* Indice (base 0) del primer maximo de un tensor no vacio f32/f64. */
 LatValor lat_tensor_argmax(LatValor a);
 
+/* --- Llama / GGUF (IA10) -------------------------------------------------- */
+
+/* RoPE (rotary position embedding) estilo Llama sobre `x` [L, D] f32/f64.
+ * `pos_inicio` es la posicion del primer token, `cabezas` divide D,
+ * `n_rot` (par, 2 <= n_rot <= D/cabezas) es la dimension rotativa por cabeza
+ * y `base` (> 0) la base de frecuencias (10000 en Llama). Rota pares
+ * adyacentes (estilo GGUF/llama.cpp): para cada par (2j, 2j+1) con
+ * theta = pos * base^(-2j/n_rot):
+ *   y0 = x0*cos(theta) - x1*sin(theta)
+ *   y1 = x0*sin(theta) + x1*cos(theta)
+ * El resto de dimensiones de cada cabeza se copian sin cambios. */
+LatValor lat_tensor_rope(LatValor x, LatValor pos_inicio, LatValor cabezas,
+                         LatValor n_rot, LatValor base);
+
+/* Atencion causal multi-cabeza con GQA (Grouped-Query Attention) y cache KV.
+ * q es [L, Dq]; k y v son [L, Dkv]; cache_k y cache_v son [Lmax, Dkv] del
+ * mismo tipo f32/f64. `cabezas` divide Dq, `cabezas_kv` divide Dkv,
+ * Dq/cabezas == Dkv/cabezas_kv y `cabezas` es multiplo de `cabezas_kv`.
+ * Cada grupo de cabezas de consulta comparte la misma cabeza KV:
+ * kv = h / (cabezas / cabezas_kv). Escribe las filas [pos_inicio,
+ * pos_inicio+L) de ambas caches y devuelve [L, Dq] del tipo de q. */
+LatValor lat_tensor_atencion_causal_gqa_cache(
+    LatValor q, LatValor k, LatValor v, LatValor cache_k, LatValor cache_v,
+    LatValor pos_inicio, LatValor cabezas, LatValor cabezas_kv);
+
 /* --- Retropropagación de un transformer (IA9) ----------------------------- */
 
 /* Elemento a elemento/binario con broadcasting v1 (mismas reglas que sumar,

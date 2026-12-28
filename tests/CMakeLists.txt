@@ -981,6 +981,33 @@ if(LATINO_LLVM_BACKEND)
             llvm
   )
 endif()
+# PLAN_IA.md (IA10): inferencia Llama desde GGUF v3 (Gate G4): fixture
+# diminuto versionado (llama_tiny.gguf), logits/generacion contra
+# llama_ref.txt, cache KV incremental, tokenizador SPM simplificado,
+# muestreo reproducible con ia.semilla y errores capturables.
+add_executable(test_ia_llama_e2e test_ia_llama_e2e.cpp)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ia_llama_c")
+add_test(
+  NAME test_ia_llama_e2e
+  COMMAND test_ia_llama_e2e
+          $<TARGET_FILE:latino>
+          "${CMAKE_SOURCE_DIR}/runtime"
+          "${CMAKE_CURRENT_BINARY_DIR}/ia_llama_c"
+          "${CMAKE_SOURCE_DIR}/ejemplos/datos"
+          c
+)
+if(LATINO_LLVM_BACKEND)
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ia_llama_llvm")
+  add_test(
+    NAME test_ia_llama_e2e_llvm
+    COMMAND test_ia_llama_e2e
+            $<TARGET_FILE:latino>
+            "${CMAKE_SOURCE_DIR}/runtime"
+            "${CMAKE_CURRENT_BINARY_DIR}/ia_llama_llvm"
+            "${CMAKE_SOURCE_DIR}/ejemplos/datos"
+            llvm
+  )
+endif()
 # PLAN_IA.md (IA4): con CBLAS activo, FFI directa a cblas_sgemm/dgemm/sdot
 # con "externo enlazar" en ambos backends (los símbolos existen solo si el
 # build se configuró con LATINO_CON_BLAS=ON).
