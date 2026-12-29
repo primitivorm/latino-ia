@@ -21,6 +21,7 @@
 #include "libs/cadena.h"
 #include "libs/dic.h"
 #include "libs/hilos.h"
+#include "libs/http.h"
 #include "libs/ia.h"
 #include "libs/lista.h"
 #include "libs/mate.h"
@@ -154,6 +155,17 @@ void lat_abi_referenciar_todo(void) {
     (void)lat_dic_llaves;
     (void)lat_dic_longitud;
     (void)lat_dic_valores;
+    (void)lat_http_aceptar;
+    (void)lat_http_cerrar;
+    (void)lat_http_cerrar_cliente;
+    (void)lat_http_escuchar;
+    (void)lat_http_formatear_respuesta;
+    (void)lat_http_parsear_peticion;
+    (void)lat_http_parsear_respuesta;
+    (void)lat_http_peticion;
+    (void)lat_http_puerto;
+    (void)lat_http_responder;
+    (void)lat_http_responder_json;
     (void)lat_dic_vals;
     (void)lat_distinto;
     (void)lat_desempaquetar_elem;

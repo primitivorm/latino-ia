@@ -37,6 +37,11 @@ struct OpcionesCompilacion {
 
     // Argumentos que recibe principal(argc, argv)/inicio al ejecutar.
     std::vector<std::string> argumentosPrograma;
+
+    // Rutas de búsqueda adicionales para `incluir` provenientes de dependencias
+    // locales resueltas desde `latino.yaml` (PLAN_IA.md, IA11). Cada entrada
+    // es un par (nombre_paquete, directorio_absoluto).
+    std::vector<std::pair<std::string, std::string>> rutasDependencias;
 };
 
 // Backend compilado por defecto: "llvm" si este build incluye LLVM, si no "c".

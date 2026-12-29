@@ -1,0 +1,322 @@
+# biblioteca/ia/servidor.lat — servidor HTTP/1.1 mínimo para inferencia (PLAN_IA.md, IA11).
+#
+# v1 es monohilo (una petición a la vez) sobre runtime/libs/http.
+# Endpoints:
+#   GET  /salud    -> {"estado": "ok"}
+#   POST /generar  -> invoca manejador(params) y responde JSON
+
+incluir "http"
+incluir "dic"
+incluir "lista"
+incluir "cadena"
+incluir "ia"
+
+# ---------------------------------------------------------------------------
+# Serialización JSON mínima
+# ---------------------------------------------------------------------------
+
+funcion _json_unir(partes, sep)
+    res = ""
+    n = lista.longitud(partes)
+    desde (i = 0; i < n; i++)
+        si (i > 0)
+            res = res .. sep
+        fin
+        res = res .. partes[i]
+    fin
+    retornar res
+fin
+
+funcion servidor_json_escapar(s)
+    res = ""
+    n = cadena.longitud(s)
+    desde (i = 0; i < n; i++)
+        c = cadena.subcadena(s, i, i + 1)
+        si (c == "\\")
+            res = res .. "\\\\"
+        osi (c == "\"")
+            res = res .. "\\\""
+        osi (c == "\n")
+            res = res .. "\\n"
+        osi (c == "\r")
+            res = res .. "\\r"
+        osi (c == "\t")
+            res = res .. "\\t"
+        sino
+            res = res .. c
+        fin
+    fin
+    retornar "\"" .. res .. "\""
+fin
+
+funcion servidor_json_a_texto(v)
+    t = tipo(v)
+    si (t == "nulo")
+        retornar "null"
+    osi (t == "logico")
+        retornar v ? "true" : "false"
+    osi (t == "numero")
+        retornar acadena(v)
+    osi (t == "cadena")
+        retornar servidor_json_escapar(v)
+    osi (t == "lista")
+        partes = []
+        para elem en v
+            lista.agregar(partes, servidor_json_a_texto(elem))
+        fin
+        retornar "[" .. _json_unir(partes, ", ") .. "]"
+    osi (t == "dic")
+        partes = []
+        claves = dic.llaves(v)
+        para k en claves
+            par = servidor_json_escapar(acadena(k)) .. ": " .. servidor_json_a_texto(v[k])
+            lista.agregar(partes, par)
+        fin
+        retornar "{" .. _json_unir(partes, ", ") .. "}"
+    fin
+    retornar servidor_json_escapar(acadena(v))
+fin
+
+# ---------------------------------------------------------------------------
+# Parser JSON mínimo (objetos, listas, cadenas, números, lógicos, null)
+# ---------------------------------------------------------------------------
+
+funcion _json_saltar_espacios(s, pos, n)
+    mientras (pos < n)
+        c = cadena.subcadena(s, pos, pos + 1)
+        si (c == " " || c == "\t" || c == "\r" || c == "\n")
+            pos = pos + 1
+        sino
+            retornar pos
+        fin
+    fin
+    retornar pos
+fin
+
+funcion _json_leer_cadena(s, pos, n)
+    si (pos >= n || cadena.subcadena(s, pos, pos + 1) != "\"")
+        lanzar "servidor_json: se esperaba una cadena"
+    fin
+    pos = pos + 1
+    out = ""
+    mientras (pos < n)
+        c = cadena.subcadena(s, pos, pos + 1)
+        si (c == "\"")
+            retornar out, pos + 1
+        osi (c == "\\")
+            pos = pos + 1
+            si (pos >= n)
+                lanzar "servidor_json: escape incompleto"
+            fin
+            e = cadena.subcadena(s, pos, pos + 1)
+            si (e == "\"" || e == "\\" || e == "/")
+                out = out .. e
+            osi (e == "n")
+                out = out .. "\n"
+            osi (e == "r")
+                out = out .. "\r"
+            osi (e == "t")
+                out = out .. "\t"
+            sino
+                lanzar "servidor_json: escape no soportado: \\" .. e
+            fin
+            pos = pos + 1
+        sino
+            out = out .. c
+            pos = pos + 1
+        fin
+    fin
+    lanzar "servidor_json: cadena sin cerrar"
+fin
+
+funcion _json_leer_numero(s, pos, n)
+    inicio = pos
+    si (pos < n && cadena.subcadena(s, pos, pos + 1) == "-")
+        pos = pos + 1
+    fin
+    digitos = 0
+    mientras (pos < n)
+        c = cadena.subcadena(s, pos, pos + 1)
+        si (cadena.contiene("0123456789", c))
+            digitos = digitos + 1
+            pos = pos + 1
+        sino
+            romper
+        fin
+    fin
+    si (digitos == 0)
+        lanzar "servidor_json: numero invalido"
+    fin
+    si (pos < n && cadena.subcadena(s, pos, pos + 1) == ".")
+        pos = pos + 1
+        mientras (pos < n && cadena.contiene("0123456789", cadena.subcadena(s, pos, pos + 1)))
+            pos = pos + 1
+        fin
+    fin
+    si (pos < n)
+        c = cadena.subcadena(s, pos, pos + 1)
+        si (c == "e" || c == "E")
+            pos = pos + 1
+            si (pos < n)
+                sg = cadena.subcadena(s, pos, pos + 1)
+                si (sg == "+" || sg == "-")
+                    pos = pos + 1
+                fin
+            fin
+            mientras (pos < n && cadena.contiene("0123456789", cadena.subcadena(s, pos, pos + 1)))
+                pos = pos + 1
+            fin
+        fin
+    fin
+    txt = cadena.subcadena(s, inicio, pos)
+    retornar anumero(txt), pos
+fin
+
+funcion _json_leer_valor(s, pos, n)
+    pos = _json_saltar_espacios(s, pos, n)
+    si (pos >= n)
+        lanzar "servidor_json: fin inesperado"
+    fin
+    c = cadena.subcadena(s, pos, pos + 1)
+    si (c == "\"")
+        v, p = _json_leer_cadena(s, pos, n)
+        retornar v, p
+    osi (c == "{")
+        pos = _json_saltar_espacios(s, pos + 1, n)
+        obj = {}
+        si (pos < n && cadena.subcadena(s, pos, pos + 1) == "}")
+            retornar obj, pos + 1
+        fin
+        mientras (cierto)
+            pos = _json_saltar_espacios(s, pos, n)
+            k, p1 = _json_leer_cadena(s, pos, n)
+            pos = _json_saltar_espacios(s, p1, n)
+            si (pos >= n || cadena.subcadena(s, pos, pos + 1) != ":")
+                lanzar "servidor_json: se esperaba ':'"
+            fin
+            v, p2 = _json_leer_valor(s, pos + 1, n)
+            obj[k] = v
+            pos = _json_saltar_espacios(s, p2, n)
+            si (pos >= n)
+                lanzar "servidor_json: objeto sin cerrar"
+            fin
+            sep = cadena.subcadena(s, pos, pos + 1)
+            si (sep == "}")
+                retornar obj, pos + 1
+            osi (sep == ",")
+                pos = pos + 1
+            sino
+                lanzar "servidor_json: se esperaba ',' o '}'"
+            fin
+        fin
+    osi (c == "[")
+        pos = _json_saltar_espacios(s, pos + 1, n)
+        arr = []
+        si (pos < n && cadena.subcadena(s, pos, pos + 1) == "]")
+            retornar arr, pos + 1
+        fin
+        mientras (cierto)
+            v, p1 = _json_leer_valor(s, pos, n)
+            lista.agregar(arr, v)
+            pos = _json_saltar_espacios(s, p1, n)
+            si (pos >= n)
+                lanzar "servidor_json: lista sin cerrar"
+            fin
+            sep = cadena.subcadena(s, pos, pos + 1)
+            si (sep == "]")
+                retornar arr, pos + 1
+            osi (sep == ",")
+                pos = pos + 1
+            sino
+                lanzar "servidor_json: se esperaba ',' o ']'"
+            fin
+        fin
+    osi (pos + 4 <= n && cadena.subcadena(s, pos, pos + 4) == "true")
+        retornar cierto, pos + 4
+    osi (pos + 5 <= n && cadena.subcadena(s, pos, pos + 5) == "false")
+        retornar falso, pos + 5
+    osi (pos + 4 <= n && cadena.subcadena(s, pos, pos + 4) == "null")
+        retornar nulo, pos + 4
+    sino
+        v, p = _json_leer_numero(s, pos, n)
+        retornar v, p
+    fin
+fin
+
+funcion servidor_json_parsear(texto)
+    n = cadena.longitud(texto)
+    val, pos = _json_leer_valor(texto, 0, n)
+    pos = _json_saltar_espacios(texto, pos, n)
+    si (pos != n)
+        lanzar "servidor_json: contenido extra tras el valor JSON"
+    fin
+    retornar val
+fin
+
+# ---------------------------------------------------------------------------
+# API del servidor HTTP de inferencia
+# ---------------------------------------------------------------------------
+
+funcion servidor_iniciar(host = "127.0.0.1", puerto = 0)
+    sock = http.escuchar(host, puerto)
+    puerto_real = http.puerto(sock)
+    retornar {"socket": sock, "host": host, "puerto": puerto_real}
+fin
+
+funcion servidor_cerrar(srv)
+    http.cerrar(srv["socket"])
+fin
+
+funcion servidor_atender_una(srv, manejador)
+    req = http.aceptar(srv["socket"])
+    cli = req["cliente"]
+    metodo = req["metodo"]
+    ruta = req["ruta"]
+
+    si (ruta == "/salud")
+        si (metodo != "GET")
+            http.responder_json(cli, 405, servidor_json_a_texto({"error": "metodo no permitido"}))
+            retornar falso
+        fin
+        http.responder_json(cli, 200, servidor_json_a_texto({"estado": "ok"}))
+        retornar cierto
+    fin
+
+    si (ruta == "/generar")
+        si (metodo != "POST")
+            http.responder_json(cli, 405, servidor_json_a_texto({"error": "metodo no permitido"}))
+            retornar falso
+        fin
+        params = nulo
+        intentar
+            params = servidor_json_parsear(req["cuerpo"])
+        atrapar (e)
+            http.responder_json(cli, 400, servidor_json_a_texto({"error": "JSON invalido", "detalle": acadena(e)}))
+            retornar falso
+        fin
+        si (tipo(params) != "dic" || dic.contiene(params, "prompt") == falso)
+            http.responder_json(cli, 400, servidor_json_a_texto({"error": "falta el campo 'prompt'"}))
+            retornar falso
+        fin
+        intentar
+            salida = manejador(params)
+            http.responder_json(cli, 200, servidor_json_a_texto(salida))
+            retornar cierto
+        atrapar (e)
+            http.responder_json(cli, 500, servidor_json_a_texto({"error": "error en generacion", "detalle": acadena(e)}))
+            retornar falso
+        fin
+    fin
+
+    http.responder_json(cli, 404, servidor_json_a_texto({"error": "ruta no encontrada"}))
+    retornar falso
+fin
+
+funcion servidor_servir(srv, manejador, max_peticiones = 0)
+    atendidas = 0
+    mientras (max_peticiones == 0 || atendidas < max_peticiones)
+        servidor_atender_una(srv, manejador)
+        atendidas = atendidas + 1
+    fin
+    retornar atendidas
+fin

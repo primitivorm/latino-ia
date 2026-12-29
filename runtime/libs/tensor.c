@@ -18,6 +18,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <pthread.h>
+#include <unistd.h>
+#endif
+
 /* -------------------------------------------------------------------------
  * Utilidades internas
  * ---------------------------------------------------------------------- */
@@ -1057,6 +1067,226 @@ static void NOMBRE(const LatTensor* a, const LatTensor* b, LatTensor* c,        
 DEFINIR_MATMUL(matmul_f32, float)
 DEFINIR_MATMUL(matmul_f64, double)
 
+/* -------------------------------------------------------------------------
+ * Matmul multihilo nativo (PLAN_IA.md, IA11)
+ *
+ * Particiona las filas [0, m) de la salida C entre hilos trabajadores nativos.
+ * Los hilos SOLO leen A/Bm y escriben filas disjuntas de C; nunca tocan
+ * LatValor, el GC ni lat_lanzar_error. Cada elemento C[i, j] acumula en el
+ * mismo orden (kk, k0, j) que el kernel monohilo, así que el resultado es
+ * bit-exacto.
+ * ---------------------------------------------------------------------- */
+
+#define MATMUL_MAX_HILOS 16
+#define MATMUL_UMBRAL_FLOPS 262144.0
+
+static size_t matmul_hilos_efectivos(size_t m, size_t k, size_t n) {
+    if (m < 4 || k == 0 || n == 0) return 1;
+    double trabajo = (double)m * (double)k * (double)n;
+    if (trabajo < MATMUL_UMBRAL_FLOPS) return 1;
+    size_t hilos = lat_ia_hilos_configurados();
+    if (hilos == 0) {
+        /* Por defecto: 1 hilo (determinista/ligero en modelos chicos) hasta
+         * que se configure explícitamente, o hasta el número de CPUs en
+         * matrices grandes (>= 64x64x64). */
+        if (trabajo < 64.0 * 64.0 * 64.0 * 2.0) return 1;
+#ifdef _WIN32
+        SYSTEM_INFO si;
+        GetSystemInfo(&si);
+        hilos = si.dwNumberOfProcessors > 0 ? (size_t)si.dwNumberOfProcessors : 1;
+#else
+        long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+        hilos = ncpu > 0 ? (size_t)ncpu : 1;
+#endif
+        if (hilos > 8) hilos = 8;
+    }
+    if (hilos > MATMUL_MAX_HILOS) hilos = MATMUL_MAX_HILOS;
+    if (hilos > m) hilos = m;
+    return hilos < 1 ? 1 : hilos;
+}
+
+/* Ejecutores por plataforma usando un wrapper genérico void(*)(void*) */
+typedef void (*MatmulFn)(const void*);
+
+typedef struct {
+    MatmulFn fn;
+    const void* arg;
+} MatmulJob;
+
+#ifdef _WIN32
+static DWORD WINAPI matmul_hilo_win32(LPVOID p) {
+    MatmulJob* job = (MatmulJob*)p;
+    job->fn(job->arg);
+    return 0;
+}
+#else
+static void* matmul_hilo_posix(void* p) {
+    MatmulJob* job = (MatmulJob*)p;
+    job->fn(job->arg);
+    return NULL;
+}
+#endif
+
+static void matmul_despachar(MatmulFn fn, const void* tareas, size_t elem_size,
+                             size_t num_hilos) {
+    if (num_hilos <= 1) {
+        fn(tareas);
+        return;
+    }
+    const char* base = (const char*)tareas;
+    MatmulJob jobs[MATMUL_MAX_HILOS];
+#ifdef _WIN32
+    HANDLE handles[MATMUL_MAX_HILOS];
+    size_t creados = 0;
+    for (size_t h = 1; h < num_hilos; h++) {
+        jobs[h].fn = fn;
+        jobs[h].arg = base + h * elem_size;
+        handles[creados] = CreateThread(NULL, 0, matmul_hilo_win32, &jobs[h], 0, NULL);
+        if (handles[creados]) {
+            creados++;
+        } else {
+            fn(jobs[h].arg);
+        }
+    }
+    fn(base);
+    if (creados > 0)
+        WaitForMultipleObjects((DWORD)creados, handles, TRUE, INFINITE);
+    for (size_t i = 0; i < creados; i++)
+        CloseHandle(handles[i]);
+#else
+    pthread_t pth[MATMUL_MAX_HILOS];
+    int ok[MATMUL_MAX_HILOS];
+    for (size_t h = 1; h < num_hilos; h++) {
+        jobs[h].fn = fn;
+        jobs[h].arg = base + h * elem_size;
+        if (pthread_create(&pth[h], NULL, matmul_hilo_posix, &jobs[h]) == 0) {
+            ok[h] = 1;
+        } else {
+            ok[h] = 0;
+            fn(jobs[h].arg);
+        }
+    }
+    fn(base);
+    for (size_t h = 1; h < num_hilos; h++) {
+        if (ok[h]) pthread_join(pth[h], NULL);
+    }
+#endif
+}
+
+typedef struct {
+    const float* A;
+    const float* Bm;
+    float* C;
+    size_t i_ini;
+    size_t i_fin;
+    size_t k;
+    size_t n;
+} MatmulTareaF32;
+
+typedef struct {
+    const double* A;
+    const double* Bm;
+    double* C;
+    size_t i_ini;
+    size_t i_fin;
+    size_t k;
+    size_t n;
+} MatmulTareaF64;
+
+static void matmul_trabajador_f32(const void* arg) {
+    const MatmulTareaF32* t = (const MatmulTareaF32*)arg;
+    const size_t BLOQUE = 64;
+    const size_t k = t->k, n = t->n;
+    for (size_t ii = t->i_ini; ii < t->i_fin; ii += BLOQUE) {
+        size_t i_fin = ii + BLOQUE < t->i_fin ? ii + BLOQUE : t->i_fin;
+        for (size_t kk = 0; kk < k; kk += BLOQUE) {
+            size_t k_fin = kk + BLOQUE < k ? kk + BLOQUE : k;
+            for (size_t jj = 0; jj < n; jj += BLOQUE) {
+                size_t j_fin = jj + BLOQUE < n ? jj + BLOQUE : n;
+                for (size_t i = ii; i < i_fin; i++) {
+                    float* crow = t->C + i * n;
+                    for (size_t k0 = kk; k0 < k_fin; k0++) {
+                        float aik = t->A[i * k + k0];
+                        if (aik == 0.0f) continue;
+                        const float* brow = t->Bm + k0 * n;
+                        for (size_t j = jj; j < j_fin; j++)
+                            crow[j] += aik * brow[j];
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void matmul_trabajador_f64(const void* arg) {
+    const MatmulTareaF64* t = (const MatmulTareaF64*)arg;
+    const size_t BLOQUE = 64;
+    const size_t k = t->k, n = t->n;
+    for (size_t ii = t->i_ini; ii < t->i_fin; ii += BLOQUE) {
+        size_t i_fin = ii + BLOQUE < t->i_fin ? ii + BLOQUE : t->i_fin;
+        for (size_t kk = 0; kk < k; kk += BLOQUE) {
+            size_t k_fin = kk + BLOQUE < k ? kk + BLOQUE : k;
+            for (size_t jj = 0; jj < n; jj += BLOQUE) {
+                size_t j_fin = jj + BLOQUE < n ? jj + BLOQUE : n;
+                for (size_t i = ii; i < i_fin; i++) {
+                    double* crow = t->C + i * n;
+                    for (size_t k0 = kk; k0 < k_fin; k0++) {
+                        double aik = t->A[i * k + k0];
+                        if (aik == 0.0) continue;
+                        const double* brow = t->Bm + k0 * n;
+                        for (size_t j = jj; j < j_fin; j++)
+                            crow[j] += aik * brow[j];
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void matmul_paralelo_f32(const LatTensor* a, const LatTensor* b,
+                                LatTensor* c, size_t num_hilos) {
+    const size_t m = a->forma[0], k = a->forma[1], n = b->forma[1];
+    const float* A = (const float*)a->datos + a->desplazamiento;
+    const float* Bm = (const float*)b->datos + b->desplazamiento;
+    float* C = (float*)c->datos;
+    MatmulTareaF32 tareas[MATMUL_MAX_HILOS];
+    size_t base = m / num_hilos, resto = m % num_hilos, cur = 0;
+    for (size_t h = 0; h < num_hilos; h++) {
+        size_t filas = base + (h < resto ? 1 : 0);
+        tareas[h].A = A;
+        tareas[h].Bm = Bm;
+        tareas[h].C = C;
+        tareas[h].i_ini = cur;
+        tareas[h].i_fin = cur + filas;
+        tareas[h].k = k;
+        tareas[h].n = n;
+        cur += filas;
+    }
+    matmul_despachar(matmul_trabajador_f32, tareas, sizeof(MatmulTareaF32), num_hilos);
+}
+
+static void matmul_paralelo_f64(const LatTensor* a, const LatTensor* b,
+                                LatTensor* c, size_t num_hilos) {
+    const size_t m = a->forma[0], k = a->forma[1], n = b->forma[1];
+    const double* A = (const double*)a->datos + a->desplazamiento;
+    const double* Bm = (const double*)b->datos + b->desplazamiento;
+    double* C = (double*)c->datos;
+    MatmulTareaF64 tareas[MATMUL_MAX_HILOS];
+    size_t base = m / num_hilos, resto = m % num_hilos, cur = 0;
+    for (size_t h = 0; h < num_hilos; h++) {
+        size_t filas = base + (h < resto ? 1 : 0);
+        tareas[h].A = A;
+        tareas[h].Bm = Bm;
+        tareas[h].C = C;
+        tareas[h].i_ini = cur;
+        tareas[h].i_fin = cur + filas;
+        tareas[h].k = k;
+        tareas[h].n = n;
+        cur += filas;
+    }
+    matmul_despachar(matmul_trabajador_f64, tareas, sizeof(MatmulTareaF64), num_hilos);
+}
+
 LatValor lat_tensor_matmul(LatValor a_v, LatValor b_v) {
     const char* ctx = "tensor.matmul";
     LatTensor* a = tensor_de_valor(a_v, ctx);
@@ -1126,6 +1356,16 @@ LatValor lat_tensor_matmul(LatValor a_v, LatValor b_v) {
         return envolver_tensor(c);
     }
 #endif
+    if (a_contig && b_contig) {
+        size_t num_hilos = matmul_hilos_efectivos(m, k, n);
+        if (num_hilos > 1) {
+            if (a->tipo == LAT_TENSOR_F32)
+                matmul_paralelo_f32(a, b, c, num_hilos);
+            else
+                matmul_paralelo_f64(a, b, c, num_hilos);
+            return envolver_tensor(c);
+        }
+    }
     if (a->tipo == LAT_TENSOR_F32)
         matmul_f32(a, b, c, a_contig, b_contig);
     else

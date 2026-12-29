@@ -531,18 +531,55 @@ static void prueba_claves_desconocidas() {
 }
 
 static void prueba_dependencias() {
+    // IA11: `dependencias` locales ahora son válidas con clave `ruta`.
+    {
+        const ResultadoManifiesto r = analizarManifiesto(
+            "paquete:\n"
+            "  nombre: app\n"
+            "  version: 1.0.0\n"
+            "dependencias:\n"
+            "  ia:\n"
+            "    ruta: ../biblioteca/ia\n");
+        CHECK(r.ok, "dependencias_local_valida");
+        CHECK(r.manifiesto.dependencias.size() == 1, "dependencias_count");
+        if (r.manifiesto.dependencias.size() == 1) {
+            CHECK(r.manifiesto.dependencias[0].nombre == "ia",
+                  "dependencias_nombre");
+            CHECK(r.manifiesto.dependencias[0].ruta == "../biblioteca/ia",
+                  "dependencias_ruta");
+        }
+    }
+    // Mapa vacío permitido.
+    {
+        const ResultadoManifiesto r = analizarManifiesto(
+            "paquete:\n"
+            "  nombre: paquete\n"
+            "  version: 1.0.0\n"
+            "dependencias:\n");
+        CHECK(r.ok && r.manifiesto.dependencias.empty(), "dependencias_vacia_ok");
+    }
     esperarError("dependencias_secuencia",
                  "paquete:\n"
                  "  nombre: paquete\n"
                  "  version: 1.0.0\n"
                  "dependencias: []\n",
-                 "no está soportado en v1", 4);
-    esperarError("dependencias_vacia",
+                 "debe ser un mapa", 4);
+    esperarError("dependencias_remota",
                  "paquete:\n"
                  "  nombre: paquete\n"
                  "  version: 1.0.0\n"
-                 "dependencias:\n",
-                 "no está soportado en v1", 4);
+                 "dependencias:\n"
+                 "  foo:\n"
+                 "    ruta: https://ejemplo.com/foo\n",
+                 "no puede ser una URL remota", 6);
+    esperarError("dependencias_clave_invalida",
+                 "paquete:\n"
+                 "  nombre: paquete\n"
+                 "  version: 1.0.0\n"
+                 "dependencias:\n"
+                 "  foo:\n"
+                 "    version: 1.0.0\n",
+                 "solo soporta dependencias locales con `ruta`", 6);
 }
 
 static void prueba_rutas_entrada() {

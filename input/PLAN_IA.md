@@ -34,6 +34,13 @@ vocabulario GGUF, fixture diminuto versionado con referencia, muestreo
 reproducible y gate G4) con pruebas unitarias/E2E en backend C y LLVM,
 ejemplo E2E y caso curado en Valgrind.
 
+**IA11 completada** (servicio HTTP/1.1 mínimo en `runtime/libs/http.{h,c}` y
+`biblioteca/ia/servidor.lat`, dependencias locales en `latino.yaml` con
+empaquetado de `biblioteca/ia`, `matmul` multihilo nativo determinista en
+`runtime/libs/tensor.c`, benchmark versionado `tools/bench_ia11.lat` sin
+regresión, y documentación actualizada en `README.md` y `CLAUDE.md`). Gate G5
+verificado en ambos backends (C y LLVM).
+
 ## Contexto
 
 El objetivo es construir una infraestructura de IA (entrenamiento, datos,
@@ -852,6 +859,63 @@ programa .lat (modelo, entrenamiento, datos, serving)
   por FFI/librería nativa, no como requisito de v1.
 - Documentar en README/CLAUDE.md las librerías nuevas, el contrato de
   memoria/errores/hilos y cómo ejecutar los ejemplos de IA.
+
+**Estado IA11 (completada):**
+
+- **Servicio HTTP/1.1 mínimo (`runtime/libs/http.{h,c}` + `biblioteca/ia/servidor.lat`):**
+  - API nativa `lat_http_*` (Winsock2 en Windows con `ws2_32`, POSIX en Unix)
+    con tabla interna de handles enteros (sin truncar `SOCKET` de 64 bits ni
+    doble cierre): `escuchar`, `puerto`, `aceptar`, `responder`,
+    `responder_json`, `cerrar`, `cerrar_cliente`, `peticion`,
+    `parsear_peticion`, `parsear_respuesta` y `formatear_respuesta`.
+  - Registrada en `CMakeLists.txt` (`latino_runtime` y
+    `latino_runtime_estatico`), `tools/abi_probe.c` y `tools/valgrind.sh`.
+  - `biblioteca/ia/servidor.lat`: serialización/parseo JSON mínimo en Latino,
+    endpoints `GET /salud` y `POST /generar` (400 en JSON inválido o sin
+    `prompt`, 404 en ruta desconocida, 405 en método inválido, 500 en error del
+    manejador), y bucle monohilo `servidor_servir`.
+- **Dependencias locales en `latino.yaml`:**
+  - `include/manifiesto.h` / `src/manifiesto.cpp`: nueva sección
+    `dependencias.<nombre>.ruta`; rechaza URLs remotas (`http://`, `https://`,
+    `git://`, `ssh://`) y claves distintas de `ruta`.
+  - `src/manejador_paquetes.cpp`: resolución transitiva de dependencias locales
+    relativas al manifiesto con validación de nombre y detección de ciclos.
+  - `include/driver_compilacion.h` / `src/driver_compilacion.cpp`: rutas de
+    búsqueda adicionales para `incluir "<dep>/<archivo>.lat"`.
+  - `biblioteca/ia/latino.yaml` y `biblioteca/ia/biblioteca.lat`: `biblioteca/ia`
+    empaquetada como biblioteca local reutilizable.
+- **Rendimiento (`matmul` multihilo nativo + benchmark):**
+  - `runtime/libs/tensor.c`: partición determinista por filas en `matmul`
+    `f32`/`f64` contiguo (Win32 `CreateThread` / POSIX `pthread_create`), sin
+    tocar `LatValor`, el GC ni `lat_lanzar_error` desde hilos trabajadores;
+    respeta `ia.configurar_hilos(n)` (0 = automático en matrices grandes).
+  - `tools/bench_ia11.lat` (`matmul` 512×512 `f32`, semilla 1234, checksum
+    `33558958.777153`, `diff_checksum_1h_4h = 0`):
+    - `matmul_1h`: `0.3372 / 0.3428 / 0.3338 s` (media **0.338 s**, sin
+      regresión frente a la línea base IA3 de ~0.339 s C / ~0.338 s LLVM).
+    - `matmul_4h`: `0.0680 / 0.0733 / 0.0779 s` (media **0.073 s**, **4.63×**).
+    - `matmul_auto`: `0.0505 / 0.0513 / 0.0511 s` (media **0.051 s**, **6.63×**).
+  - `LATINO_CON_BLAS` sigue disponible y apagado por defecto (esta máquina no
+    tiene OpenBLAS instalado); la cuantización Q8_0/Q4_0 ya se completó en IA10.
+- **Pruebas y verificación:**
+  - `tests/test_manifiesto.cpp`: pruebas actualizadas para `dependencias`
+    locales válidas, mapa vacío, secuencia inválida, URL remota y clave no
+    soportada.
+  - `ejemplos/http.lat` (E2E en C y `_llvm`, y agregado a `tools/valgrind.sh`).
+  - `tests/test_http_e2e.cpp` (`test_http_e2e` y `test_http_e2e_llvm`): cubre
+    parseo/formateo HTTP + errores recuperables + JSON, servidor real con puerto
+    efímero y cliente `http.peticion`, `matmul` multihilo bit-exacto y
+    `latino ejecutar` con dependencia local `dependencias.ia.ruta`.
+  - Backend C (`build/`): `test_manifiesto`, `test_lib_tensor`,
+    `test_paquetes_e2e`, `e2e_http` y `test_http_e2e` **5/5 en verde**.
+  - Backend LLVM (`build-llvm/`): `test_manifiesto`, `test_lib_tensor`,
+    `test_paquetes_e2e_llvm`, `e2e_http`, `e2e_http_llvm`, `test_http_e2e` y
+    `test_http_e2e_llvm` **7/7 en verde**.
+  - Nota: el gate de Valgrind (`http` agregado a `tools/valgrind.sh`) debe
+    ejecutarse en Linux/macOS (esta máquina de desarrollo es Windows).
+- **Documentación:** actualizados `README.md` y `CLAUDE.md` con las librerías
+  nativas de IA, el contrato de memoria/errores/hilos, dependencias locales y
+  cómo ejecutar los ejemplos y benchmarks.
 
 ## Orden de implementación y gates
 

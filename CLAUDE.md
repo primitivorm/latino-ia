@@ -954,6 +954,65 @@ Verificación de R8: `ctest` completo en serie (nunca `ctest -j`) en
 en ambos builds; `test_sesion_jit`, `test_repl`, `test_repl_e2e` y las
 ampliaciones de `test_codegen_llvm` solo en el build con LLVM.
 
+## Infraestructura de IA (input/PLAN_IA.md)
+
+Fases IA1–IA11 completadas. Librerías nativas nuevas en `runtime/libs/`
+(registradas de forma centralizada en `include/librerias_nativas.h` y con carga
+selectiva en `src/invocador_c.cpp`):
+
+| Librería | Propósito |
+|---|---|
+| `ia` | RNG determinista `xoshiro256**` por hilo, `aleatorio_normal`, `permutacion`, `configurar_hilos` |
+| `binario` | Tipo nativo `LAT_BYTES`, lectura/escritura binaria, `mmap`, vistas y enteros little-endian |
+| `tensor` | Tipo nativo `LAT_TENSOR` (`f32`/`f64`/`i32`/`i64`), vistas con cadena de propiedad, ops, `matmul` bloqueado/multihilo (y CBLAS opcional con `-DLATINO_CON_BLAS=ON`), kernels `_retro`, atención causal/GQA y RoPE |
+| `serializacion` | `safetensors`, checkpoints `LATCKPT` y lector GGUF v3 (`F32`/`F16`/`Q8_0`/`Q4_0`) |
+| `tokenizador` | BPE byte-level entrenable y serializable en C |
+| `http` | Servidor/cliente HTTP/1.1 mínimo (monohilo, puertos efímeros, tabla de handles de sockets) |
+
+Módulos de alto nivel en Latino: `biblioteca/ia/` (`autodif.lat`, `capas.lat`,
+`perdidas.lat`, `optimizadores.lat`, `datos.lat`, `muestreo.lat`,
+`transformer.lat`, `entrenamiento.lat`, `llama.lat`, `servidor.lat`),
+empaquetado como dependencia local mediante `biblioteca/ia/latino.yaml`.
+
+### Contrato de memoria, errores e hilos
+
+- **Memoria:** `LAT_BYTES` y `LAT_TENSOR` son bloques únicos registrados en el
+  GC; los buffers crudos están alineados a 64 bytes y las vistas mantienen vivo
+  al dueño mediante `origen`/`base`.
+- **Errores:** las librerías nativas validan tipos, formas, rangos y memoria y
+  lanzan excepciones recuperables con `lat_lanzar_error(...)` (capturables con
+  `intentar/atrapar` en C, LLVM y REPL), liberando temporales antes de lanzar.
+- **Hilos:** los hilos trabajadores nativos (p. ej. `matmul` multihilo) solo
+  operan sobre buffers crudos y nunca tocan `LatValor`, el GC ni
+  `lat_lanzar_error`. El servidor HTTP v1 es monohilo.
+
+### Dependencias locales en `latino.yaml`
+
+```yaml
+dependencias:
+  ia:
+    ruta: ../biblioteca/ia
+```
+
+Solo se soportan rutas locales en v1 (las URLs remotas y otras claves se
+rechazan). El manejador resuelve transitivamente, detecta ciclos y añade rutas
+de búsqueda para `incluir "<dep>/<archivo>.lat"`.
+
+### Ejemplos y benchmarks de IA
+
+```powershell
+# Ejecutar ejemplos de IA
+latino ejemplos/ia_mlp.lat --runtime runtime
+latino ejemplos/ia_transformer.lat --runtime runtime
+latino ejemplos/ia_entrenar_transformer.lat --runtime runtime
+latino ejemplos/ia_llama.lat --runtime runtime
+latino ejemplos/http.lat --runtime runtime
+
+# Benchmark matmul 512x512 f32 (1 hilo vs 4 hilos vs automático)
+latino tools/bench_ia11.lat -o bench_ia11.exe --runtime runtime
+.\bench_ia11.exe
+```
+
 ## Ramas y PRs
 
 - Rama principal de desarrollo: `dev`

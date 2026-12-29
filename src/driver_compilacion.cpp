@@ -63,6 +63,35 @@ FuncionDef* buscarFuncionEntrada(Programa& programa) {
 // insertando las sentencias del archivo incluido en el lugar del nodo.
 // Los archivos ya procesados se rastrean con 'visitados' para evitar ciclos.
 // ---------------------------------------------------------------------------
+static const std::vector<std::pair<std::string, std::string>>* g_rutasDeps = nullptr;
+
+static fs::path resolverRutaInclusion(const fs::path& dirBase,
+                                      const std::string& mod) {
+    std::error_code ec;
+    fs::path directa = dirBase / mod;
+    if (fs::is_regular_file(directa, ec)) return directa;
+    if (g_rutasDeps) {
+        for (const auto& dep : *g_rutasDeps) {
+            const std::string& nombre = dep.first;
+            const fs::path dirDep(dep.second);
+            const std::string prefijo = nombre + "/";
+            if (mod.size() > prefijo.size() &&
+                mod.compare(0, prefijo.size(), prefijo) == 0) {
+                const std::string resto = mod.substr(prefijo.size());
+                fs::path c1 = dirDep / resto;
+                if (fs::is_regular_file(c1, ec)) return c1;
+                fs::path c2 = dirDep / "fuente" / resto;
+                if (fs::is_regular_file(c2, ec)) return c2;
+            }
+            fs::path c3 = dirDep / mod;
+            if (fs::is_regular_file(c3, ec)) return c3;
+            fs::path c4 = dirDep / "fuente" / mod;
+            if (fs::is_regular_file(c4, ec)) return c4;
+        }
+    }
+    return directa;
+}
+
 bool procesarInclusionesLatImpl(Programa& programa, const fs::path& dirBase,
                                 std::set<std::string>& visitados) {
     ListaSent nueva;
@@ -83,8 +112,10 @@ bool procesarInclusionesLatImpl(Programa& programa, const fs::path& dirBase,
             continue;
         }
 
-        fs::path ruta = dirBase / mod;
-        std::string rutaStr = ruta.generic_string();
+        fs::path ruta = resolverRutaInclusion(dirBase, mod);
+        std::error_code ecCanon;
+        fs::path rutaNorm = fs::weakly_canonical(ruta, ecCanon);
+        std::string rutaStr = ecCanon ? ruta.generic_string() : rutaNorm.generic_string();
 
         if (visitados.count(rutaStr)) {
             // Inclusión circular o duplicada: ignorar silenciosamente.
@@ -198,7 +229,13 @@ int compilarArchivo(const OpcionesCompilacion& opciones) {
         fs::path dirBase = fs::path(ruta).parent_path();
         std::set<std::string> visitados;
         visitados.insert(fs::absolute(ruta).generic_string());
-        if (!procesarInclusionesLat(*programa, dirBase.generic_string(), visitados))
+        const auto* prevDeps = g_rutasDeps;
+        g_rutasDeps = opciones.rutasDependencias.empty()
+                          ? nullptr
+                          : &opciones.rutasDependencias;
+        bool okInc = procesarInclusionesLat(*programa, dirBase.generic_string(), visitados);
+        g_rutasDeps = prevDeps;
+        if (!okInc)
             return 1;
     }
 

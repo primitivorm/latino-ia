@@ -210,6 +210,7 @@ if(LATINO_LLVM_BACKEND)
     runtime/libs/cadena.c
     runtime/libs/dic.c
     runtime/libs/hilos.c
+    runtime/libs/http.c
     runtime/libs/ia.c
     runtime/libs/lista.c
     runtime/libs/mate.c
@@ -224,6 +225,8 @@ if(LATINO_LLVM_BACKEND)
   endif()
   if(NOT WIN32)
     target_link_libraries(latino_runtime_estatico PUBLIC Threads::Threads)
+  else()
+    target_link_libraries(latino_runtime_estatico PUBLIC ws2_32)
   endif()
   set_target_properties(latino_runtime_estatico PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 endif()
@@ -243,6 +246,7 @@ add_library(latino_runtime STATIC
   runtime/libs/cadena.c
   runtime/libs/dic.c
   runtime/libs/hilos.c
+  runtime/libs/http.c
   runtime/libs/ia.c
   runtime/libs/lista.c
   runtime/libs/mate.c
@@ -257,6 +261,8 @@ if(TARGET latino_blas)
 endif()
 if(NOT WIN32)
   target_link_libraries(latino_runtime PUBLIC Threads::Threads)
+else()
+  target_link_libraries(latino_runtime PUBLIC ws2_32)
 endif()
 
 enable_testing()
