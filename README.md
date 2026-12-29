@@ -705,3 +705,30 @@ cmake --build build-llvm --config Release
 (`CMAKE_TOOLCHAIN_FILE` debe fijarse en la primera configuración de un
 directorio de build — no se puede inyectar en un `build/` ya configurado sin
 LLVM, de ahí el directorio separado `build-llvm`.)
+
+## Infraestructura de IA
+
+El compilador y runtime incluyen infraestructura de IA nativa (`ia`, `binario`,
+`tensor`, `serializacion`, `tokenizador`, `http`) y módulos en Latino bajo
+`biblioteca/ia/` (autodiff, capas, pérdidas, optimizadores, datos, muestreo,
+transformer, entrenamiento, Llama/GGUF y servidor HTTP/1.1 mínimo).
+
+- **Memoria y errores:** `bytes` y `tensor` usan un único bloque registrado en
+  el GC con buffers alineados a 64 bytes y vistas con cadena de propiedad; los
+  errores de validación/E/S/red son recuperables con `intentar/atrapar`.
+- **Hilos:** `matmul` dispone de partición multihilo nativa sobre buffers
+  crudos (sin tocar el GC), configurable con `ia.configurar_hilos(n)`. CBLAS es
+  opcional con `-DLATINO_CON_BLAS=ON`. El servidor HTTP v1 es monohilo.
+- **Dependencias locales:** `latino.yaml` acepta `dependencias.<nombre>.ruta`
+  apuntando a paquetes locales (por ejemplo `biblioteca/ia`).
+
+Ejemplos y benchmark:
+
+```powershell
+latino ejemplos/ia_mlp.lat --runtime runtime
+latino ejemplos/ia_transformer.lat --runtime runtime
+latino ejemplos/ia_entrenar_transformer.lat --runtime runtime
+latino ejemplos/ia_llama.lat --runtime runtime
+latino ejemplos/http.lat --runtime runtime
+latino tools/bench_ia11.lat -o bench_ia11.exe --runtime runtime
+```

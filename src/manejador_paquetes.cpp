@@ -12,8 +12,11 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <set>
 #include <string>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 #include "manifiesto.h"
 
@@ -243,7 +246,96 @@ struct ProyectoResuelto {
     std::string backend;
     bool biblioteca = false;
     AjustesPerfil ajustes;
+    std::vector<std::pair<std::string, std::string>> dependenciasLocales;
 };
+
+// Resuelve transitivamente `dependencias` locales declaradas en `latino.yaml`
+// (PLAN_IA.md, IA11). Detecta rutas inexistentes, manifiestos faltantes o
+// inválidos y ciclos por ruta canónica.
+bool resolverDependenciasLocales(
+    const Manifiesto& manifiesto,
+    std::set<std::string>& enCurso,
+    std::set<std::string>& visitadas,
+    std::vector<std::pair<std::string, std::string>>* salida,
+    std::string* error) {
+    std::error_code ec;
+    const fs::path baseDir = fs::weakly_canonical(fs::path(manifiesto.directorio), ec);
+    const std::string baseCanon = ec ? fs::absolute(fs::path(manifiesto.directorio)).generic_string()
+                                     : baseDir.generic_string();
+    enCurso.insert(baseCanon);
+
+    for (const DependenciaLocal& dep : manifiesto.dependencias) {
+        fs::path rutaDep = fs::path(dep.ruta);
+        if (rutaDep.is_relative()) {
+            rutaDep = fs::path(manifiesto.directorio) / rutaDep;
+        }
+        std::error_code ecDep;
+        fs::path absDep = fs::weakly_canonical(rutaDep, ecDep);
+        if (ecDep || !fs::exists(absDep, ecDep)) {
+            *error = "No existe la dependencia local `" + dep.nombre +
+                     "` en `" + dep.ruta + "` (resuelta desde `" +
+                     manifiesto.directorio + "`).";
+            return false;
+        }
+        fs::path dirDep = absDep;
+        fs::path manifiestoDep;
+        if (fs::is_directory(absDep, ecDep)) {
+            fs::path y1 = absDep / "latino.yaml";
+            fs::path y2 = absDep / "latino.yml";
+            bool hay1 = fs::is_regular_file(y1, ecDep);
+            bool hay2 = fs::is_regular_file(y2, ecDep);
+            if (hay1 && hay2) {
+                *error = "La dependencia local `" + dep.nombre +
+                         "` tiene tanto `latino.yaml` como `latino.yml` en `" +
+                         absDep.generic_string() + "`.";
+                return false;
+            }
+            if (!hay1 && !hay2) {
+                *error = "La dependencia local `" + dep.nombre +
+                         "` no contiene `latino.yaml` en `" +
+                         absDep.generic_string() + "`.";
+                return false;
+            }
+            manifiestoDep = hay1 ? y1 : y2;
+        } else {
+            manifiestoDep = absDep;
+            dirDep = absDep.parent_path();
+        }
+
+        const std::string depCanon = dirDep.generic_string();
+        if (enCurso.count(depCanon)) {
+            *error = "Dependencia local circular detectada involucrando `" +
+                     dep.nombre + "` (`" + depCanon + "`).";
+            return false;
+        }
+
+        if (visitadas.count(depCanon)) continue;
+
+        const ResultadoManifiesto cargado = cargarManifiesto(manifiestoDep.string());
+        if (!cargado.ok) {
+            *error = "Error en el manifiesto de la dependencia local `" +
+                     dep.nombre + "`: " + formatearErrorManifiesto(cargado.error);
+            return false;
+        }
+        if (cargado.manifiesto.paquete.nombre != dep.nombre) {
+            *error = "El nombre de la dependencia `" + dep.nombre +
+                     "` no coincide con `paquete.nombre` (`" +
+                     cargado.manifiesto.paquete.nombre + "`) en `" +
+                     manifiestoDep.generic_string() + "`.";
+            return false;
+        }
+
+        if (!resolverDependenciasLocales(cargado.manifiesto, enCurso, visitadas,
+                                         salida, error)) {
+            return false;
+        }
+        visitadas.insert(depCanon);
+        salida->push_back({dep.nombre, depCanon});
+    }
+
+    enCurso.erase(baseCanon);
+    return true;
+}
 
 // Devuelve 0 si el proyecto quedó resuelto, 1 si falla la E/S y 2 si el
 // manifiesto, el perfil o el backend son inválidos. `permitirBiblioteca` es
@@ -322,6 +414,19 @@ int resolverProyecto(const OpcionesConstruir& opciones,
         opciones.perfil == Perfil::Produccion && ajustes.optimizacion > 0;
     ajustes.aplicarPerfil = true;
     proyecto->ajustes = ajustes;
+
+    if (!proyecto->manifiesto.dependencias.empty()) {
+        std::set<std::string> enCurso;
+        std::set<std::string> visitadas;
+        std::string errorDeps;
+        if (!resolverDependenciasLocales(proyecto->manifiesto, enCurso,
+                                         visitadas,
+                                         &proyecto->dependenciasLocales,
+                                         &errorDeps)) {
+            std::cerr << errorDeps << "\n";
+            return 2;
+        }
+    }
     return 0;
 }
 
@@ -347,6 +452,7 @@ int compilarProyecto(const OpcionesConstruir& opciones,
     compilacion.perfil = proyecto.ajustes;
     compilacion.soloC = proyecto.biblioteca && proyecto.backend == "c";
     compilacion.soloIr = proyecto.biblioteca && proyecto.backend == "llvm";
+    compilacion.rutasDependencias = proyecto.dependenciasLocales;
 
     std::cerr << (proyecto.biblioteca ? "Verificando biblioteca "
                                       : "Compilando ")

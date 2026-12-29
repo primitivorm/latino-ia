@@ -357,6 +357,67 @@ void leerTipoObjetivo(const YamlNodo& objetivo, bool* biblioteca) {
            "`objetivo.tipo` debe ser `binario`/`bin` o `biblioteca`/`lib`");
 }
 
+bool esUrlRemota(const std::string& ruta) {
+    return ruta.rfind("http://", 0) == 0 ||
+           ruta.rfind("https://", 0) == 0 ||
+           ruta.rfind("git://", 0) == 0 ||
+           ruta.rfind("ssh://", 0) == 0;
+}
+
+std::vector<DependenciaLocal> leerDependencias(const YamlNodo& raiz) {
+    std::vector<DependenciaLocal> resultado;
+    const YamlNodo* nodo = yamlBuscar(raiz, "dependencias");
+    if (nodo == nullptr || esMapaVacio(*nodo)) return resultado;
+    if (nodo->tipo != TipoYaml::Mapa) {
+        fallar(*nodo, "`dependencias` debe ser un mapa de dependencias locales");
+    }
+
+    std::unordered_set<std::string> vistas;
+    for (const YamlNodo& entrada : nodo->hijos) {
+        const std::string& nombre = entrada.clave;
+        if (!nombrePaqueteValido(nombre)) {
+            fallar(entrada,
+                   "`dependencias." + nombre +
+                       "` debe cumplir ^[a-z][a-z0-9_-]{0,63}$ y no ser un "
+                       "nombre reservado de Windows");
+        }
+        if (!vistas.insert(nombre).second) {
+            fallar(entrada,
+                   "dependencia duplicada " + entreComillas(nombre));
+        }
+        if (entrada.tipo != TipoYaml::Mapa) {
+            fallar(entrada,
+                   "`dependencias." + nombre +
+                       "` debe ser un mapa con la clave `ruta` (dependencia "
+                       "local)");
+        }
+        const std::string contexto = "dependencias." + nombre;
+        for (const YamlNodo& campo : entrada.hijos) {
+            if (campo.clave != "ruta") {
+                fallar(campo,
+                       "clave no soportada " + entreComillas(campo.clave) +
+                           " en " + entreComillas(contexto) +
+                           ": v1 solo soporta dependencias locales con `ruta`");
+            }
+        }
+        const YamlNodo& rutaNodo = requerido(entrada, "ruta", contexto + ".ruta");
+        std::string ruta = escalar(rutaNodo, contexto + ".ruta");
+        if (ruta.empty() || esNulo(ruta)) {
+            fallar(rutaNodo,
+                   entreComillas(contexto + ".ruta") +
+                       " es obligatorio y no puede estar vacío");
+        }
+        if (esUrlRemota(ruta)) {
+            fallar(rutaNodo,
+                   entreComillas(contexto + ".ruta") +
+                       " no puede ser una URL remota: v1 solo soporta "
+                       "dependencias locales");
+        }
+        resultado.push_back(DependenciaLocal{nombre, std::move(ruta)});
+    }
+    return resultado;
+}
+
 Manifiesto interpretar(const YamlNodo& raiz, const std::string& ruta,
                        const std::string& directorio) {
     if (raiz.tipo != TipoYaml::Mapa) {
@@ -366,15 +427,11 @@ Manifiesto interpretar(const YamlNodo& raiz, const std::string& ruta,
     rechazarClavesDesconocidas(raiz, {"paquete", "objetivo", "perfiles",
                                      "dependencias"},
                                "");
-    if (const YamlNodo* dependencias = yamlBuscar(raiz, "dependencias")) {
-        fallar(*dependencias,
-               "`dependencias` no está soportado en v1: no hay resolución de "
-               "dependencias ni repositorio remoto");
-    }
 
     Manifiesto manifiesto;
     manifiesto.ruta = ruta;
     manifiesto.directorio = directorio;
+    manifiesto.dependencias = leerDependencias(raiz);
 
     // paquete
     const YamlNodo& paquete = requerido(raiz, "paquete");

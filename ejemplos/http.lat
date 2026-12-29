@@ -1,0 +1,26 @@
+# Ejemplo de la librería nativa `http` (PLAN_IA.md, IA11).
+# Prueba parseo y formateo HTTP/1.1 sin abrir sockets (apto para E2E y Valgrind).
+incluir "http"
+
+pet = http.parsear_peticion("POST /generar?modelo=tiny HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\r\n{\"prompt\":\"hola\"}")
+escribir(pet["metodo"])
+escribir(pet["ruta"])
+escribir(pet["consulta"])
+escribir(pet["cabeceras"]["content-type"])
+escribir(pet["cuerpo"])
+
+resp_txt = http.formatear_respuesta(200, "{\"ok\":true}", {"Content-Type": "application/json"})
+resp = http.parsear_respuesta(resp_txt)
+escribir(resp["estado"])
+escribir(resp["razon"])
+escribir(resp["cuerpo"])
+
+#salida:
+#POST
+#/generar
+#modelo=tiny
+#application/json
+#{"prompt":"hola"}
+#200
+#OK
+#{"ok":true}

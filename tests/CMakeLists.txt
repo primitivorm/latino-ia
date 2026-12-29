@@ -1014,3 +1014,28 @@ endif()
 if(LATINO_BLAS_ACTIVA)
   add_suite20(test_blas_e2e)
 endif()
+# PLAN_IA.md (IA11): E2E de librería nativa `http`, servidor JSON en
+# biblioteca/ia/servidor.lat (puerto efímero) y matmul multihilo bit-exacto.
+add_executable(test_http_e2e test_http_e2e.cpp)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/http_c")
+add_test(
+  NAME test_http_e2e
+  COMMAND test_http_e2e
+          $<TARGET_FILE:latino>
+          "${CMAKE_SOURCE_DIR}/runtime"
+          "${CMAKE_CURRENT_BINARY_DIR}/http_c"
+          "${CMAKE_SOURCE_DIR}"
+          c
+)
+if(LATINO_LLVM_BACKEND)
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/http_llvm")
+  add_test(
+    NAME test_http_e2e_llvm
+    COMMAND test_http_e2e
+            $<TARGET_FILE:latino>
+            "${CMAKE_SOURCE_DIR}/runtime"
+            "${CMAKE_CURRENT_BINARY_DIR}/http_llvm"
+            "${CMAKE_SOURCE_DIR}"
+            llvm
+  )
+endif()
