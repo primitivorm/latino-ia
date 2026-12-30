@@ -1,0 +1,616 @@
+// biblioteca/ia/llama.lat — PLAN_IA.md (IA10): inferencia de un modelo
+// Llama leyendo hiperparametros, pesos y vocabulario de un archivo GGUF v3.
+//
+// Arquitectura (pre-norm, estilo Llama):
+//   x = embedding_tokens[ids]                         # sin embedding posicional
+//   por capa:
+//     h = RMSNorm(x, attn_norm)
+//     q = h @ Wq^T, k = h @ Wk^T, v = h @ Wv^T
+//     q = RoPE(q, pos, cabezas), k = RoPE(k, pos, cabezas_kv)
+//     a = atencion_causal_GQA(q, k, v, cache_k, cache_v, pos, cabezas, cabezas_kv)
+//     x = x + a @ Wo^T
+//     h = RMSNorm(x, ffn_norm)
+//     g = silu(h @ Wgate^T) * (h @ Wup^T)             # SwiGLU
+//     x = x + g @ Wdown^T
+//   logits = RMSNorm(x, output_norm)[-1] @ output^T
+//
+// Los pesos se cargan con `serializacion.cargar_gguf` (F32/F16/Q8_0/Q4_0 ya
+// convertidos a tensores f32 row-major). Los bucles pesados viven en la
+// libreria nativa `tensor` (RoPE, atencion GQA con cache KV, RMSNorm, matmul,
+// muestreo); aqui solo se valida y se orquesta. Los errores se lanzan con
+// `lanzar` (capturables con intentar/atrapar).
+//
+// Uso:
+//   incluir "tensor"
+//   incluir "../biblioteca/ia/llama.lat"
+//   modelo = llama_cargar("modelo.gguf")
+//   logits = llama_forward(modelo, [1, 2, 3])          # recalculo completo
+//   logits = llama_forward(modelo, [4], cierto)        # incremental con cache
+//   ids = llama_generar(modelo, [1, 2], 8, 0.8, 5, 0.9, 1.1)
+//   ids = llama_tokenizar(modelo, "hola mundo")
+//   texto = llama_detokenizar(modelo, ids)
+//
+// El tokenizador es un SPM simplificado sobre el vocabulario GGUF
+// (`tokenizer.ggml.tokens`): reemplaza los espacios ASCII por '▁', elige en
+// cada posicion el token de texto mas largo que coincide y, si no hay
+// coincidencia, emite el token byte `<0xHH>` del primer byte. La
+// detokenizacion reemplaza '▁' por espacio, expande los tokens byte y valida
+// el UTF-8 resultante.
+
+incluir "tensor"
+incluir "mate"
+incluir "dic"
+incluir "lista"
+incluir "cadena"
+incluir "binario"
+incluir "serializacion"
+
+// --- Utilidades internas --------------------------------------------------
+
+funcion _llama_entero_positivo(v)
+    si tipo(v) != "numero"
+        retornar falso
+    fin
+    si mate.es_finito(v) == falso
+        retornar falso
+    fin
+    si mate.truncar(v) != v
+        retornar falso
+    fin
+    retornar v >= 1
+fin
+
+funcion _llama_entero_no_negativo(v)
+    si tipo(v) != "numero"
+        retornar falso
+    fin
+    si mate.es_finito(v) == falso
+        retornar falso
+    fin
+    si mate.truncar(v) != v
+        retornar falso
+    fin
+    retornar v >= 0
+fin
+
+funcion _llama_meta_entero_positivo(meta, clave, contexto)
+    si dic.contiene(meta, clave) == falso
+        lanzar contexto .. ": falta el metadato '" .. clave .. "'"
+    fin
+    v = meta[clave]
+    si _llama_entero_positivo(v) == falso
+        lanzar contexto .. ": el metadato '" .. clave .. "' debe ser un entero positivo"
+    fin
+    retornar v
+fin
+
+funcion _llama_meta_id_token(v, vocab, clave, contexto)
+    si _llama_entero_no_negativo(v) == falso
+        lanzar contexto .. ": '" .. clave .. "' debe ser un entero no negativo"
+    fin
+    si v >= vocab
+        lanzar contexto .. ": '" .. clave .. "' fuera del vocabulario"
+    fin
+    retornar v
+fin
+
+funcion _llama_misma_forma(a, b)
+    si a.longitud() != b.longitud()
+        retornar falso
+    fin
+    desde (i = 0; i < a.longitud(); i++)
+        si a[i] != b[i]
+            retornar falso
+        fin
+    fin
+    retornar cierto
+fin
+
+funcion _llama_tensor_requerido(tensores, nombre, forma, contexto)
+    si dic.contiene(tensores, nombre) == falso
+        lanzar contexto .. ": falta el tensor '" .. nombre .. "'"
+    fin
+    t = tensores[nombre]
+    si tipo(t) != "tensor"
+        lanzar contexto .. ": '" .. nombre .. "' no es un tensor"
+    fin
+    si tensor.tipo(t) != "f32"
+        lanzar contexto .. ": el tensor '" .. nombre .. "' debe ser f32 tras la carga"
+    fin
+    si _llama_misma_forma(tensor.forma(t), forma) == falso
+        lanzar contexto .. ": forma incompatible en '" .. nombre .. "'"
+    fin
+    retornar t
+fin
+
+funcion _llama_longitud(tokens, contexto)
+    si tipo(tokens) == "lista"
+        retornar tokens.longitud()
+    fin
+    si tipo(tokens) == "tensor"
+        forma = tensor.forma(tokens)
+        si forma.longitud() != 1
+            lanzar contexto .. ": tokens debe ser un tensor 1-D"
+        fin
+        retornar forma[0]
+    fin
+    lanzar contexto .. ": tokens debe ser una lista o un tensor 1-D"
+    retornar 0
+fin
+
+funcion _llama_copiar_tokens(tokens, vocab, contexto)
+    salida = []
+    si tipo(tokens) == "lista"
+        desde (i = 0; i < tokens.longitud(); i++)
+            x = tokens[i]
+            si _llama_entero_no_negativo(x) == falso || x >= vocab
+                lanzar contexto .. ": token invalido en la posicion " .. i
+            fin
+            lista.agregar(salida, x)
+        fin
+        retornar salida
+    fin
+    si tipo(tokens) == "tensor"
+        forma = tensor.forma(tokens)
+        si forma.longitud() != 1
+            lanzar contexto .. ": tokens debe ser una lista o un tensor 1-D"
+        fin
+        plano = tensor.a_lista(tokens)
+        desde (i = 0; i < plano.longitud(); i++)
+            x = plano[i]
+            si _llama_entero_no_negativo(x) == falso || x >= vocab
+                lanzar contexto .. ": token invalido en la posicion " .. i
+            fin
+            lista.agregar(salida, x)
+        fin
+        retornar salida
+    fin
+    lanzar contexto .. ": tokens debe ser una lista o un tensor 1-D"
+    retornar []
+fin
+
+funcion _llama_crear_cache(config)
+    caches = []
+    desde (i = 0; i < config["capas"]; i++)
+        lista.agregar(caches, {"k": tensor.ceros([config["longitud_maxima"], config["dimension_kv"]], "f32"), "v": tensor.ceros([config["longitud_maxima"], config["dimension_kv"]], "f32")})
+    fin
+    retornar caches
+fin
+
+// --- Tokenizer (SPM simplificado desde el vocabulario GGUF) ---------------
+
+funcion _llama_hex_digito(c)
+    digitos = "0123456789abcdefABCDEF"
+    pos = cadena.encontrar(digitos, c)
+    si pos < 0
+        retornar -1
+    fin
+    si pos < 16
+        retornar pos
+    fin
+    retornar pos - 6
+fin
+
+// Devuelve el byte 0..255 si `tok` es un token byte `<0xHH>`, o -1.
+funcion _llama_byte_token(tok)
+    si cadena.longitud(tok) != 6
+        retornar -1
+    fin
+    si cadena.subcadena(tok, 0, 3) != "<0x"
+        retornar -1
+    fin
+    si cadena.subcadena(tok, 5, 6) != ">"
+        retornar -1
+    fin
+    h1 = _llama_hex_digito(cadena.subcadena(tok, 3, 4))
+    h2 = _llama_hex_digito(cadena.subcadena(tok, 4, 5))
+    si h1 < 0 || h2 < 0
+        retornar -1
+    fin
+    retornar h1 * 16 + h2
+fin
+
+funcion _llama_preparar_tokenizador(meta, vocab, contexto)
+    si dic.contiene(meta, "tokenizer.ggml.tokens") == falso
+        lanzar contexto .. ": falta el metadato 'tokenizer.ggml.tokens'"
+    fin
+    tokens = meta["tokenizer.ggml.tokens"]
+    si tipo(tokens) != "lista"
+        lanzar contexto .. ": 'tokenizer.ggml.tokens' debe ser una lista"
+    fin
+    si tokens.longitud() != vocab
+        lanzar contexto .. ": 'tokenizer.ggml.tokens' tiene " .. tokens.longitud() .. " tokens y se esperaban " .. vocab
+    fin
+    buckets = []
+    byte_ids = []
+    desde (i = 0; i < 256; i++)
+        lista.agregar(buckets, [])
+        lista.agregar(byte_ids, -1)
+    fin
+    bytes_salida = []
+    desde (idx = 0; idx < vocab; idx++)
+        tok = tokens[idx]
+        si tipo(tok) != "cadena"
+            lanzar contexto .. ": el token " .. idx .. " no es una cadena"
+        fin
+        b_byte = _llama_byte_token(tok)
+        si b_byte >= 0
+            si byte_ids[b_byte] < 0
+                byte_ids[b_byte] = idx
+            fin
+            lista.agregar(bytes_salida, [b_byte])
+        sino
+            bs = cadena.bytes(tok)
+            lista.agregar(bytes_salida, cadena.bytes(cadena.reemplazar(tok, "▁", " ")))
+            si bs.longitud() > 0
+                lista.agregar(buckets[bs[0]], [bs.longitud(), idx, bs])
+            fin
+        fin
+    fin
+    retornar {"tokens": tokens, "buckets": buckets, "byte_ids": byte_ids, "bytes_salida": bytes_salida}
+fin
+
+funcion _llama_bytes_iguales_en(seq, inicio, objetivo)
+    si inicio + objetivo.longitud() > seq.longitud()
+        retornar falso
+    fin
+    desde (j = 0; j < objetivo.longitud(); j++)
+        si seq[inicio + j] != objetivo[j]
+            retornar falso
+        fin
+    fin
+    retornar cierto
+fin
+
+// --- API publica ----------------------------------------------------------
+
+// Carga un modelo GGUF v3 con arquitectura "llama", valida hiperparametros,
+// tensores y vocabulario, y devuelve el diccionario del modelo listo para
+// `llama_forward`/`llama_generar`/`llama_tokenizar`.
+funcion llama_cargar(ruta)
+    contexto = "llama_cargar"
+    gguf = serializacion.cargar_gguf(ruta)
+    si dic.contiene(gguf, "metadatos") == falso || dic.contiene(gguf, "tensores") == falso
+        lanzar contexto .. ": resultado GGUF incompleto"
+    fin
+    meta = gguf["metadatos"]
+    tensores = gguf["tensores"]
+    si tipo(meta) != "dic" || tipo(tensores) != "dic"
+        lanzar contexto .. ": metadatos y tensores deben ser diccionarios"
+    fin
+
+    si dic.contiene(meta, "general.architecture") == falso
+        lanzar contexto .. ": falta el metadato 'general.architecture'"
+    fin
+    arquitectura = meta["general.architecture"]
+    si tipo(arquitectura) != "cadena" || arquitectura != "llama"
+        lanzar contexto .. ": arquitectura no soportada (se esperaba 'llama')"
+    fin
+
+    v = _llama_meta_entero_positivo(meta, "llama.vocab_size", contexto)
+    d = _llama_meta_entero_positivo(meta, "llama.embedding_length", contexto)
+    capas = _llama_meta_entero_positivo(meta, "llama.block_count", contexto)
+    cabezas = _llama_meta_entero_positivo(meta, "llama.attention.head_count", contexto)
+    oculta = _llama_meta_entero_positivo(meta, "llama.feed_forward_length", contexto)
+    lmax = _llama_meta_entero_positivo(meta, "llama.context_length", contexto)
+
+    cabezas_kv = cabezas
+    si dic.contiene(meta, "llama.attention.head_count_kv")
+        cabezas_kv = _llama_meta_entero_positivo(meta, "llama.attention.head_count_kv", contexto)
+    fin
+
+    si d % cabezas != 0
+        lanzar contexto .. ": dimension debe ser divisible entre cabezas"
+    fin
+    si cabezas % cabezas_kv != 0
+        lanzar contexto .. ": cabezas debe ser multiplo de cabezas_kv"
+    fin
+    hd = d / cabezas
+    dkv = cabezas_kv * hd
+
+    eps = 0.00001
+    si dic.contiene(meta, "llama.attention.layer_norm_rms_epsilon")
+        eps = meta["llama.attention.layer_norm_rms_epsilon"]
+    osi dic.contiene(meta, "llama.attention.layer_norm_epsilon")
+        eps = meta["llama.attention.layer_norm_epsilon"]
+    fin
+    si tipo(eps) != "numero" || mate.es_finito(eps) == falso || eps <= 0
+        lanzar contexto .. ": el epsilon de RMSNorm debe ser un numero finito > 0"
+    fin
+
+    n_rot = hd
+    si dic.contiene(meta, "llama.rope.dimension_count")
+        n_rot = _llama_meta_entero_positivo(meta, "llama.rope.dimension_count", contexto)
+    fin
+    si n_rot < 2 || n_rot > hd || n_rot % 2 != 0
+        lanzar contexto .. ": rope.dimension_count debe ser par y estar entre 2 y dimension/cabezas"
+    fin
+
+    base_rope = 10000.0
+    si dic.contiene(meta, "llama.rope.freq_base")
+        base_rope = meta["llama.rope.freq_base"]
+    fin
+    si tipo(base_rope) != "numero" || mate.es_finito(base_rope) == falso || base_rope <= 0
+        lanzar contexto .. ": rope.freq_base debe ser un numero finito > 0"
+    fin
+
+    bos = nulo
+    si dic.contiene(meta, "llama.bos_token_id")
+        bos = _llama_meta_id_token(meta["llama.bos_token_id"], v, "llama.bos_token_id", contexto)
+    osi dic.contiene(meta, "tokenizer.ggml.bos_token_id")
+        bos = _llama_meta_id_token(meta["tokenizer.ggml.bos_token_id"], v, "tokenizer.ggml.bos_token_id", contexto)
+    fin
+    eos = nulo
+    si dic.contiene(meta, "llama.eos_token_id")
+        eos = _llama_meta_id_token(meta["llama.eos_token_id"], v, "llama.eos_token_id", contexto)
+    osi dic.contiene(meta, "tokenizer.ggml.eos_token_id")
+        eos = _llama_meta_id_token(meta["tokenizer.ggml.eos_token_id"], v, "tokenizer.ggml.eos_token_id", contexto)
+    fin
+
+    pesos = {}
+    pesos["token_embd.weight"] = _llama_tensor_requerido(tensores, "token_embd.weight", [v, d], contexto)
+    pesos["output_norm.weight"] = _llama_tensor_requerido(tensores, "output_norm.weight", [d], contexto)
+    si dic.contiene(tensores, "output.weight")
+        pesos["output.weight"] = _llama_tensor_requerido(tensores, "output.weight", [v, d], contexto)
+    sino
+        // Cabeza de salida atada al embedding de tokens (estandar en Llama).
+        pesos["output.weight"] = pesos["token_embd.weight"]
+    fin
+
+    desde (capa = 0; capa < capas; capa++)
+        pref = "blk." .. capa .. "."
+        pesos[pref .. "attn_norm.weight"] = _llama_tensor_requerido(tensores, pref .. "attn_norm.weight", [d], contexto)
+        pesos[pref .. "ffn_norm.weight"] = _llama_tensor_requerido(tensores, pref .. "ffn_norm.weight", [d], contexto)
+        pesos[pref .. "attn_q.weight"] = _llama_tensor_requerido(tensores, pref .. "attn_q.weight", [d, d], contexto)
+        pesos[pref .. "attn_k.weight"] = _llama_tensor_requerido(tensores, pref .. "attn_k.weight", [dkv, d], contexto)
+        pesos[pref .. "attn_v.weight"] = _llama_tensor_requerido(tensores, pref .. "attn_v.weight", [dkv, d], contexto)
+        pesos[pref .. "attn_output.weight"] = _llama_tensor_requerido(tensores, pref .. "attn_output.weight", [d, d], contexto)
+        pesos[pref .. "ffn_gate.weight"] = _llama_tensor_requerido(tensores, pref .. "ffn_gate.weight", [oculta, d], contexto)
+        pesos[pref .. "ffn_up.weight"] = _llama_tensor_requerido(tensores, pref .. "ffn_up.weight", [oculta, d], contexto)
+        pesos[pref .. "ffn_down.weight"] = _llama_tensor_requerido(tensores, pref .. "ffn_down.weight", [d, oculta], contexto)
+    fin
+
+    tokenizador = _llama_preparar_tokenizador(meta, v, contexto)
+
+    config = {
+        "arquitectura": "llama",
+        "vocabulario": v,
+        "dimension": d,
+        "cabezas": cabezas,
+        "cabezas_kv": cabezas_kv,
+        "dimension_cabeza": hd,
+        "dimension_kv": dkv,
+        "capas": capas,
+        "oculta": oculta,
+        "longitud_maxima": lmax,
+        "eps": eps,
+        "n_rot": n_rot,
+        "base_rope": base_rope,
+        "bos": bos,
+        "eos": eos
+    }
+    cuantizacion = {}
+    si dic.contiene(gguf, "cuantizacion")
+        cuantizacion = gguf["cuantizacion"]
+    fin
+    retornar {"config": config, "pesos": pesos, "cache": _llama_crear_cache(config), "posicion": 0, "tokenizador": tokenizador, "cuantizacion": cuantizacion}
+fin
+
+// Vacia la cache KV y la posicion del modelo (sin tocar pesos ni vocabulario).
+funcion llama_reiniciar_cache(modelo)
+    si tipo(modelo) != "dic" || dic.contiene(modelo, "config") == falso
+        lanzar "llama_reiniciar_cache: modelo invalido"
+    fin
+    modelo["cache"] = _llama_crear_cache(modelo["config"])
+    modelo["posicion"] = 0
+    retornar modelo
+fin
+
+// Ejecuta el modelo sobre `tokens` (lista o tensor 1-D de ids) y devuelve los
+// logits [V] del ultimo token.
+//   usar_cache = cierto: continua desde `modelo.posicion` usando y
+//     actualizando la cache KV del modelo y avanza la posicion.
+//   usar_cache = falso: recalcula la secuencia completa desde la posicion 0
+//     con una cache local, sin modificar la del modelo ni su posicion.
+funcion llama_forward(modelo, tokens, usar_cache = falso)
+    si tipo(modelo) != "dic" || dic.contiene(modelo, "config") == falso || dic.contiene(modelo, "pesos") == falso
+        lanzar "llama_forward: modelo invalido"
+    fin
+    config = modelo["config"]
+    pesos = modelo["pesos"]
+    d = config["dimension"]
+    lmax = config["longitud_maxima"]
+    n_capas = config["capas"]
+    h = config["cabezas"]
+    hkv = config["cabezas_kv"]
+    dkv = config["dimension_kv"]
+    v = config["vocabulario"]
+    eps = config["eps"]
+    n_rot = config["n_rot"]
+    base_rope = config["base_rope"]
+    largo = _llama_longitud(tokens, "llama_forward")
+    si largo < 1
+        lanzar "llama_forward: tokens no puede estar vacio"
+    fin
+
+    si usar_cache
+        pos = modelo["posicion"]
+        caches = modelo["cache"]
+        si tipo(pos) != "numero" || pos < 0 || mate.truncar(pos) != pos
+            lanzar "llama_forward: posicion del modelo invalida"
+        fin
+        si tipo(caches) != "lista" || caches.longitud() != n_capas
+            lanzar "llama_forward: la cache del modelo no coincide con las capas"
+        fin
+    sino
+        pos = 0
+        caches = []
+        desde (i = 0; i < n_capas; i++)
+            lista.agregar(caches, {"k": tensor.ceros([lmax, dkv], "f32"), "v": tensor.ceros([lmax, dkv], "f32")})
+        fin
+    fin
+    si pos + largo > lmax
+        lanzar "llama_forward: posicion + longitud supera longitud_maxima"
+    fin
+
+    x = tensor.embedding(pesos["token_embd.weight"], tokens)
+    desde (capa = 0; capa < n_capas; capa++)
+        pref = "blk." .. capa .. "."
+        xn = tensor.rmsnorm(x, pesos[pref .. "attn_norm.weight"], eps)
+        q = tensor.matmul(xn, tensor.transponer(pesos[pref .. "attn_q.weight"]))
+        k = tensor.matmul(xn, tensor.transponer(pesos[pref .. "attn_k.weight"]))
+        vv = tensor.matmul(xn, tensor.transponer(pesos[pref .. "attn_v.weight"]))
+        q = tensor.rope(q, pos, h, n_rot, base_rope)
+        k = tensor.rope(k, pos, hkv, n_rot, base_rope)
+        atencion = tensor.atencion_causal_gqa_cache(q, k, vv, caches[capa]["k"], caches[capa]["v"], pos, h, hkv)
+        atencion = tensor.matmul(atencion, tensor.transponer(pesos[pref .. "attn_output.weight"]))
+        x = tensor.sumar(x, atencion)
+
+        xn2 = tensor.rmsnorm(x, pesos[pref .. "ffn_norm.weight"], eps)
+        gate = tensor.matmul(xn2, tensor.transponer(pesos[pref .. "ffn_gate.weight"]))
+        up = tensor.matmul(xn2, tensor.transponer(pesos[pref .. "ffn_up.weight"]))
+        silu = tensor.multiplicar(gate, tensor.sigmoide(gate))
+        g = tensor.multiplicar(silu, up)
+        down = tensor.matmul(g, tensor.transponer(pesos[pref .. "ffn_down.weight"]))
+        x = tensor.sumar(x, down)
+    fin
+
+    x = tensor.rmsnorm(x, pesos["output_norm.weight"], eps)
+    ultima = tensor.rebanar(x, 0, largo - 1, largo)
+    logits2d = tensor.matmul(ultima, tensor.transponer(pesos["output.weight"]))
+    logits = tensor.remodelar(logits2d, [v])
+    si usar_cache
+        modelo["posicion"] = pos + largo
+    fin
+    retornar logits
+fin
+
+// Genera hasta `max_nuevos` tokens a continuacion de `tokens` y devuelve la
+// secuencia completa (prompt + generados). La generacion parte de una cache
+// KV vacia del modelo, usa la cache incrementalmente y se detiene al agotar
+// `max_nuevos` o al alcanzar `longitud_maxima`. El muestreo se delega en
+// `tensor.muestrear` (temperatura 0 = avaricioso tras penalizacion; con
+// temperatura > 0 consume el RNG de `ia`, reproducible con `ia.semilla`).
+funcion llama_generar(modelo, tokens, max_nuevos, temperatura = 0.0, top_k = 0, top_p = 1.0, penalizacion = 1.0)
+    si tipo(modelo) != "dic" || dic.contiene(modelo, "config") == falso || dic.contiene(modelo, "pesos") == falso
+        lanzar "llama_generar: modelo invalido"
+    fin
+    config = modelo["config"]
+    lmax = config["longitud_maxima"]
+    v = config["vocabulario"]
+    si _llama_entero_no_negativo(max_nuevos) == falso
+        lanzar "llama_generar: max_nuevos debe ser un entero no negativo"
+    fin
+    si tipo(temperatura) != "numero" || mate.es_finito(temperatura) == falso || temperatura < 0
+        lanzar "llama_generar: temperatura debe ser un numero finito >= 0"
+    fin
+    si _llama_entero_no_negativo(top_k) == falso
+        lanzar "llama_generar: top_k debe ser un entero >= 0"
+    fin
+    si tipo(top_p) != "numero" || mate.es_finito(top_p) == falso || top_p <= 0 || top_p > 1.0
+        lanzar "llama_generar: top_p debe estar en (0, 1]"
+    fin
+    si tipo(penalizacion) != "numero" || mate.es_finito(penalizacion) == falso || penalizacion <= 0
+        lanzar "llama_generar: penalizacion debe ser un numero finito > 0"
+    fin
+
+    secuencia = _llama_copiar_tokens(tokens, v, "llama_generar")
+    largo = secuencia.longitud()
+    si largo < 1
+        lanzar "llama_generar: tokens no puede estar vacio"
+    fin
+    si largo > lmax
+        lanzar "llama_generar: la secuencia inicial supera longitud_maxima"
+    fin
+
+    modelo["cache"] = _llama_crear_cache(config)
+    modelo["posicion"] = 0
+    logits = llama_forward(modelo, secuencia, cierto)
+    generados = 0
+    mientras generados < max_nuevos && secuencia.longitud() < lmax
+        siguiente = tensor.muestrear(logits, temperatura, top_k, top_p, penalizacion, secuencia)
+        si _llama_entero_no_negativo(siguiente) == falso || siguiente >= v
+            lanzar "llama_generar: el muestreo devolvio un token invalido"
+        fin
+        lista.agregar(secuencia, siguiente)
+        generados = generados + 1
+        si generados < max_nuevos && secuencia.longitud() < lmax
+            logits = llama_forward(modelo, [siguiente], cierto)
+        fin
+    fin
+    retornar secuencia
+fin
+
+// Tokeniza `texto` (cadena UTF-8) con el vocabulario GGUF del modelo y
+// devuelve una lista de ids. Los espacios ASCII se normalizan a '▁'; el orden
+// de preferencia es el token de texto mas largo que coincide en cada posicion
+// y, si no hay ninguno, el token byte `<0xHH>` del primer byte.
+funcion llama_tokenizar(modelo, texto)
+    si tipo(modelo) != "dic" || dic.contiene(modelo, "tokenizador") == falso
+        lanzar "llama_tokenizar: modelo invalido"
+    fin
+    si tipo(texto) != "cadena"
+        lanzar "llama_tokenizar: texto debe ser una cadena"
+    fin
+    tok = modelo["tokenizador"]
+    normalizado = cadena.reemplazar(texto, " ", "▁")
+    bytes_txt = cadena.bytes(normalizado)
+    n = bytes_txt.longitud()
+    ids = []
+    i = 0
+    mientras i < n
+        b0 = bytes_txt[i]
+        bucket = tok["buckets"][b0]
+        mejor_id = -1
+        mejor_len = 0
+        desde (k = 0; k < bucket.longitud(); k++)
+            entrada = bucket[k]
+            largo = entrada[0]
+            si largo > mejor_len && i + largo <= n
+                si _llama_bytes_iguales_en(bytes_txt, i, entrada[2])
+                    mejor_id = entrada[1]
+                    mejor_len = largo
+                fin
+            fin
+        fin
+        si mejor_id >= 0
+            lista.agregar(ids, mejor_id)
+            i = i + mejor_len
+        sino
+            id_byte = tok["byte_ids"][b0]
+            si id_byte < 0
+                lanzar "llama_tokenizar: no hay token byte para el byte " .. b0
+            fin
+            lista.agregar(ids, id_byte)
+            i = i + 1
+        fin
+    fin
+    retornar ids
+fin
+
+// Convierte una lista (o tensor 1-D) de ids en texto UTF-8. Reemplaza '▁' por
+// espacio, expande los tokens byte y valida el UTF-8 resultante.
+funcion llama_detokenizar(modelo, ids)
+    si tipo(modelo) != "dic" || dic.contiene(modelo, "config") == falso || dic.contiene(modelo, "tokenizador") == falso
+        lanzar "llama_detokenizar: modelo invalido"
+    fin
+    v = modelo["config"]["vocabulario"]
+    tok = modelo["tokenizador"]
+    lista_ids = _llama_copiar_tokens(ids, v, "llama_detokenizar")
+    salida = []
+    desde (i = 0; i < lista_ids.longitud(); i++)
+        bs = tok["bytes_salida"][lista_ids[i]]
+        desde (j = 0; j < bs.longitud(); j++)
+            lista.agregar(salida, bs[j])
+        fin
+    fin
+    n = salida.longitud()
+    si n == 0
+        retornar ""
+    fin
+    buf = binario.crear(n)
+    desde (i = 0; i < n; i++)
+        binario.escribir_u8(buf, i, salida[i])
+    fin
+    retornar binario.a_cadena(buf, 0, n)
+fin

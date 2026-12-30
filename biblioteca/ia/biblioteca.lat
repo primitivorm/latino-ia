@@ -1,0 +1,12 @@
+# biblioteca/ia/biblioteca.lat — punto de entrada del paquete local `ia` (PLAN_IA.md, IA11).
+
+incluir "autodif.lat"
+incluir "capas.lat"
+incluir "perdidas.lat"
+incluir "optimizadores.lat"
+incluir "datos.lat"
+incluir "muestreo.lat"
+incluir "transformer.lat"
+incluir "entrenamiento.lat"
+incluir "llama.lat"
+incluir "servidor.lat"

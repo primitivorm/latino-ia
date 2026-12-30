@@ -1,0 +1,40 @@
+# PLAN_IA.md (IA3) - tensores nativos: creacion, vistas, broadcasting y matmul.
+incluir "tensor"
+
+a = tensor.desde_lista([[1, 2, 3], [4, 5, 6]], "f64")
+escribir(a)
+v = tensor.transponer(a)
+escribir(v)
+escribir(tensor.leer(a, [1, 2]))
+escribir(tensor.leer(v, [0, 1]))
+escribir(tensor.es_contiguo(v))
+
+sesgo = tensor.desde_lista([10, 20, 30], "f64")
+s = tensor.sumar(a, sesgo)
+escribir(tensor.leer(s, [0, 0]))
+escribir(tensor.leer(s, [1, 2]))
+
+b = tensor.desde_lista([[7, 8], [9, 10], [11, 12]], "f64")
+c = tensor.matmul(a, b)
+escribir(tensor.forma(c))
+escribir(tensor.suma_total(c))
+escribir(tensor.maximo(c))
+
+f = tensor.ceros([2, 2], "f32")
+tensor.escribir(f, [1, 1], 7.5)
+escribir(tensor.leer(f, [1, 1]))
+escribir(tipo(f))
+
+#salida:
+# <tensor f64 [2, 3]>
+# <tensor f64 [3, 2]>
+# 6
+# 4
+# falso
+# 11
+# 36
+# [2, 2]
+# 415
+# 154
+# 7.5
+# tensor

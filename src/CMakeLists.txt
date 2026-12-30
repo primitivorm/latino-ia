@@ -42,6 +42,10 @@ target_include_directories(latino PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../include
   ${CMAKE_CURRENT_BINARY_DIR})
 
+# PLAN_IA.md (IA4): si el build enlaza CBLAS dinámico, la DLL debe estar
+# junto a latino.exe para que el cargador de Windows la resuelva.
+latino_copiar_dll_blas(latino)
+
 # Backend LLVM (ver input/PLAN_LLVM.md). Solo se agrega si el CMakeLists raíz
 # encontró una instalación de LLVM 17.x compatible (LATINO_LLVM_BACKEND).
 if(LATINO_LLVM_BACKEND)

@@ -25,4 +25,14 @@
 // si el build no tiene el backend LLVM habilitado.
 #define LATINO_RUNTIME_ABI_LL "@LATINO_RUNTIME_ABI_LL@"
 
+// PLAN_IA.md (IA4): CBLAS opcional. LATINO_BLAS_ACTIVA es 1 si el build se
+// configuró con -DLATINO_CON_BLAS=ON y encontró cblas.h + biblioteca; 0 en
+// caso contrario (el driver no agrega flags ni dependencias externas).
+#define LATINO_BLAS_ACTIVA @LATINO_BLAS_ACTIVA@
+#define LATINO_BLAS_INCLUDE_DIR "@LATINO_BLAS_INCLUDE_DIR@"
+#define LATINO_BLAS_LIBRARY "@LATINO_BLAS_LIBRARY@"
+#define LATINO_BLAS_LIB_DIR "@LATINO_BLAS_LIB_DIR@"
+#define LATINO_BLAS_NOMBRE_ENLACE "@LATINO_BLAS_NOMBRE_ENLACE@"
+#define LATINO_BLAS_DLL "@LATINO_BLAS_DLL@"
+
 #endif  // LATINO_CONFIG_H

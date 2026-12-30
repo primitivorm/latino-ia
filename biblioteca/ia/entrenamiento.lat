@@ -1,0 +1,397 @@
+// biblioteca/ia/entrenamiento.lat — PLAN_IA.md (IA9): entrenamiento de punta a
+// punta de un transformer decoder pequeno (IA8) con autodiferenciacion (IA6),
+// datos y tokenizador (IA7) y checkpoints reanudables (IA5).
+//
+// Uso:
+//   incluir "tensor"
+//   incluir "../biblioteca/ia/entrenamiento.lat"
+//   sesion = entrenamiento_preparar("corpus.txt", config, semilla)
+//   inicial = entrenamiento_validar(sesion["modelo"], sesion["parametros"], sesion["validacion"])
+//   entrenamiento_epoca(sesion["modelo"], sesion["parametros"], sesion["entrenamiento"], sesion["opciones"], 0)
+//   entrenamiento_guardar(sesion["modelo"], "modelo.ckpt", sesion["opciones"])
+//
+// El estado del optimizador (momento de SGD) se guarda como tensores adicionales
+// bajo claves "__opt.m.<nombre>" en el mismo checkpoint LATCKPT; el resto del
+// estado escalar (semilla, epoca, paso, hiperparametros) viaja en `estado.extra`.
+// No se usan bucles por elemento en Latino: cada operación delega en `tensor`.
+
+incluir "tensor"
+incluir "ia"
+incluir "mate"
+incluir "dic"
+incluir "lista"
+incluir "binario"
+incluir "tokenizador"
+incluir "serializacion"
+incluir "autodif.lat"
+incluir "datos.lat"
+incluir "transformer.lat"
+incluir "muestreo.lat"
+
+// --- Inicialización determinista --------------------------------------------
+
+funcion _ent_aleatorio_escalado(forma, dt, escala)
+    crudo = tensor.restar(tensor.aleatorio(forma, dt), 0.5)
+    retornar tensor.multiplicar_escalar(crudo, escala)
+fin
+
+funcion entrenamiento_inicializar(config, semilla)
+    c = _transformer_config(config)
+    ia.semilla(semilla)
+    v = c["vocabulario"]
+    d = c["dimension"]
+    f = c["oculta"]
+    lmax = c["longitud_maxima"]
+    dt = c["tipo"]
+    escala = 0.4 / mate.raiz(d)
+    pesos = {}
+    pesos["embedding.tokens"] = _ent_aleatorio_escalado([v, d], dt, escala)
+    pesos["embedding.posicion"] = _ent_aleatorio_escalado([lmax, d], dt, escala * 0.5)
+    desde (i = 0; i < c["capas"]; i++)
+        pref = "capas." .. i .. "."
+        pesos[pref .. "norm1.peso"] = tensor.unos([d], dt)
+        pesos[pref .. "norm1.sesgo"] = tensor.ceros([d], dt)
+        pesos[pref .. "atencion.q"] = _ent_aleatorio_escalado([d, d], dt, escala)
+        pesos[pref .. "atencion.k"] = _ent_aleatorio_escalado([d, d], dt, escala)
+        pesos[pref .. "atencion.v"] = _ent_aleatorio_escalado([d, d], dt, escala)
+        pesos[pref .. "atencion.o"] = _ent_aleatorio_escalado([d, d], dt, escala)
+        pesos[pref .. "norm2.peso"] = tensor.unos([d], dt)
+        pesos[pref .. "norm2.sesgo"] = tensor.ceros([d], dt)
+        pesos[pref .. "mlp.w1"] = _ent_aleatorio_escalado([d, f], dt, escala)
+        pesos[pref .. "mlp.w2"] = _ent_aleatorio_escalado([f, d], dt, escala)
+    fin
+    pesos["final.norm.peso"] = tensor.unos([d], dt)
+    pesos["final.norm.sesgo"] = tensor.ceros([d], dt)
+    pesos["cabeza.peso"] = _ent_aleatorio_escalado([d, v], dt, escala)
+    retornar {
+        "config": c,
+        "pesos": pesos,
+        "cache": _transformer_crear_cache(c),
+        "posicion": 0
+    }
+fin
+
+// Crea las variables de autodif que apuntan a los tensores de `modelo.pesos`.
+// Las claves "__opt.*" se excluyen: son estado del optimizador, no parámetros.
+funcion entrenamiento_parametros(modelo)
+    variables = {}
+    lista_parametros = []
+    claves = dic.llaves(modelo["pesos"])
+    desde (i = 0; i < claves.longitud(); i++)
+        clave = claves[i]
+        si clave[0] == "_"
+            continuar
+        fin
+        variable_ad = crear_variable(modelo["pesos"][clave])
+        variables[clave] = variable_ad
+        lista.agregar(lista_parametros, {"clave": clave, "variable": variable_ad})
+    fin
+    retornar {"variables": variables, "lista": lista_parametros}
+fin
+
+// --- Forward diferenciable --------------------------------------------------
+
+funcion _ent_normalizar_ad(x, variables, prefijo, config)
+    eps = config["eps"]
+    peso = variables[prefijo .. ".peso"]
+    si config["normalizacion"] == "rmsnorm"
+        retornar rmsnorm_ad(x, peso, eps)
+    fin
+    y = normalizacion(x, eps)
+    y = multiplicar_b(y, peso)
+    retornar sumar_b(y, variables[prefijo .. ".sesgo"])
+fin
+
+funcion _ent_activar_ad(h, nombre)
+    si nombre == "sigmoide"
+        retornar sigmoide(h)
+    fin
+    si nombre == "tanh"
+        retornar tanh(h)
+    fin
+    retornar relu(h)
+fin
+
+// Calcula la pérdida de entropía cruzada sobre TODAS las posiciones de la
+// secuencia. `tokens` es una lista de ids y `objetivos` un tensor 1-D i32 [L].
+funcion entrenamiento_forward(modelo, parametros, tokens, objetivos)
+    config = modelo["config"]
+    variables = parametros["variables"]
+    d = config["dimension"]
+    lmax = config["longitud_maxima"]
+    n_capas = config["capas"]
+    h = config["cabezas"]
+    longitud = tokens.longitud()
+    si longitud < 1 || longitud > lmax
+        lanzar "entrenamiento_forward: longitud de secuencia fuera de rango"
+    fin
+
+    x = embedding_ad(variables["embedding.tokens"], tokens)
+    pos = rebanar_filas_ad(variables["embedding.posicion"], 0, longitud)
+    x = sumar_b(x, pos)
+
+    desde (capa = 0; capa < n_capas; capa++)
+        pref = "capas." .. capa .. "."
+        norm1 = _ent_normalizar_ad(x, variables, pref .. "norm1", config)
+        q = matmul(norm1, variables[pref .. "atencion.q"])
+        k = matmul(norm1, variables[pref .. "atencion.k"])
+        val = matmul(norm1, variables[pref .. "atencion.v"])
+        atencion = atencion_causal_ad(q, k, val, h, longitud)
+        atencion = matmul(atencion, variables[pref .. "atencion.o"])
+        x = sumar_b(x, atencion)
+
+        norm2 = _ent_normalizar_ad(x, variables, pref .. "norm2", config)
+        oculta = matmul(norm2, variables[pref .. "mlp.w1"])
+        oculta = _ent_activar_ad(oculta, config["activacion"])
+        mlp = matmul(oculta, variables[pref .. "mlp.w2"])
+        x = sumar_b(x, mlp)
+    fin
+
+    xn = _ent_normalizar_ad(x, variables, "final.norm", config)
+    logits = matmul(xn, variables["cabeza.peso"])
+    probabilidades = softmax(logits)
+    objetivo_var = crear_variable(objetivos, falso)
+    perdida = entropia_cruzada_autodif(probabilidades, objetivo_var)
+    retornar {"perdida": perdida, "logits": logits, "probabilidades": probabilidades}
+fin
+
+// --- Paso de optimización (SGD con momento opcional, vectorizado) ----------
+
+funcion _ent_paso_sgd(modelo, parametros, tasa, momento)
+    lista_p = parametros["lista"]
+    desde (i = 0; i < lista_p.longitud(); i++)
+        item = lista_p[i]
+        clave = item["clave"]
+        p = item["variable"]
+        si p["gradiente"] == nulo
+            continuar
+        fin
+        si momento > 0
+            m_clave = "__opt.m." .. clave
+            si dic.contiene(modelo["pesos"], m_clave) == falso
+                modelo["pesos"][m_clave] = tensor.ceros(
+                    tensor.forma(p["valor"]), tensor.tipo(p["valor"]))
+            fin
+            m = tensor.sumar(
+                tensor.multiplicar_escalar(modelo["pesos"][m_clave], momento),
+                p["gradiente"])
+            modelo["pesos"][m_clave] = m
+            delta = tensor.multiplicar_escalar(m, tasa)
+        sino
+            delta = tensor.multiplicar_escalar(p["gradiente"], tasa)
+        fin
+        actualizado = tensor.restar(p["valor"], delta)
+        modelo["pesos"][clave] = actualizado
+        p["valor"] = actualizado
+        p["gradiente"] = nulo
+    fin
+fin
+
+funcion _ent_fila_tokens(lote, fila)
+    tokens = []
+    desde (j = 0; j < lote["longitud"]; j++)
+        lista.agregar(tokens, tensor.leer(lote["x"], [fila, j]))
+    fin
+    retornar tokens
+fin
+
+funcion _ent_fila_objetivos(lote, fila)
+    retornar tensor.remodelar(
+        tensor.rebanar(lote["y"], 0, fila, fila + 1), [lote["longitud"]])
+fin
+
+funcion entrenamiento_paso(modelo, parametros, lote, tasa, momento = 0)
+    tokens = _ent_fila_tokens(lote, 0)
+    objetivos = _ent_fila_objetivos(lote, 0)
+    salida = entrenamiento_forward(modelo, parametros, tokens, objetivos)
+    valor = _ad_gradiente_escalar(salida["perdida"]["valor"])
+    retropropagar(salida["perdida"])
+    _ent_paso_sgd(modelo, parametros, tasa, momento)
+    retornar valor
+fin
+
+funcion entrenamiento_perdida(modelo, parametros, lote)
+    tokens = _ent_fila_tokens(lote, 0)
+    objetivos = _ent_fila_objetivos(lote, 0)
+    salida = entrenamiento_forward(modelo, parametros, tokens, objetivos)
+    retornar _ad_gradiente_escalar(salida["perdida"]["valor"])
+fin
+
+funcion entrenamiento_validar(modelo, parametros, conjunto)
+    total = 0
+    n = conjunto["n"]
+    desde (i = 0; i < n; i++)
+        lote = datos_lote(conjunto, [i])
+        total = total + entrenamiento_perdida(modelo, parametros, lote)
+    fin
+    retornar total / n
+fin
+
+funcion entrenamiento_epoca(modelo, parametros, conjunto, opciones, epoca)
+    orden = datos_permutacion(conjunto["n"], opciones["semilla"] + epoca * 7919)
+    total = 0
+    desde (i = 0; i < conjunto["n"]; i++)
+        lote = datos_lote(conjunto, [orden[i]])
+        total = total + entrenamiento_paso(
+            modelo, parametros, lote, opciones["tasa"], opciones["momento"])
+    fin
+    opciones["paso"] = opciones["paso"] + conjunto["n"]
+    opciones["epoca"] = epoca + 1
+    retornar total / conjunto["n"]
+fin
+
+// --- Generación -------------------------------------------------------------
+
+// Decodifica `ids` como texto UTF-8 valido. Una secuencia generada por el
+// modelo puede terminar a mitad de un caracter multibyte o combinar bytes
+// crudos sin formar UTF-8; en ese caso devuelve el prefijo valido mas largo.
+funcion _entrenamiento_decodificar_ids(tok, ids)
+    texto = ""
+    intentar
+        texto = tokenizador.decodificar(tok, ids)
+    atrapar (e)
+        largo = ids.longitud() - 1
+        mientras largo > 0
+            prefijo = lista.rebanada(ids, 0, largo)
+            intentar
+                texto = tokenizador.decodificar(tok, prefijo)
+                romper
+            atrapar (e2)
+                largo = largo - 1
+            fin
+        fin
+    fin
+    retornar texto
+fin
+
+// Genera `cantidad` ids a partir de `inicio` (lista de ids) con el modelo
+// cargado/entrenado. Devuelve {"ids": lista, "texto": cadena}.
+funcion entrenamiento_generar(modelo, tok, inicio, cantidad, semilla = 0, temperatura = 0)
+    config = modelo["config"]
+    lmax = config["longitud_maxima"]
+    ids = []
+    desde (i = 0; i < inicio.longitud(); i++)
+        lista.agregar(ids, inicio[i])
+    fin
+    ia.semilla(semilla)
+    desde (paso = 0; paso < cantidad; paso++)
+        contexto = ids
+        si contexto.longitud() > lmax
+            contexto = lista.rebanada(contexto, contexto.longitud() - lmax, contexto.longitud())
+        fin
+        logits = transformer_forward(modelo, contexto)
+        siguiente = avaricioso(logits)
+        si temperatura > 0
+            siguiente = muestrear(logits, temperatura)
+        fin
+        lista.agregar(ids, siguiente)
+    fin
+    retornar {"ids": ids, "texto": _entrenamiento_decodificar_ids(tok, ids)}
+fin
+
+// --- Checkpoint reanudable --------------------------------------------------
+
+funcion entrenamiento_guardar(modelo, ruta, opciones)
+    si tipo(modelo) != "dic" || dic.contiene(modelo, "pesos") == falso
+        lanzar "entrenamiento_guardar: modelo invalido"
+    fin
+    // `estado.extra` solo admite valores JSON (no tensores); el optimizador
+    // viaja en `modelo.pesos` bajo claves "__opt.*".
+    estado = {
+        "config": modelo["config"],
+        "semilla": opciones["semilla"],
+        "vocabulario_tokenizador": opciones["vocabulario_tokenizador"],
+        "tasa": opciones["tasa"],
+        "momento": opciones["momento"],
+        "epoca": opciones["epoca"],
+        "paso": opciones["paso"]
+    }
+    transformer_guardar_checkpoint(modelo, ruta, estado)
+fin
+
+funcion entrenamiento_cargar(ruta)
+    ckpt = serializacion.cargar_checkpoint(ruta)
+    estado = ckpt["estado"]
+    si tipo(estado) != "dic" || dic.contiene(estado, "config") == falso
+        lanzar "entrenamiento_cargar: el checkpoint no contiene estado.config"
+    fin
+    modelo = transformer_crear(estado["config"])
+    tensores = ckpt["tensores"]
+    claves = dic.llaves(tensores)
+    desde (i = 0; i < claves.longitud(); i++)
+        modelo["pesos"][claves[i]] = tensores[claves[i]]
+    fin
+    extra = nulo
+    si dic.contiene(estado, "extra")
+        extra = estado["extra"]
+    fin
+    retornar {"modelo": modelo, "extra": extra}
+fin
+
+// --- Preparación de corpus, tokenizador, ventanas y modelo ------------------
+
+funcion entrenamiento_opciones(semilla, tasa = 0.1, momento = 0, vocabulario_tokenizador = 256)
+    retornar {
+        "semilla": semilla,
+        "tasa": tasa,
+        "momento": momento,
+        "epoca": 0,
+        "paso": 0,
+        "vocabulario_tokenizador": vocabulario_tokenizador
+    }
+fin
+
+funcion entrenamiento_preparar(ruta_corpus, config, semilla, tasa = 0.1, momento = 0)
+    cfg = _transformer_config(dic.copiar(config))
+    texto = datos_leer_corpus(ruta_corpus)
+    v_objetivo = cfg["vocabulario"]
+    tok = tokenizador.entrenar(texto, v_objetivo)
+    v_efectivo = tokenizador.vocabulario(tok)
+    cfg["vocabulario"] = v_efectivo
+    ids = datos_tokenizar(tok, texto)
+    ds = datos_ventanas(ids, cfg["longitud_maxima"])
+    partes = datos_dividir(ds, 0.8, semilla)
+    modelo = entrenamiento_inicializar(cfg, semilla)
+    parametros = entrenamiento_parametros(modelo)
+    opciones = entrenamiento_opciones(semilla, tasa, momento, v_objetivo)
+    retornar {
+        "tok": tok,
+        "modelo": modelo,
+        "parametros": parametros,
+        "opciones": opciones,
+        "entrenamiento": partes["entrenamiento"],
+        "validacion": partes["validacion"],
+        "ruta_corpus": ruta_corpus
+    }
+fin
+
+funcion entrenamiento_reanudar(ruta_checkpoint, ruta_corpus)
+    cargado = entrenamiento_cargar(ruta_checkpoint)
+    extra = cargado["extra"]
+    si extra == nulo || tipo(extra) != "dic"
+        lanzar "entrenamiento_reanudar: el checkpoint no contiene estado.extra"
+    fin
+    modelo = cargado["modelo"]
+    config = modelo["config"]
+    texto = datos_leer_corpus(ruta_corpus)
+    v_objetivo = config["vocabulario"]
+    si dic.contiene(extra, "vocabulario_tokenizador")
+        v_objetivo = extra["vocabulario_tokenizador"]
+    fin
+    tok = tokenizador.entrenar(texto, v_objetivo)
+    si tokenizador.vocabulario(tok) != config["vocabulario"]
+        lanzar "entrenamiento_reanudar: el corpus no coincide con el checkpoint"
+    fin
+    ids = datos_tokenizar(tok, texto)
+    ds = datos_ventanas(ids, config["longitud_maxima"])
+    partes = datos_dividir(ds, 0.8, extra["semilla"])
+    retornar {
+        "tok": tok,
+        "modelo": modelo,
+        "parametros": entrenamiento_parametros(modelo),
+        "opciones": extra,
+        "entrenamiento": partes["entrenamiento"],
+        "validacion": partes["validacion"],
+        "ruta_corpus": ruta_corpus
+    }
+fin

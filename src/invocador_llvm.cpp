@@ -162,6 +162,8 @@ int compilarLLVMAEjecutable(llvm::Module& modulo, const std::string& salidaExe,
     opcionesC.runtimeDir = opciones.runtimeDir;
     opcionesC.perfil = opciones.perfil;
     opcionesC.bibliotecasEnlazar = opciones.bibliotecasEnlazar;  // PLAN_FFI.md (F6)
+    opcionesC.cargaSelectivaLibrerias = opciones.cargaSelectivaLibrerias;  // PLAN_IA.md (IA4)
+    opcionesC.libreriasUsadas = opciones.libreriasUsadas;
     return compilarAEjecutable(rutaObj.string(), salidaExe, opcionesC);
 }
 

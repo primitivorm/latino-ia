@@ -47,6 +47,7 @@ TipoAnotado Parser::mapearNombreTipo(const std::string& s) {
 // enteros fijos y el puntero opaco) — ver tabla de tipos en PLAN_FFI.md.
 bool Parser::mapearNombreTipoFFI(const std::string& s, TipoFFI& out) {
     if (s == "numero")     { out = TipoFFI::Numero;    return true; }
+    if (s == "real32")     { out = TipoFFI::Real32;    return true; }
     if (s == "cadena")     { out = TipoFFI::Cadena;    return true; }
     if (s == "logico")     { out = TipoFFI::Logico;    return true; }
     if (s == "nulo")       { out = TipoFFI::Nulo;      return true; }

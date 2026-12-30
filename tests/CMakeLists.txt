@@ -280,6 +280,188 @@ target_include_directories(test_runtime_memoria PRIVATE
   ${CMAKE_SOURCE_DIR}/runtime/libs)
 add_test(NAME test_runtime_memoria COMMAND test_runtime_memoria)
 
+# PLAN_IA.md (IA1): helpers de la base de IA del runtime (validacion de
+# tamanios, multiplicacion con desbordamiento, memoria alineada a 64 bytes,
+# registro de bloques nuevos y errores capturables de una libreria nativa).
+add_executable(test_runtime_ia_base
+  test_runtime_ia_base.cpp
+  ${CMAKE_SOURCE_DIR}/runtime/latino.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/cadena.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/dic.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/ia.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/lista.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/mate.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/paquete.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/sis.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/archivo.c
+)
+target_include_directories(test_runtime_ia_base PRIVATE
+  ${CMAKE_SOURCE_DIR}/runtime
+  ${CMAKE_SOURCE_DIR}/runtime/libs)
+add_test(NAME test_runtime_ia_base COMMAND test_runtime_ia_base)
+
+# PLAN_IA.md (IA2): librería nativa `binario` (LatBytes, little-endian,
+# archivos binarios, mmap, rebanadas/vistas y errores capturables).
+add_executable(test_lib_binario
+  test_lib_binario.cpp
+  ${CMAKE_SOURCE_DIR}/runtime/latino.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/archivo.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/binario.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/cadena.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/dic.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/lista.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/mate.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/paquete.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/sis.c
+)
+target_include_directories(test_lib_binario PRIVATE
+  ${CMAKE_SOURCE_DIR}/runtime
+  ${CMAKE_SOURCE_DIR}/runtime/libs)
+add_test(NAME test_lib_binario COMMAND test_lib_binario)
+
+# PLAN_IA.md (IA3): tipo nativo LatTensor en el runtime (GC, vistas, tipo,
+# acadena compacto) y librería nativa `tensor` + RNG de `ia`.
+add_executable(test_runtime_tensor
+  test_runtime_tensor.cpp
+  ${CMAKE_SOURCE_DIR}/runtime/latino.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/archivo.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/cadena.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/dic.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/ia.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/lista.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/mate.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/paquete.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/sis.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/tensor.c
+)
+target_include_directories(test_runtime_tensor PRIVATE
+  ${CMAKE_SOURCE_DIR}/runtime
+  ${CMAKE_SOURCE_DIR}/runtime/libs)
+add_test(NAME test_runtime_tensor COMMAND test_runtime_tensor)
+
+add_executable(test_lib_tensor
+  test_lib_tensor.cpp
+  ${CMAKE_SOURCE_DIR}/runtime/latino.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/archivo.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/cadena.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/dic.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/ia.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/lista.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/mate.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/paquete.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/sis.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/tensor.c
+)
+target_include_directories(test_lib_tensor PRIVATE
+  ${CMAKE_SOURCE_DIR}/runtime
+  ${CMAKE_SOURCE_DIR}/runtime/libs)
+add_test(NAME test_lib_tensor COMMAND test_lib_tensor)
+
+# PLAN_IA.md (IA4): si el build enlaza CBLAS, las suites que compilan
+# tensor.c directamente deben heredar el define/include/enlace, y la DLL de
+# BLAS debe quedar junto al ejecutable de prueba (Windows).
+if(TARGET latino_blas)
+  target_link_libraries(test_runtime_tensor PRIVATE latino_blas)
+  target_link_libraries(test_lib_tensor PRIVATE latino_blas)
+  latino_copiar_dll_blas(test_runtime_tensor)
+  latino_copiar_dll_blas(test_lib_tensor)
+endif()
+
+# PLAN_IA.md (IA5): librería nativa `serializacion` (safetensors, metadatos,
+# checkpoints JSON+binario, fixture versionado y errores capturables).
+add_executable(test_lib_serializacion
+  test_lib_serializacion.cpp
+  ${CMAKE_SOURCE_DIR}/runtime/latino.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/archivo.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/cadena.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/dic.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/ia.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/lista.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/mate.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/paquete.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/serializacion.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/sis.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/tensor.c
+)
+target_include_directories(test_lib_serializacion PRIVATE
+  ${CMAKE_SOURCE_DIR}/runtime
+  ${CMAKE_SOURCE_DIR}/runtime/libs)
+if(TARGET latino_blas)
+  target_link_libraries(test_lib_serializacion PRIVATE latino_blas)
+  latino_copiar_dll_blas(test_lib_serializacion)
+endif()
+add_test(NAME test_lib_serializacion
+         COMMAND test_lib_serializacion "${CMAKE_SOURCE_DIR}/ejemplos/datos")
+
+# PLAN_IA.md (IA7): librería nativa `tokenizador` (BPE byte-level entrenable,
+# serialización LTOK versionada, tokens especiales, round-trip con NUL).
+add_executable(test_lib_tokenizador
+  test_lib_tokenizador.cpp
+  ${CMAKE_SOURCE_DIR}/runtime/latino.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/archivo.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/binario.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/cadena.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/dic.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/ia.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/lista.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/mate.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/paquete.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/sis.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/tensor.c
+  ${CMAKE_SOURCE_DIR}/runtime/libs/tokenizador.c
+)
+target_include_directories(test_lib_tokenizador PRIVATE
+  ${CMAKE_SOURCE_DIR}/runtime
+  ${CMAKE_SOURCE_DIR}/runtime/libs)
+if(TARGET latino_blas)
+  target_link_libraries(test_lib_tokenizador PRIVATE latino_blas)
+  latino_copiar_dll_blas(test_lib_tokenizador)
+endif()
+add_test(NAME test_lib_tokenizador
+         COMMAND test_lib_tokenizador
+                 "${CMAKE_SOURCE_DIR}/ejemplos/datos"
+                 "${CMAKE_CURRENT_BINARY_DIR}")
+
+# PLAN_IA.md (IA4): registro centralizado de librerías nativas y carga
+# selectiva de runtime/libs/*.c (seleccionarFuentesRuntime).
+add_executable(test_librerias_nativas
+  test_librerias_nativas.cpp
+  ${CMAKE_SOURCE_DIR}/src/invocador_c.cpp
+  ${CMAKE_SOURCE_DIR}/src/banderas_compilacion.cpp
+)
+target_include_directories(test_librerias_nativas PRIVATE
+  ${CMAKE_SOURCE_DIR}/include
+  ${CMAKE_BINARY_DIR}/src
+)
+add_test(NAME test_librerias_nativas COMMAND test_librerias_nativas
+         "${CMAKE_SOURCE_DIR}/runtime")
+
+# PLAN_IA.md (IA4): E2E de carga selectiva con el binario real (sabotea
+# tensor.c y comprueba que hola.lat no lo compila). Variantes C y LLVM.
+add_executable(test_carga_selectiva_e2e test_carga_selectiva_e2e.cpp)
+target_include_directories(test_carga_selectiva_e2e PRIVATE
+  ${CMAKE_SOURCE_DIR}/tests)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/carga_selectiva_c")
+add_test(
+  NAME test_carga_selectiva_e2e
+  COMMAND test_carga_selectiva_e2e
+          $<TARGET_FILE:latino>
+          "${CMAKE_SOURCE_DIR}/runtime"
+          "${CMAKE_CURRENT_BINARY_DIR}/carga_selectiva_c"
+          c
+)
+if(LATINO_LLVM_BACKEND)
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/carga_selectiva_llvm")
+  add_test(
+    NAME test_carga_selectiva_e2e_llvm
+    COMMAND test_carga_selectiva_e2e
+            $<TARGET_FILE:latino>
+            "${CMAKE_SOURCE_DIR}/runtime"
+            "${CMAKE_CURRENT_BINARY_DIR}/carga_selectiva_llvm"
+            llvm
+  )
+endif()
+
 # Barrera de recuperacion de errores fatales (PLAN_REPL.md, R0).
 add_executable(test_runtime_repl
   test_runtime_repl.cpp
@@ -398,6 +580,7 @@ if(LATINO_LLVM_BACKEND)
               "$<TARGET_FILE_DIR:test_sesion_jit>"
       COMMENT "R2: copiando latino_runtime_estatico junto a test_sesion_jit.exe")
   endif()
+  latino_copiar_dll_blas(test_sesion_jit)
   add_test(NAME test_sesion_jit COMMAND test_sesion_jit)
 
   # Orquestador de sesion REPL (PLAN_REPL.md, R4).
@@ -452,6 +635,7 @@ if(LATINO_LLVM_BACKEND)
               "$<TARGET_FILE_DIR:test_repl>"
       COMMENT "R4: copiando latino_runtime_estatico junto a test_repl.exe")
   endif()
+  latino_copiar_dll_blas(test_repl)
   add_test(NAME test_repl COMMAND test_repl)
 
   # Front-end interactivo y no interactivo del REPL (PLAN_REPL.md, R5):
@@ -464,6 +648,7 @@ if(LATINO_LLVM_BACKEND)
     COMMAND test_repl_e2e
             $<TARGET_FILE:latino>
             "${CMAKE_CURRENT_BINARY_DIR}/repl_e2e"
+            "${CMAKE_SOURCE_DIR}"
   )
 endif()
 
@@ -690,3 +875,167 @@ add_suite20(test_modulos_multi)
 add_suite20(test_poo_e2e)
 add_suite20(test_genericos_e2e)
 add_suite20(test_ffi_e2e)
+add_suite20(test_ia_base_e2e)
+add_suite20(test_lib_binario_e2e)
+add_suite20(test_tensor_e2e)
+# PLAN_IA.md (IA5): E2E de `serializacion` contra el fixture versionado en
+# ejemplos/datos/ y casos de round-trip/corrupción en ambos backends.
+add_executable(test_serializacion_e2e test_serializacion_e2e.cpp)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/serializacion_c")
+add_test(
+  NAME test_serializacion_e2e
+  COMMAND test_serializacion_e2e
+          $<TARGET_FILE:latino>
+          "${CMAKE_SOURCE_DIR}/runtime"
+          "${CMAKE_CURRENT_BINARY_DIR}/serializacion_c"
+          "${CMAKE_SOURCE_DIR}/ejemplos/datos"
+          c
+)
+if(LATINO_LLVM_BACKEND)
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/serializacion_llvm")
+  add_test(
+    NAME test_serializacion_e2e_llvm
+    COMMAND test_serializacion_e2e
+            $<TARGET_FILE:latino>
+            "${CMAKE_SOURCE_DIR}/runtime"
+            "${CMAKE_CURRENT_BINARY_DIR}/serializacion_llvm"
+            "${CMAKE_SOURCE_DIR}/ejemplos/datos"
+            llvm
+  )
+endif()
+# PLAN_IA.md (IA7): E2E del tokenizer nativo y datasets Latina con el corpus
+# versionado, lotes, barajado, división y errores capturables.
+add_executable(test_ia_datos_e2e test_ia_datos_e2e.cpp)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ia_datos_c")
+add_test(
+  NAME test_ia_datos_e2e
+  COMMAND test_ia_datos_e2e
+          $<TARGET_FILE:latino>
+          "${CMAKE_SOURCE_DIR}/runtime"
+          "${CMAKE_CURRENT_BINARY_DIR}/ia_datos_c"
+          "${CMAKE_SOURCE_DIR}/ejemplos/datos"
+          c
+)
+if(LATINO_LLVM_BACKEND)
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ia_datos_llvm")
+  add_test(
+    NAME test_ia_datos_e2e_llvm
+    COMMAND test_ia_datos_e2e
+            $<TARGET_FILE:latino>
+            "${CMAKE_SOURCE_DIR}/runtime"
+            "${CMAKE_CURRENT_BINARY_DIR}/ia_datos_llvm"
+            "${CMAKE_SOURCE_DIR}/ejemplos/datos"
+            llvm
+  )
+endif()
+# PLAN_IA.md (IA8): E2E del transformer propio y el muestreo contra el
+# fixture versionado (logits/IDs de referencia offline), cache KV vs
+# recalculo completo, round-trip de checkpoint y errores capturables.
+add_executable(test_ia_transformer_e2e test_ia_transformer_e2e.cpp)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ia_transformer_c")
+add_test(
+  NAME test_ia_transformer_e2e
+  COMMAND test_ia_transformer_e2e
+          $<TARGET_FILE:latino>
+          "${CMAKE_SOURCE_DIR}/runtime"
+          "${CMAKE_CURRENT_BINARY_DIR}/ia_transformer_c"
+          "${CMAKE_SOURCE_DIR}/ejemplos/datos"
+          c
+)
+if(LATINO_LLVM_BACKEND)
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ia_transformer_llvm")
+  add_test(
+    NAME test_ia_transformer_e2e_llvm
+    COMMAND test_ia_transformer_e2e
+            $<TARGET_FILE:latino>
+            "${CMAKE_SOURCE_DIR}/runtime"
+            "${CMAKE_CURRENT_BINARY_DIR}/ia_transformer_llvm"
+            "${CMAKE_SOURCE_DIR}/ejemplos/datos"
+            llvm
+  )
+endif()
+# PLAN_IA.md (IA9): E2E del entrenamiento de un transformer pequeno (Gate
+# G3): perdida reproducible > final, checkpoint reanudable con estado del
+# optimizador, generacion no vacia/determinista y gradientes por diferencias
+# finitas.
+add_executable(test_ia_entrenamiento_e2e test_ia_entrenamiento_e2e.cpp)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ia_entrenamiento_c")
+add_test(
+  NAME test_ia_entrenamiento_e2e
+  COMMAND test_ia_entrenamiento_e2e
+          $<TARGET_FILE:latino>
+          "${CMAKE_SOURCE_DIR}/runtime"
+          "${CMAKE_CURRENT_BINARY_DIR}/ia_entrenamiento_c"
+          "${CMAKE_SOURCE_DIR}/ejemplos/datos"
+          c
+)
+if(LATINO_LLVM_BACKEND)
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ia_entrenamiento_llvm")
+  add_test(
+    NAME test_ia_entrenamiento_e2e_llvm
+    COMMAND test_ia_entrenamiento_e2e
+            $<TARGET_FILE:latino>
+            "${CMAKE_SOURCE_DIR}/runtime"
+            "${CMAKE_CURRENT_BINARY_DIR}/ia_entrenamiento_llvm"
+            "${CMAKE_SOURCE_DIR}/ejemplos/datos"
+            llvm
+  )
+endif()
+# PLAN_IA.md (IA10): inferencia Llama desde GGUF v3 (Gate G4): fixture
+# diminuto versionado (llama_tiny.gguf), logits/generacion contra
+# llama_ref.txt, cache KV incremental, tokenizador SPM simplificado,
+# muestreo reproducible con ia.semilla y errores capturables.
+add_executable(test_ia_llama_e2e test_ia_llama_e2e.cpp)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ia_llama_c")
+add_test(
+  NAME test_ia_llama_e2e
+  COMMAND test_ia_llama_e2e
+          $<TARGET_FILE:latino>
+          "${CMAKE_SOURCE_DIR}/runtime"
+          "${CMAKE_CURRENT_BINARY_DIR}/ia_llama_c"
+          "${CMAKE_SOURCE_DIR}/ejemplos/datos"
+          c
+)
+if(LATINO_LLVM_BACKEND)
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/ia_llama_llvm")
+  add_test(
+    NAME test_ia_llama_e2e_llvm
+    COMMAND test_ia_llama_e2e
+            $<TARGET_FILE:latino>
+            "${CMAKE_SOURCE_DIR}/runtime"
+            "${CMAKE_CURRENT_BINARY_DIR}/ia_llama_llvm"
+            "${CMAKE_SOURCE_DIR}/ejemplos/datos"
+            llvm
+  )
+endif()
+# PLAN_IA.md (IA4): con CBLAS activo, FFI directa a cblas_sgemm/dgemm/sdot
+# con "externo enlazar" en ambos backends (los símbolos existen solo si el
+# build se configuró con LATINO_CON_BLAS=ON).
+if(LATINO_BLAS_ACTIVA)
+  add_suite20(test_blas_e2e)
+endif()
+# PLAN_IA.md (IA11): E2E de librería nativa `http`, servidor JSON en
+# biblioteca/ia/servidor.lat (puerto efímero) y matmul multihilo bit-exacto.
+add_executable(test_http_e2e test_http_e2e.cpp)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/http_c")
+add_test(
+  NAME test_http_e2e
+  COMMAND test_http_e2e
+          $<TARGET_FILE:latino>
+          "${CMAKE_SOURCE_DIR}/runtime"
+          "${CMAKE_CURRENT_BINARY_DIR}/http_c"
+          "${CMAKE_SOURCE_DIR}"
+          c
+)
+if(LATINO_LLVM_BACKEND)
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/http_llvm")
+  add_test(
+    NAME test_http_e2e_llvm
+    COMMAND test_http_e2e
+            $<TARGET_FILE:latino>
+            "${CMAKE_SOURCE_DIR}/runtime"
+            "${CMAKE_CURRENT_BINARY_DIR}/http_llvm"
+            "${CMAKE_SOURCE_DIR}"
+            llvm
+  )
+endif()

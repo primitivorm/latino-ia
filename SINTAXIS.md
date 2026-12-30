@@ -1157,6 +1157,7 @@ nunca se exponen los tipos C ambiguos por plataforma (`int`, `long`,
 
 | Tipo | Tipo C | Nota |
 |---|---|---|
+| `real32` | `float` | precisión simple; al volver a Latino se guarda como `double` |
 | `entero8` / `16` / `32` / `64` | `int8_t` … `int64_t` | con signo |
 | `natural8` / `16` / `32` / `64` | `uint8_t` … `uint64_t` | sin signo |
 | `puntero` | `void*` | opaco: no se indexa ni se lee desde Latino |
@@ -1188,6 +1189,14 @@ fin
 ciclo de vida de un `puntero` es responsabilidad del programador: Latino
 no tiene un destructor determinístico para él (misma responsabilidad que
 deja `unsafe` en Rust).
+
+Las librerías nativas exponen la dirección de sus buffers como `puntero`
+para pasarla a FFI: `binario.direccion(b)` (primer byte, o inicio de una
+vista) y `tensor.direccion(t)` (primer elemento según el tipo del tensor,
+base + desplazamiento en elementos para una vista). Solo son válidos dentro
+de un bloque `inseguro` y mientras el objeto (o su dueño, si es una vista)
+siga vivo; conservar o usar el `puntero` después de liberar o reasignar el
+objeto produce un puntero colgante, como en C.
 
 ### Palabras reservadas nuevas
 

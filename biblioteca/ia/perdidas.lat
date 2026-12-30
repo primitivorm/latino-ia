@@ -1,0 +1,10 @@
+incluir "tensor"
+incluir "autodif.lat"
+
+funcion error_cuadratico_medio(prediccion, objetivo)
+    retornar error_cuadratico_medio_autodif(prediccion, objetivo)
+fin
+
+funcion entropia_cruzada(probabilidades, objetivos)
+    retornar entropia_cruzada_autodif(probabilidades, objetivos)
+fin

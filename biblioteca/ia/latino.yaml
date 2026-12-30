@@ -1,0 +1,10 @@
+# Manifiesto del paquete reutilizable de IA (PLAN_IA.md, IA11).
+paquete:
+  nombre: ia
+  version: 0.1.0
+  descripcion: Modulos de IA en Latino (autodif, capas, entrenamiento, transformer, llama, servidor)
+  licencia: MIT
+
+objetivo:
+  tipo: biblioteca
+  entrada: biblioteca.lat

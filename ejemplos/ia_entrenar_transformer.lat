@@ -1,0 +1,103 @@
+# PLAN_IA.md (IA9) - entrenamiento de punta a punta de un transformer pequeno:
+# corpus versionado, tokenizador IA7, modelo IA8, autodif IA6, evaluacion en
+# validacion, checkpoint reanudable y generacion de una secuencia.
+incluir "tensor"
+incluir "ia"
+incluir "archivo"
+incluir "../biblioteca/ia/entrenamiento.lat"
+
+# El corpus vive versionado en ejemplos/datos/corpus_ia9.txt; se busca relativo
+# al directorio de trabajo para funcionar desde la raiz, build/ o build/tests/.
+funcion _ejemplo_buscar_corpus()
+    candidatos = [
+        "ejemplos/datos/corpus_ia9.txt",
+        "../ejemplos/datos/corpus_ia9.txt",
+        "../../ejemplos/datos/corpus_ia9.txt",
+        "../../../ejemplos/datos/corpus_ia9.txt",
+        "datos/corpus_ia9.txt"
+    ]
+    desde (i = 0; i < candidatos.longitud(); i++)
+        si archivo.existe(candidatos[i])
+            retornar candidatos[i]
+        fin
+    fin
+    lanzar "ia_entrenar_transformer: no se encontro ejemplos/datos/corpus_ia9.txt"
+fin
+
+ruta_corpus = _ejemplo_buscar_corpus()
+config = {
+    "vocabulario": 300,
+    "dimension": 8,
+    "cabezas": 2,
+    "capas": 1,
+    "oculta": 16,
+    "longitud_maxima": 6,
+    "normalizacion": "rmsnorm",
+    "activacion": "tanh",
+    "tipo": "f32"
+}
+
+# 1. Preparacion determinista (misma semilla => mismo estado inicial).
+sesion = entrenamiento_preparar(ruta_corpus, config, 1234, 0.2)
+inicial = entrenamiento_validar(sesion["modelo"], sesion["parametros"], sesion["validacion"])
+sesion_b = entrenamiento_preparar(ruta_corpus, config, 1234, 0.2)
+inicial_b = entrenamiento_validar(sesion_b["modelo"], sesion_b["parametros"], sesion_b["validacion"])
+escribir("vocabulario=" .. tokenizador.vocabulario(sesion["tok"]))
+escribir("reproducible_inicial=" .. (inicial == inicial_b))
+
+# 2. Entrenamiento: la perdida de validacion debe bajar (Gate G3).
+perdida0_a = entrenamiento_epoca(sesion["modelo"], sesion["parametros"], sesion["entrenamiento"], sesion["opciones"], 0)
+perdida0_b = entrenamiento_epoca(sesion_b["modelo"], sesion_b["parametros"], sesion_b["entrenamiento"], sesion_b["opciones"], 0)
+desde (ep = 1; ep < 3; ep++)
+    entrenamiento_epoca(sesion["modelo"], sesion["parametros"], sesion["entrenamiento"], sesion["opciones"], ep)
+fin
+final_val = entrenamiento_validar(sesion["modelo"], sesion["parametros"], sesion["validacion"])
+escribir("entrenamiento_determinista=" .. (perdida0_a == perdida0_b))
+escribir("perdida_disminuye=" .. (inicial > final_val))
+
+# 3. Checkpoint reanudable con la misma semilla y estado del optimizador.
+ruta_ckpt = "_ejemplo_ia9.ckpt"
+entrenamiento_guardar(sesion["modelo"], ruta_ckpt, sesion["opciones"])
+reanudada = entrenamiento_reanudar(ruta_ckpt, ruta_corpus)
+val_reanudada = entrenamiento_validar(reanudada["modelo"], reanudada["parametros"], reanudada["validacion"])
+escribir("reanudacion_reproducible=" .. (val_reanudada == final_val))
+escribir("epoca_reanudada=" .. reanudada["opciones"]["epoca"])
+
+# Continuar una epoca desde el checkpoint equivale a seguir sin reiniciar.
+p_res = entrenamiento_epoca(reanudada["modelo"], reanudada["parametros"], reanudada["entrenamiento"], reanudada["opciones"], 3)
+p_orig = entrenamiento_epoca(sesion["modelo"], sesion["parametros"], sesion["entrenamiento"], sesion["opciones"], 3)
+escribir("continuacion_reanudada=" .. (p_res == p_orig))
+
+# 4. Generacion de una secuencia no vacia (greedy y muestreo reproducible).
+destino = entrenamiento_generar(reanudada["modelo"], reanudada["tok"], [32, 33, 34], 8, 0, 0)
+destino2 = entrenamiento_generar(reanudada["modelo"], reanudada["tok"], [32, 33, 34], 8, 0, 0)
+ok_rango = cierto
+desde (i = 0; i < destino["ids"].longitud(); i++)
+    id = destino["ids"][i]
+    si id < 0 || id >= tokenizador.vocabulario(reanudada["tok"])
+        ok_rango = falso
+    fin
+fin
+muestra_a = entrenamiento_generar(reanudada["modelo"], reanudada["tok"], [32, 33, 34], 6, 7, 1.0)
+muestra_b = entrenamiento_generar(reanudada["modelo"], reanudada["tok"], [32, 33, 34], 6, 7, 1.0)
+escribir("generacion_ids=" .. destino["ids"].longitud())
+escribir("generacion_no_vacia=" .. (destino["texto"] != ""))
+escribir("generacion_rango=" .. ok_rango)
+escribir("generacion_determinista=" .. (acadena(destino["ids"]) == acadena(destino2["ids"])))
+escribir("muestreo_determinista=" .. (acadena(muestra_a["ids"]) == acadena(muestra_b["ids"])))
+
+archivo.borrar(ruta_ckpt)
+
+#salida:
+# vocabulario=285
+# reproducible_inicial=cierto
+# entrenamiento_determinista=cierto
+# perdida_disminuye=cierto
+# reanudacion_reproducible=cierto
+# epoca_reanudada=3
+# continuacion_reanudada=cierto
+# generacion_ids=11
+# generacion_no_vacia=cierto
+# generacion_rango=cierto
+# generacion_determinista=cierto
+# muestreo_determinista=cierto

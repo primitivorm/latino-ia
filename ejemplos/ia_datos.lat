@@ -1,0 +1,86 @@
+# PLAN_IA.md (IA7) - tokenizer byte-level, ventanas, lotes y barajado.
+incluir "tensor"
+incluir "tokenizador"
+incluir "ia"
+incluir "archivo"
+incluir "../biblioteca/ia/datos.lat"
+
+# 1. Tokenizer entrenable, serializable y round-trip con acentos/emoji.
+corpus = "la niña come manzanas rojas.\nel niño saluda al sol.\n¡Hola, mundo! 😀\n"
+archivo.escribir("_ejemplo_ia7_corpus.txt", corpus)
+texto = datos_leer_corpus("_ejemplo_ia7_corpus.txt")
+
+tok = tokenizador.entrenar(texto, 300)
+tokenizador.guardar(tok, "_ejemplo_ia7.ltok")
+recargado = tokenizador.cargar("_ejemplo_ia7.ltok")
+codificados = tokenizador.codificar(recargado, texto)
+decodificado = tokenizador.decodificar(recargado, codificados)
+escribir(decodificado == texto)
+escribir(tensor.tipo(codificados))
+escribir(tensor.grado(codificados))
+
+tok_con_especial = tokenizador.agregar_especial(recargado, "<eos>")
+escribir(tokenizador.vocabulario(tok_con_especial) == tokenizador.vocabulario(recargado) + 1)
+escribir(tokenizador.tokens_especiales(tok_con_especial).longitud())
+
+# 2. Ventanas (x, y) de longitud fija y lotes.
+ds = datos_ventanas([10, 11, 12, 13, 14, 15], 3)
+escribir(tensor.forma(ds["x"]))
+escribir(tensor.forma(ds["y"]))
+lote = datos_lote(ds, [2, 0])
+escribir(tensor.forma(lote["x"]))
+escribir(tensor.leer(lote["x"], [0, 0]))
+escribir(tensor.leer(lote["y"], [1, 2]))
+
+# 3. Barajado determinista con la misma semilla.
+b1 = datos_barajar(ds, 42)
+b2 = datos_barajar(ds, 42)
+escribir(b1["orden"][0] == b2["orden"][0] && b1["orden"][1] == b2["orden"][1] && b1["orden"][2] == b2["orden"][2])
+
+# 4. División entrenamiento/validación y estadísticas.
+division = datos_dividir(ds, 0.67, 7)
+escribir(division["n_entrenamiento"])
+escribir(division["n_validacion"])
+escribir(tensor.forma(division["entrenamiento"]["x"]))
+escribir(tensor.forma(division["validacion"]["x"]))
+est = datos_estadisticas(ds)
+escribir(est["ejemplos"])
+escribir(est["tokens"])
+escribir(est["min"])
+escribir(est["max"])
+escribir(est["media"] == 12)
+escribir(est["vocabulario"])
+
+# 5. Error capturable de datos (longitud insuficiente).
+intentar
+    datos_ventanas([1, 2], 3)
+atrapar (e)
+    escribir("capturado")
+fin
+
+archivo.borrar("_ejemplo_ia7_corpus.txt")
+archivo.borrar("_ejemplo_ia7.ltok")
+
+#salida:
+# cierto
+# i32
+# 1
+# cierto
+# 1
+# [3, 3]
+# [3, 3]
+# [2, 3]
+# 12
+# 13
+# cierto
+# 2
+# 1
+# [2, 3]
+# [1, 3]
+# 3
+# 9
+# 10
+# 14
+# cierto
+# 5
+# capturado

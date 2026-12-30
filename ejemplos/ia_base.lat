@@ -1,0 +1,15 @@
+# PLAN_IA.md (IA1) - errores recuperables de una libreria nativa.
+incluir "ia"
+
+intentar
+    ia.semilla(-1)
+atrapar (e)
+    escribir("Capturado: " .. e)
+fin
+
+ia.semilla(7)
+escribir("Listo")
+
+#salida:
+# Capturado: ia.semilla: no se admiten valores negativos
+# Listo

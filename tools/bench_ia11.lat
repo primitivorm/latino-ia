@@ -1,0 +1,41 @@
+# Benchmark de rendimiento IA11 (input/PLAN_IA.md, IA11).
+# Compara matmul 512x512 f32 monohilo vs multihilo nativo contra la línea base
+# IA3 (checksum esperado: 33558958.777153, media ~0.339 s C / ~0.338 s LLVM).
+#
+# Uso:
+#   latino tools/bench_ia11.lat -o bench_ia11.exe --runtime runtime
+#   ./bench_ia11.exe
+
+incluir "tensor"
+incluir "ia"
+
+funcion medir_matmul(etiqueta, hilos, a, b)
+    ia.configurar_hilos(hilos)
+    # Calentamiento
+    c = tensor.matmul(a, b)
+    checksum = tensor.suma_total(c)
+    total = 0.0
+    para i en rango(3)
+        t0 = tiempo_ns()
+        c = tensor.matmul(a, b)
+        t1 = tiempo_ns()
+        dt = (t1 - t0) / 1000000000.0
+        total = total + dt
+        escribir(etiqueta .. " run " .. acadena(i + 1) .. ": " .. acadena(dt) .. " s")
+    fin
+    media = total / 3.0
+    escribir(etiqueta .. " checksum=" .. acadena(checksum) .. " media=" .. acadena(media) .. " s")
+    retornar checksum, media
+fin
+
+ia.semilla(1234)
+a = tensor.aleatorio([512, 512], "f32")
+b = tensor.aleatorio([512, 512], "f32")
+
+cs1, m1 = medir_matmul("matmul_1h", 1, a, b)
+cs4, m4 = medir_matmul("matmul_4h", 4, a, b)
+cs0, m0 = medir_matmul("matmul_auto", 0, a, b)
+
+escribir("aceleracion_4h=" .. acadena(m1 / m4) .. "x")
+escribir("aceleracion_auto=" .. acadena(m1 / m0) .. "x")
+escribir("diff_checksum_1h_4h=" .. acadena(cs1 - cs4))

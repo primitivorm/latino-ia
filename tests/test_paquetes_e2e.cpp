@@ -155,10 +155,6 @@ static int ejecutar(const std::string& comando, const Entorno& entorno,
     error = leerArchivo(archivoError);
     return static_cast<int>(codigo);
 #else
-    const std::string linea =
-        comando + " > " + q(archivoSalida.string()) + " 2> " +
-        q(archivoError.string());
-
     const pid_t proceso = fork();
     if (proceso < 0) {
         salida.clear();
@@ -166,16 +162,19 @@ static int ejecutar(const std::string& comando, const Entorno& entorno,
         return 1;
     }
     if (proceso == 0) {
+        const int fdEntrada = open("/dev/null", O_RDONLY);
         const int fdSalida = open(archivoSalida.c_str(),
                                   O_WRONLY | O_CREAT | O_TRUNC, 0644);
         const int fdError = open(archivoError.c_str(),
                                  O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (fdSalida < 0 || fdError < 0) _exit(127);
+        if (fdEntrada < 0 || fdSalida < 0 || fdError < 0) _exit(127);
+        dup2(fdEntrada, STDIN_FILENO);
         dup2(fdSalida, STDOUT_FILENO);
         dup2(fdError, STDERR_FILENO);
+        close(fdEntrada);
         close(fdSalida);
         close(fdError);
-        execl("/bin/sh", "sh", "-c", linea.c_str(), static_cast<char*>(nullptr));
+        execl("/bin/sh", "sh", "-c", comando.c_str(), static_cast<char*>(nullptr));
         _exit(127);
     }
 

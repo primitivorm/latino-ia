@@ -19,6 +19,7 @@
 #ifndef ANALIZADOR_SEMANTICO_H
 #define ANALIZADOR_SEMANTICO_H
 
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -33,6 +34,12 @@ public:
     // Analiza el programa. Devuelve true si no hubo errores semánticos.
     // Reporta cada error por stderr con su número de línea.
     bool analizar(Programa& programa);
+
+    // PLAN_IA.md (IA4): librerías nativas usadas por el programa (nombres
+    // canónicos, p. ej. "dic" para "diccionario"), recolectadas al validar
+    // accesos `lib.miembro` e `incluir "lib"`. Alimenta la carga selectiva de
+    // runtime/libs/*.c en invocador_c.cpp (invocador_llvm.cpp la reenvía).
+    const std::set<std::string>& libreriasUsadas() const { return libreriasUsadas_; }
 
     // Expresiones
     void visitar(LitNumero&) override;
@@ -143,6 +150,7 @@ private:
     };
     std::unordered_map<std::string, EnumInfo> enums;
     std::unordered_set<std::string> constantes;
+    std::set<std::string> libreriasUsadas_;  // PLAN_IA.md (IA4)
     std::vector<ErrorSemantico> errores;
 
     enum class TipoInfoKind { Clase, Estructura, Interfaz };
@@ -219,7 +227,6 @@ private:
     void usarIdentificador(const std::string& nombre, int linea);
     void validarExpresionesDefecto(const std::vector<ParamFuncion>& params);
     bool esIncorporada(const std::string& nombre) const;
-    bool esLibreria(const std::string& nombre) const;
     void recolectarFunciones(Programa& programa);
     void recolectarTipos(Programa& programa);
     void recolectarEnums(Programa& programa);  // enumeradores

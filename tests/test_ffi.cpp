@@ -96,6 +96,25 @@ static void prueba_tipo_retorno_por_defecto_es_nulo() {
 
 // --- Marshalling de argumentos/retorno --------------------------------------
 
+static void prueba_marshalling_real32() {
+    std::string src =
+        "externo\n"
+        "    funcion fscaled(x: real32): real32\n"
+        "fin\n"
+        "inseguro\n"
+        "    r = fscaled(2.5)\n"
+        "fin\n";
+    std::string c = generar(src);
+    CHECK(contiene(c, "extern float fscaled(float);"),
+          "real32 debe declararse como float de C\n--- generado ---\n" << c);
+    CHECK(contiene(c, "v_r = lat_numero((double)(fscaled("),
+          "el retorno real32 se empaqueta como numero\n--- generado ---\n" << c);
+    CHECK(contiene(c, "((float)lat_ffi_verificar_tipo(lat_numero(2.5), "
+                      "LAT_NUMERO, \"fscaled\", 1).como.numero)"),
+          "el argumento real32 se trunca a float tras verificar LAT_NUMERO\n"
+          "--- generado ---\n" << c);
+}
+
 static void prueba_marshalling_entero_sin_enlazar() {
     esperar("abs(5)",
             "externo\n"
@@ -182,6 +201,7 @@ int main() {
     prueba_tipo_retorno_por_defecto_es_nulo();
 
     prueba_marshalling_entero_sin_enlazar();
+    prueba_marshalling_real32();
     prueba_marshalling_cadena_y_entero64();
     prueba_marshalling_puntero_nulo();
     prueba_marshalling_puntero_no_nulo_encadenado();

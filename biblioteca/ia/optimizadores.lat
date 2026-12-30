@@ -1,0 +1,110 @@
+incluir "tensor"
+incluir "mate"
+
+funcion SGD(tasa = 0.01, momento = 0)
+    retornar {"tipo": "sgd", "tasa": tasa, "momento": momento, "estados": []}
+fin
+
+funcion SGD_paso(opt, parametros)
+    n_parametros = parametros.longitud()
+    desde (i = 0; i < n_parametros; i++)
+        p = parametros[i]
+        n_estados = opt["estados"].longitud()
+        si n_estados <= i
+            forma_p = tensor.forma(p["valor"])
+            tipo_p = tensor.tipo(p["valor"])
+            opt["estados"] = opt["estados"] + [tensor.ceros(forma_p, tipo_p)]
+        fin
+        si p["gradiente"] != nulo
+            v = tensor.aplanar(p["valor"])
+            g = tensor.aplanar(p["gradiente"])
+            m = tensor.aplanar(opt["estados"][i])
+            n_valores = tensor.tamanio(v)
+            desde (j = 0; j < n_valores; j++)
+                gv = tensor.leer(g, [j])
+                mv_momento = opt["momento"] * tensor.leer(m, [j])
+                mv = mv_momento - opt["tasa"] * gv
+                tensor.escribir(m, [j], mv)
+                nuevo_v = tensor.leer(v, [j]) + mv
+                tensor.escribir(v, [j], nuevo_v)
+            fin
+            p["gradiente"] = nulo
+        fin
+    fin
+fin
+
+funcion Adam(tasa = 0.001, beta1 = 0.9, beta2 = 0.999, epsilon = 0.00000001)
+    retornar {
+        "tipo": "adam",
+        "tasa": tasa,
+        "beta1": beta1,
+        "beta2": beta2,
+        "epsilon": epsilon,
+        "paso_numero": 0,
+        "momentos": [],
+        "velocidades": []
+    }
+fin
+
+funcion Adam_paso(opt, parametros)
+    si opt["epsilon"] <= 0
+        error("Adam: epsilon debe ser positivo")
+    fin
+    opt["paso_numero"] = opt["paso_numero"] + 1
+    n_parametros = parametros.longitud()
+    desde (i = 0; i < n_parametros; i++)
+        p = parametros[i]
+        n_momentos = opt["momentos"].longitud()
+        si n_momentos <= i
+            forma_p = tensor.forma(p["valor"])
+            tipo_p = tensor.tipo(p["valor"])
+            opt["momentos"] = opt["momentos"] + [tensor.ceros(forma_p, tipo_p)]
+            opt["velocidades"] = opt["velocidades"] + [tensor.ceros(forma_p, tipo_p)]
+        fin
+        si p["gradiente"] != nulo
+            v = tensor.aplanar(p["valor"])
+            g = tensor.aplanar(p["gradiente"])
+            m = tensor.aplanar(opt["momentos"][i])
+            s = tensor.aplanar(opt["velocidades"][i])
+            n_valores = tensor.tamanio(v)
+            desde (j = 0; j < n_valores; j++)
+                gv = tensor.leer(g, [j])
+                mv = opt["beta1"] * tensor.leer(m, [j]) + (1 - opt["beta1"]) * gv
+                sv = opt["beta2"] * tensor.leer(s, [j]) + (1 - opt["beta2"]) * gv * gv
+                tensor.escribir(m, [j], mv)
+                tensor.escribir(s, [j], sv)
+                corr1 = 1 - mate.pot(opt["beta1"], opt["paso_numero"])
+                corr2 = 1 - mate.pot(opt["beta2"], opt["paso_numero"])
+                mv_corregido = mv / corr1
+                sv_corregido = sv / corr2
+                raiz_s = mate.raiz(sv_corregido)
+                divisor = raiz_s + opt["epsilon"]
+                nuevo_v = tensor.leer(v, [j]) - opt["tasa"] * mv_corregido / divisor
+                tensor.escribir(v, [j], nuevo_v)
+            fin
+            p["gradiente"] = nulo
+        fin
+    fin
+fin
+
+funcion AdamW(tasa = 0.001, decaimiento = 0.01, beta1 = 0.9, beta2 = 0.999, epsilon = 0.00000001)
+    opt = Adam(tasa, beta1, beta2, epsilon)
+    opt["tipo"] = "adamw"
+    opt["decaimiento"] = decaimiento
+    retornar opt
+fin
+
+funcion AdamW_paso(opt, parametros)
+    n_parametros = parametros.longitud()
+    desde (i = 0; i < n_parametros; i++)
+        p = parametros[i]
+        v = tensor.aplanar(p["valor"])
+        n_valores = tensor.tamanio(v)
+        desde (j = 0; j < n_valores; j++)
+            actual = tensor.leer(v, [j])
+            nuevo_v = actual * (1 - opt["tasa"] * opt["decaimiento"])
+            tensor.escribir(v, [j], nuevo_v)
+        fin
+    fin
+    Adam_paso(opt, parametros)
+fin

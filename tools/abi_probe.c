@@ -17,13 +17,19 @@
 
 #include "latino.h"
 #include "libs/archivo.h"
+#include "libs/binario.h"
 #include "libs/cadena.h"
 #include "libs/dic.h"
 #include "libs/hilos.h"
+#include "libs/http.h"
+#include "libs/ia.h"
 #include "libs/lista.h"
 #include "libs/mate.h"
 #include "libs/paquete.h"
+#include "libs/serializacion.h"
 #include "libs/sis.h"
+#include "libs/tensor.h"
+#include "libs/tokenizador.h"
 
 /* Función identidad: fuerza a Clang a materializar el layout completo de
  * LatValor (parámetro y valor de retorno por valor), no solo declararlo. */
@@ -59,8 +65,35 @@ void lat_abi_referenciar_todo(void) {
     (void)lat_archivo_listar;
     (void)lat_archivo_renombrar;
     (void)lat_archivo_tamanio;
+    (void)lat_binario_a_cadena;
+    (void)lat_binario_copiar;
+    (void)lat_binario_crear;
+    (void)lat_binario_desde_cadena;
+    (void)lat_binario_direccion;
+    (void)lat_binario_escribir;
+    (void)lat_binario_escribir_f32;
+    (void)lat_binario_escribir_f64;
+    (void)lat_binario_escribir_i32;
+    (void)lat_binario_escribir_i64;
+    (void)lat_binario_escribir_u16;
+    (void)lat_binario_escribir_u32;
+    (void)lat_binario_escribir_u64;
+    (void)lat_binario_escribir_u8;
+    (void)lat_binario_leer;
+    (void)lat_binario_leer_f32;
+    (void)lat_binario_leer_f64;
+    (void)lat_binario_leer_i32;
+    (void)lat_binario_leer_i64;
+    (void)lat_binario_leer_u16;
+    (void)lat_binario_leer_u32;
+    (void)lat_binario_leer_u64;
+    (void)lat_binario_leer_u8;
+    (void)lat_binario_mapear;
+    (void)lat_binario_rebanar;
+    (void)lat_binario_tamanio;
     (void)lat_asignar_indice;
     (void)lat_cadena;
+    (void)lat_cadena_desde_bytes;
     (void)lat_cadena_ascii_letras;
     (void)lat_cadena_ascii_mayusculas;
     (void)lat_cadena_ascii_minusculas;
@@ -122,6 +155,17 @@ void lat_abi_referenciar_todo(void) {
     (void)lat_dic_llaves;
     (void)lat_dic_longitud;
     (void)lat_dic_valores;
+    (void)lat_http_aceptar;
+    (void)lat_http_cerrar;
+    (void)lat_http_cerrar_cliente;
+    (void)lat_http_escuchar;
+    (void)lat_http_formatear_respuesta;
+    (void)lat_http_parsear_peticion;
+    (void)lat_http_parsear_respuesta;
+    (void)lat_http_peticion;
+    (void)lat_http_puerto;
+    (void)lat_http_responder;
+    (void)lat_http_responder_json;
     (void)lat_dic_vals;
     (void)lat_distinto;
     (void)lat_desempaquetar_elem;
@@ -150,6 +194,80 @@ void lat_abi_referenciar_todo(void) {
     (void)lat_hilos_entrar;
     (void)lat_hilos_salir;
     (void)lat_hilos_cerrojo_liberar;
+    (void)lat_ia_semilla;
+    (void)lat_ia_aleatorio;
+    (void)lat_ia_aleatorio_normal;
+    (void)lat_ia_permutacion;
+    (void)lat_ia_configurar_hilos;
+    (void)lat_ia_rng_uniforme;
+    (void)lat_ia_rng_u64;
+    (void)lat_ia_hilos_configurados;
+    (void)lat_tensor_crear;
+    (void)lat_tensor_ceros;
+    (void)lat_tensor_unos;
+    (void)lat_tensor_llena;
+    (void)lat_tensor_aleatorio;
+    (void)lat_tensor_desde_lista;
+    (void)lat_tensor_a_lista;
+    (void)lat_tensor_forma;
+    (void)lat_tensor_grado;
+    (void)lat_tensor_tipo;
+    (void)lat_tensor_tamanio;
+    (void)lat_tensor_es_contiguo;
+    (void)lat_tensor_direccion;
+    (void)lat_tensor_copiar;
+    (void)lat_tensor_rebanar;
+    (void)lat_tensor_remodelar;
+    (void)lat_tensor_transponer;
+    (void)lat_tensor_aplanar;
+    (void)lat_tensor_leer;
+    (void)lat_tensor_escribir;
+    (void)lat_tensor_sumar;
+    (void)lat_tensor_restar;
+    (void)lat_tensor_multiplicar;
+    (void)lat_tensor_multiplicar_escalar;
+    (void)lat_tensor_negativo;
+    (void)lat_tensor_matmul;
+    (void)lat_tensor_suma_total;
+    (void)lat_tensor_media;
+    (void)lat_tensor_maximo;
+    (void)lat_tensor_minimo;
+    (void)lat_tensor_relu;
+    (void)lat_tensor_sigmoide;
+    (void)lat_tensor_tanh;
+    (void)lat_tensor_softmax;
+    (void)lat_tensor_matmul_retro_a;
+    (void)lat_tensor_matmul_retro_b;
+    (void)lat_tensor_relu_retro;
+    (void)lat_tensor_softmax_retro;
+    (void)lat_tensor_entropia_cruzada_retro;
+    (void)lat_tensor_entropia_cruzada_prob_retro;
+    (void)lat_tensor_normalizacion_capa;
+    (void)lat_tensor_normalizacion_capa_retro;
+    (void)lat_tensor_suma_total_retro;
+    (void)lat_tensor_entropia_cruzada;
+    (void)lat_tensor_embedding;
+    (void)lat_tensor_atencion_causal_cache;
+    (void)lat_tensor_rmsnorm;
+    (void)lat_tensor_argmax;
+    (void)lat_tensor_rope;
+    (void)lat_tensor_atencion_causal_gqa_cache;
+    (void)lat_tensor_sumar_retro_a;
+    (void)lat_tensor_sumar_retro_b;
+    (void)lat_tensor_multiplicar_retro_a;
+    (void)lat_tensor_multiplicar_retro_b;
+    (void)lat_tensor_sumar_filas;
+    (void)lat_tensor_embedding_retro;
+    (void)lat_tensor_rebanar_retro;
+    (void)lat_tensor_rmsnorm_retro;
+    (void)lat_tensor_atencion_causal_retro;
+    (void)lat_tensor_muestrear;
+    (void)lat_bloque_nuevo;
+    (void)lat_lanzar_error;
+    (void)lat_memoria_alineada_liberar;
+    (void)lat_memoria_alineada_reservar;
+    (void)lat_numero_a_tamanio;
+    (void)lat_tamanio_multiplicar;
     (void)lat_ffi_verificar_tipo;
     (void)lat_funcion_nueva;
     (void)lat_funcion_nueva_llvm;
@@ -286,6 +404,12 @@ void lat_abi_referenciar_todo(void) {
     (void)lat_paquete_cargar;
     (void)lat_paquete_llamar;
     (void)lat_paquete_llamar_args;
+    (void)lat_serializacion_cargar_checkpoint;
+    (void)lat_serializacion_cargar_gguf;
+    (void)lat_serializacion_cargar_safetensors;
+    (void)lat_serializacion_guardar_checkpoint;
+    (void)lat_serializacion_guardar_safetensors;
+    (void)lat_serializacion_metadatos;
     (void)lat_potencia;
     (void)lat_puntero;
     (void)lat_restar;
@@ -312,6 +436,17 @@ void lat_abi_referenciar_todo(void) {
     (void)lat_sumar;
     (void)lat_tiempo_ns;
     (void)lat_tipo;
+    (void)lat_tokenizador_agregar_especial;
+    (void)lat_tokenizador_cargar;
+    (void)lat_tokenizador_codificar;
+    (void)lat_tokenizador_codificar_bytes;
+    (void)lat_tokenizador_decodificar;
+    (void)lat_tokenizador_decodificar_bytes;
+    (void)lat_tokenizador_entrenar;
+    (void)lat_tokenizador_guardar;
+    (void)lat_tokenizador_nuevo;
+    (void)lat_tokenizador_tokens_especiales;
+    (void)lat_tokenizador_vocabulario;
     (void)lat_liberar_todo;
     (void)lat_raices_empujar;
     (void)lat_raices_empujar_temporal;

@@ -1,0 +1,41 @@
+// biblioteca/ia/muestreo.lat — PLAN_IA.md (IA8): estrategias de muestreo de
+// tokens sobre logits 1-D (f32/f64) con el RNG determinista de `ia`.
+//
+// Delegan todo el computo en `tensor.muestrear` / `tensor.argmax`:
+//   avaricioso(logits)                         argmax (sin consumir RNG)
+//   por_temperatura(logits, temperatura=1.0)   softmax(logits / T) y muestreo
+//   top_k(logits, k, temperatura=1.0)          trunca a los k mayores
+//   top_p(logits, p, temperatura=1.0)          nucleo (top-p, renormaliza)
+//   con_penalizacion(logits, penalizacion=1.0, historial=[], temperatura=1.0)
+//   muestrear(logits, temperatura=1.0, top_k=0, top_p=1.0, penalizacion=1.0,
+//             historial=[])
+//
+// temperatura = 0 equivale a avaricioso tras aplicar la penalizacion. Con
+// temperatura > 0 el orden de filtros es: penalizacion -> top_k -> top_p
+// (cada filtro renormaliza sobre el conjunto que conserva).
+
+incluir "tensor"
+
+funcion avaricioso(logits)
+    retornar tensor.argmax(logits)
+fin
+
+funcion por_temperatura(logits, temperatura = 1.0)
+    retornar tensor.muestrear(logits, temperatura, 0, 1.0, 1.0, nulo)
+fin
+
+funcion top_k(logits, k, temperatura = 1.0)
+    retornar tensor.muestrear(logits, temperatura, k, 1.0, 1.0, nulo)
+fin
+
+funcion top_p(logits, p, temperatura = 1.0)
+    retornar tensor.muestrear(logits, temperatura, 0, p, 1.0, nulo)
+fin
+
+funcion con_penalizacion(logits, penalizacion = 1.0, historial = [], temperatura = 1.0)
+    retornar tensor.muestrear(logits, temperatura, 0, 1.0, penalizacion, historial)
+fin
+
+funcion muestrear(logits, temperatura = 1.0, k = 0, p = 1.0, penalizacion = 1.0, historial = [])
+    retornar tensor.muestrear(logits, temperatura, k, p, penalizacion, historial)
+fin

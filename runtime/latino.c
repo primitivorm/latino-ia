@@ -10,18 +10,22 @@
 #include "libs/paquete.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <math.h>
 #include <setjmp.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #ifdef _WIN32
+#include <malloc.h>
 #include <windows.h>
 #else
 #include <errno.h>
 #include <pthread.h>
+#include <sys/mman.h>
 #include <time.h>
 #endif
 
@@ -134,13 +138,26 @@ typedef struct {
     char   datos[]; /* array flexible — C99 */
 } LatCadenaBloque;
 
+/* PLAN_IA.md (IA1): helper común para reservar un bloque nuevo registrado en
+ * el GC. Se deja junto a los bloques del runtime para que las librerías de IA
+ * no dupliquen el patrón malloc + lat_registro_registrar. */
+void* lat_bloque_nuevo(size_t bytes, LatBloqueTipo tipo) {
+    if (bytes == 0) bytes = 1;
+    void* ptr = calloc(1, bytes);
+    if (!ptr) return NULL;
+    lat_registro_registrar(ptr, tipo);
+    return ptr;
+}
+
 /* Crea un bloque a partir de un buffer ya procesado de longitud len. */
 static LatCadenaBloque* cadena_bloque_nuevo(const char* buf, size_t len) {
-    LatCadenaBloque* b = (LatCadenaBloque*)malloc(sizeof(LatCadenaBloque) + len + 1);
+    if (len > (size_t)-1 - sizeof(LatCadenaBloque) - 1) return NULL;
+    LatCadenaBloque* b = (LatCadenaBloque*)lat_bloque_nuevo(
+        sizeof(LatCadenaBloque) + len + 1, LAT_BLOQUE_CADENA);
     if (!b) return NULL;
     b->refs = 1;
-    lat_registro_registrar(b, LAT_BLOQUE_CADENA);
-    memcpy(b->datos, buf, len + 1);
+    if (len > 0 && buf) memcpy(b->datos, buf, len);
+    b->datos[len] = '\0';
     return b;
 }
 
@@ -225,6 +242,17 @@ LatValor lat_cadena(const char* s) {
     tmp[j] = '\0';
     LatCadenaBloque* b = cadena_bloque_nuevo(tmp, j);
     free(tmp);
+    v.como.cadena = b ? b->datos : NULL;
+    return v;
+}
+
+/* PLAN_IA.md (IA2): cadena literal a partir de bytes crudos, sin interpretar
+ * escapes (necesaria para binario.a_cadena). El bloque copia exactamente
+ * `largo` bytes y añade un NUL al final. */
+LatValor lat_cadena_desde_bytes(const void* datos, size_t largo) {
+    LatValor v;
+    v.tipo = LAT_CADENA;
+    LatCadenaBloque* b = cadena_bloque_nuevo((const char*)datos, largo);
     v.como.cadena = b ? b->datos : NULL;
     return v;
 }
@@ -458,6 +486,8 @@ typedef struct EntradaRegistro {
     LatBloqueTipo tipo;
     int marcado;
     struct EntradaRegistro* sig;
+    struct EntradaRegistro* ant;
+    struct EntradaRegistro* hashSig;
 } EntradaRegistro;
 
 typedef struct MarcoRaices {
@@ -468,6 +498,13 @@ typedef struct MarcoRaices {
 } MarcoRaices;
 
 static EntradaRegistro* g_registro = NULL;
+/* Índice hash por puntero de g_registro: entrada_de/registrar/dar_de_baja en
+ * O(1), imprescindible cuando un bucle largo (p.ej. entrenamiento IA9) crea
+ * miles de bloques sin volver al statement de nivel superior que barre. */
+static EntradaRegistro** g_registroTabla = NULL;
+static size_t g_registroCap = 0;
+static size_t g_registroTam = 0;
+#define REGISTRO_TABLA_INICIAL 1024u
 static LAT_THREAD_LOCAL MarcoRaices* g_raices = NULL;
 static LAT_THREAD_LOCAL LatValor** g_temporales = NULL;
 static LAT_THREAD_LOCAL size_t g_numTemporales = 0;
@@ -653,6 +690,109 @@ void lat_lanzar(LatValor valor) {
 }
 #pragma optimize("", on)
 
+/* PLAN_IA.md (IA1): errores recuperables y validación de tamaños/índices.
+ * Los mensajes se construyen con vsnprintf y se copian a un bloque cadena
+ * normal del GC (sin interpretar escapes como lat_cadena). El buffer temporal
+ * de formato se libera antes de llamar a lat_lanzar para no dejarlo pendiente
+ * si longjmp abandona esta función. */
+void lat_lanzar_error(const char *formato, ...) {
+    if (!formato) formato = "error nativo";
+
+    va_list args;
+    va_start(args, formato);
+    va_list copia;
+    va_copy(copia, args);
+    int n = vsnprintf(NULL, 0, formato, copia);
+    va_end(copia);
+    if (n < 0) {
+        va_end(args);
+        lat_fatal("no se pudo formatear un mensaje de error nativo");
+        return;
+    }
+
+    size_t len = (size_t)n;
+    char* mensaje = (char*)malloc(len + 1);
+    if (!mensaje) {
+        va_end(args);
+        lat_fatal("memoria insuficiente al construir un mensaje de error nativo");
+        return;
+    }
+    vsnprintf(mensaje, len + 1, formato, args);
+    va_end(args);
+
+    LatCadenaBloque* b = cadena_bloque_nuevo(mensaje, len);
+    free(mensaje);
+    if (!b) {
+        lat_fatal("memoria insuficiente al registrar un mensaje de error nativo");
+        return;
+    }
+
+    LatValor valor;
+    valor.tipo = LAT_CADENA;
+    valor.como.cadena = b->datos;
+    lat_lanzar(valor);
+}
+
+size_t lat_numero_a_tamanio(LatValor v, const char *contexto) {
+    const char* ctx = (contexto && *contexto) ? contexto : "tamaño";
+    if (v.tipo != LAT_NUMERO) {
+        lat_lanzar_error("%s: se esperaba un número entero no negativo", ctx);
+        return 0;
+    }
+    double n = v.como.numero;
+    if (!isfinite(n)) {
+        lat_lanzar_error("%s: se esperaba un número finito", ctx);
+        return 0;
+    }
+    if (n < 0.0) {
+        lat_lanzar_error("%s: no se admiten valores negativos", ctx);
+        return 0;
+    }
+    if (trunc(n) != n) {
+        lat_lanzar_error("%s: se esperaba un número entero", ctx);
+        return 0;
+    }
+    /* El mayor entero exacto representable en size_t es 2^bits - 1. Como
+     * `n` ya es un entero exacto en double, basta comprobar n < 2^bits
+     * (ldexp evita redondeos al comparar con SIZE_MAX en plataformas de 64). */
+    double limite = ldexp(1.0, (int)(sizeof(size_t) * CHAR_BIT));
+    if (!(n < limite)) {
+        lat_lanzar_error("%s: el valor es demasiado grande para un tamaño nativo", ctx);
+        return 0;
+    }
+    return (size_t)n;
+}
+
+size_t lat_tamanio_multiplicar(size_t a, size_t b, const char *contexto) {
+    const char* ctx = (contexto && *contexto) ? contexto : "tamaño";
+    if (a != 0 && b > ((size_t)-1) / a) {
+        lat_lanzar_error("%s: el tamaño solicitado desborda size_t", ctx);
+        return 0;
+    }
+    return a * b;
+}
+
+void* lat_memoria_alineada_reservar(size_t bytes) {
+    if (bytes == 0) bytes = 1;
+#ifdef _WIN32
+    return _aligned_malloc(bytes, LAT_ALINEACION_MEMORIA);
+#else
+    void* ptr = NULL;
+    if (posix_memalign(&ptr, LAT_ALINEACION_MEMORIA, bytes) != 0)
+        return NULL;
+    return ptr;
+#endif
+}
+
+void lat_memoria_alineada_liberar(void* ptr) {
+    if (!ptr) return;
+#ifdef _WIN32
+    _aligned_free(ptr);
+#else
+    free(ptr);
+#endif
+}
+
 /* PLAN_HILOS: el GC es global; todas las API públicas que lo tocan adquieren
  * este mutex. Las funciones que lo toman no se anidan entre sí (lat_recoger
  * marca y libera sin volver a llamar a ninguna API de raíces), así que basta
@@ -675,11 +815,83 @@ static void gc_bloquear(void)   { pthread_once(&g_gcMutexOnce, gc_inicializar_mu
 static void gc_desbloquear(void) { pthread_mutex_unlock(&g_gcMutex); }
 #endif
 
+static size_t registro_hash(void* ptr) {
+    uintptr_t x = (uintptr_t)ptr;
+    x ^= x >> 16;
+#if UINTPTR_MAX > 0xffffffffu
+    x ^= x >> 32;
+#endif
+    x *= (uintptr_t)0x9e3779b97f4a7c15ULL;
+    x ^= x >> 23;
+    return (size_t)x;
+}
+
+/* Reconstruye la tabla a partir de g_registro (bajo g_gcMutex). Si falla la
+ * asignación, desactiva el índice y entrada_de cae al recorrido lineal. */
+static void registro_tabla_reconstruir(size_t cap) {
+    EntradaRegistro** tabla = (EntradaRegistro**)calloc(cap, sizeof(EntradaRegistro*));
+    if (!tabla) {
+        free(g_registroTabla);
+        g_registroTabla = NULL;
+        g_registroCap = 0;
+        return;
+    }
+    for (EntradaRegistro* e = g_registro; e; e = e->sig) {
+        size_t slot = registro_hash(e->ptr) & (cap - 1);
+        e->hashSig = tabla[slot];
+        tabla[slot] = e;
+    }
+    free(g_registroTabla);
+    g_registroTabla = tabla;
+    g_registroCap = cap;
+}
+
+static void registro_tabla_quitar(EntradaRegistro* e) {
+    if (!g_registroTabla || g_registroCap == 0) return;
+    EntradaRegistro** p = &g_registroTabla[registro_hash(e->ptr) & (g_registroCap - 1)];
+    while (*p) {
+        if (*p == e) {
+            *p = e->hashSig;
+            e->hashSig = NULL;
+            return;
+        }
+        p = &(*p)->hashSig;
+    }
+}
+
 static EntradaRegistro* entrada_de(void* ptr) {
     if (!ptr) return NULL;
+    if (g_registroTabla && g_registroCap) {
+        EntradaRegistro* e = g_registroTabla[registro_hash(ptr) & (g_registroCap - 1)];
+        while (e) {
+            if (e->ptr == ptr) return e;
+            e = e->hashSig;
+        }
+        return NULL;
+    }
     for (EntradaRegistro* e = g_registro; e; e = e->sig)
         if (e->ptr == ptr) return e;
     return NULL;
+}
+
+/* PLAN_IA.md (IA2): libera solo el buffer crudo propiedad del LatBytes (la
+ * memoria alineada o la vista mmap/MapViewOfFile). Las vistas no liberan
+ * datos ajenos. */
+static void bytes_liberar_buffer(LatBytes* b) {
+    if (!b) return;
+    if (b->propietario == LAT_BYTES_MALLOC && b->datos) {
+        lat_memoria_alineada_liberar(b->datos);
+    } else if (b->propietario == LAT_BYTES_MMAP && b->mapeo) {
+#ifdef _WIN32
+        UnmapViewOfFile(b->mapeo);
+#else
+        munmap(b->mapeo, b->longitud_mapeo);
+#endif
+    }
+    b->datos = NULL;
+    b->mapeo = NULL;
+    b->longitud = 0;
+    b->longitud_mapeo = 0;
 }
 
 static void liberar_bloque_shallow(void* ptr, LatBloqueTipo tipo) {
@@ -723,6 +935,23 @@ static void liberar_bloque_shallow(void* ptr, LatBloqueTipo tipo) {
              * seguir ejecutando código durante el atexit. */
             free(ptr);
             break;
+        case LAT_BLOQUE_BYTES: {
+            LatBytes* b = (LatBytes*)ptr;
+            bytes_liberar_buffer(b);
+            free(b);
+            break;
+        }
+        case LAT_BLOQUE_TENSOR: {
+            /* PLAN_IA.md (IA3): solo el propietario libera el buffer crudo;
+             * una vista nunca libera datos ajenos. */
+            LatTensor* t = (LatTensor*)ptr;
+            free(t->forma);
+            free(t->pasos);
+            if (t->propietario)
+                lat_memoria_alineada_liberar(t->propietario);
+            free(t);
+            break;
+        }
     }
 }
 
@@ -760,6 +989,12 @@ static void marcar_valor(LatValor v) {
              * y paquete.llamar desreferenciaba un handle colgante. */
             e = entrada_de(v.como.modulo);
             break;
+        case LAT_BYTES:
+            e = entrada_de(v.como.bytes);
+            break;
+        case LAT_TENSOR:
+            e = entrada_de(v.como.tensor);
+            break;
         default:
             return;  /* LAT_RANGO, LAT_FUNCION, LAT_PUNTERO y escalares */
     }
@@ -790,6 +1025,27 @@ static void marcar_valor(LatValor v) {
             marcar_valor(campos);
             break;
         }
+        case LAT_BLOQUE_BYTES: {
+            LatBytes* b = (LatBytes*)e->ptr;
+            if (b && b->origen) {
+                LatValor origen;
+                origen.tipo = LAT_BYTES;
+                origen.como.bytes = b->origen;
+                marcar_valor(origen);
+            }
+            break;
+        }
+        case LAT_BLOQUE_TENSOR: {
+            /* Una vista mantiene vivo a su tensor dueño (cadena recursiva). */
+            LatTensor* t = (LatTensor*)e->ptr;
+            if (t && t->base) {
+                LatValor base;
+                base.tipo = LAT_TENSOR;
+                base.como.tensor = t->base;
+                marcar_valor(base);
+            }
+            break;
+        }
         default:
             break;
     }
@@ -809,23 +1065,37 @@ void lat_registro_registrar(void* ptr, LatBloqueTipo tipo) {
     e->ptr = ptr;
     e->tipo = tipo;
     e->marcado = 0;
+    e->ant = NULL;
+    e->hashSig = NULL;
     e->sig = g_registro;
+    if (g_registro) g_registro->ant = e;
     g_registro = e;
+    g_registroTam++;
+    if (g_registroTabla) {
+        if (g_registroTam > g_registroCap)
+            registro_tabla_reconstruir(g_registroCap * 2);
+        else {
+            size_t slot = registro_hash(ptr) & (g_registroCap - 1);
+            e->hashSig = g_registroTabla[slot];
+            g_registroTabla[slot] = e;
+        }
+    } else if (g_registroCap == 0 && g_registroTam >= REGISTRO_TABLA_INICIAL) {
+        registro_tabla_reconstruir(REGISTRO_TABLA_INICIAL);
+    }
     gc_desbloquear();
 }
 
 void lat_registro_dar_de_baja(void* ptr) {
     if (!ptr) return;
     gc_bloquear();
-    EntradaRegistro* ant = NULL;
-    for (EntradaRegistro* e = g_registro; e; ant = e, e = e->sig) {
-        if (e->ptr == ptr) {
-            if (ant) ant->sig = e->sig;
-            else g_registro = e->sig;
-            free(e);
-            gc_desbloquear();
-            return;
-        }
+    EntradaRegistro* e = entrada_de(ptr);
+    if (e) {
+        registro_tabla_quitar(e);
+        if (e->ant) e->ant->sig = e->sig;
+        else g_registro = e->sig;
+        if (e->sig) e->sig->ant = e->ant;
+        free(e);
+        if (g_registroTam > 0) g_registroTam--;
     }
     gc_desbloquear();
 }
@@ -908,11 +1178,14 @@ void lat_recoger(LatValor extra) {
     EntradaRegistro* supervivientes = NULL;
     EntradaRegistro** cola = &supervivientes;
     EntradaRegistro* e = g_registro;
+    size_t sobrevivientes_tam = 0;
     while (e) {
         EntradaRegistro* sig = e->sig;
         if (e->marcado) {
+            e->ant = supervivientes;
             *cola = e;
             cola = &e->sig;
+            sobrevivientes_tam++;
         } else {
             liberar_bloque_shallow(e->ptr, e->tipo);
             free(e);
@@ -921,6 +1194,13 @@ void lat_recoger(LatValor extra) {
     }
     *cola = NULL;
     g_registro = supervivientes;
+    g_registroTam = sobrevivientes_tam;
+    if (g_registroTabla) {
+        size_t nueva_cap = g_registroCap;
+        while (nueva_cap > REGISTRO_TABLA_INICIAL && sobrevivientes_tam * 4 < nueva_cap)
+            nueva_cap /= 2;
+        registro_tabla_reconstruir(nueva_cap);
+    }
     gc_desbloquear();
 }
 
@@ -935,6 +1215,10 @@ void lat_liberar_todo(void) {
      * reinsertar entradas y los ciclos no producen recursión infinita. */
     EntradaRegistro* snapshot = g_registro;
     g_registro = NULL;
+    g_registroTam = 0;
+    free(g_registroTabla);
+    g_registroTabla = NULL;
+    g_registroCap = 0;
     while (snapshot) {
         EntradaRegistro* e = snapshot;
         snapshot = e->sig;
@@ -1510,6 +1794,13 @@ int lat_es_verdadero(LatValor v) {
         case LAT_LISTA:       return v.como.lista->longitud > 0;
         case LAT_ARREGLO:     return v.como.arreglo->longitud > 0;
         case LAT_DICCIONARIO: return v.como.dic->longitud > 0;
+        case LAT_BYTES:        return v.como.bytes && v.como.bytes->longitud > 0;
+        case LAT_TENSOR: {
+            if (!v.como.tensor) return 0;
+            for (size_t i = 0; i < v.como.tensor->grado; i++)
+                if (v.como.tensor->forma[i] == 0) return 0;
+            return 1;
+        }
         case LAT_RANGO:       return v.como.rango.paso > 0
                                      ? v.como.rango.inicio < v.como.rango.fin
                                      : v.como.rango.inicio > v.como.rango.fin;
@@ -1884,6 +2175,33 @@ char* lat_a_cadena(LatValor v) {
             return dup_cadena("<puntero>");
         case LAT_RANGO:
             return dup_cadena("<rango>");
+        case LAT_BYTES: {
+            char buf[64];
+            size_t n = (v.como.bytes) ? v.como.bytes->longitud : 0;
+            snprintf(buf, sizeof(buf), "<bytes %zu>", n);
+            return dup_cadena(buf);
+        }
+        case LAT_TENSOR: {
+            LatTensor* t = v.como.tensor;
+            if (!t) return dup_cadena("<tensor>");
+            const char* nt = "f32";
+            switch (t->tipo) {
+                case LAT_TENSOR_F32: nt = "f32"; break;
+                case LAT_TENSOR_F64: nt = "f64"; break;
+                case LAT_TENSOR_I32: nt = "i32"; break;
+                case LAT_TENSOR_I64: nt = "i64"; break;
+            }
+            /* Resumen compacto sin volcar los elementos: "<tensor f32 [2, 3]>". */
+            size_t cap = 64 + t->grado * 24;
+            char* r = (char*)malloc(cap);
+            if (!r) return dup_cadena("<tensor>");
+            size_t n = (size_t)snprintf(r, cap, "<tensor %s [", nt);
+            for (size_t i = 0; i < t->grado && n < cap; i++)
+                n += (size_t)snprintf(r + n, cap - n, "%s%zu",
+                                      i ? ", " : "", t->forma[i]);
+            if (n < cap) snprintf(r + n, cap - n, "]>");
+            return r;
+        }
         case LAT_ENUM:
             return dup_cadena(v.como.enu->miembro);
     }
@@ -1970,6 +2288,8 @@ LatValor lat_tipo(LatValor v) {
         case LAT_DICCIONARIO: return lat_cadena("dic");
         case LAT_RANGO:       return lat_cadena("rango");
         case LAT_ARREGLO:     return lat_cadena("arreglo");
+        case LAT_BYTES:       return lat_cadena("bytes");
+        case LAT_TENSOR:      return lat_cadena("tensor");
         case LAT_OBJETO:      return lat_cadena(v.como.objeto && v.como.objeto->clase ? v.como.objeto->clase : "objeto");
         case LAT_FUNCION:     return lat_cadena("funcion");
         case LAT_MODULO:      return lat_cadena("modulo");
@@ -2243,6 +2563,14 @@ LatValor lat_valor_retener(LatValor v) {
             if (v.como.objeto)
                 v.como.objeto->refs++;
             break;
+        case LAT_BYTES:
+            if (v.como.bytes)
+                v.como.bytes->refs++;
+            break;
+        case LAT_TENSOR:
+            if (v.como.tensor)
+                v.como.tensor->refs++;
+            break;
         case LAT_FUNCION:
             break;
         default:
@@ -2309,6 +2637,30 @@ void lat_valor_liberar(LatValor v) {
         }
         case LAT_FUNCION:
             break;
+        case LAT_BYTES: {
+            LatBytes* b = v.como.bytes;
+            if (!b) break;
+            if (b->refs > 0) b->refs--;
+            if (b->refs == 0) {
+                bytes_liberar_buffer(b);
+                lat_registro_dar_de_baja(b);
+                free(b);
+            }
+            break;
+        }
+        case LAT_TENSOR: {
+            LatTensor* t = v.como.tensor;
+            if (!t) break;
+            if (t->refs > 0) t->refs--;
+            if (t->refs == 0) {
+                free(t->forma);
+                free(t->pasos);
+                if (t->propietario) lat_memoria_alineada_liberar(t->propietario);
+                lat_registro_dar_de_baja(t);
+                free(t);
+            }
+            break;
+        }
         case LAT_MODULO: {
             LatModulo* mod = v.como.modulo;
             if (!mod) break;
@@ -2346,6 +2698,8 @@ static const char *_nombre_latipo(LatTipo t) {
         case LAT_PUNTERO:     return "puntero";
         case LAT_RANGO:       return "rango";
         case LAT_ARREGLO:     return "arreglo";
+        case LAT_BYTES:       return "bytes";
+        case LAT_TENSOR:      return "tensor";
         default:              return "desconocido";
     }
 }
@@ -2445,6 +2799,14 @@ LatValor lat_longitud(LatValor v) {
     if (v.tipo == LAT_ARREGLO) return lat_numero((double)v.como.arreglo->longitud);
     if (v.tipo == LAT_DICCIONARIO) return lat_numero((double)v.como.dic->longitud);
     if (v.tipo == LAT_CADENA) return lat_numero((double)cadena_contar_caracteres(v.como.cadena));
+    if (v.tipo == LAT_BYTES) return lat_numero((double)(v.como.bytes ? v.como.bytes->longitud : 0));
+    if (v.tipo == LAT_TENSOR) {
+        LatTensor* t = v.como.tensor;
+        if (!t) return lat_numero(0);
+        double total = 1;
+        for (size_t i = 0; i < t->grado; i++) total *= (double)t->forma[i];
+        return lat_numero(total);
+    }
     return lat_numero(0);
 }
 

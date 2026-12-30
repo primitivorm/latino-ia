@@ -51,6 +51,13 @@ struct ObjetivoManifiesto {
     std::string salida;
 };
 
+// Dependencia local declarada en `dependencias.<nombre>.ruta` (PLAN_IA.md, IA11).
+// Las dependencias remotas y el registro siguen fuera de alcance en v1.
+struct DependenciaLocal {
+    std::string nombre;
+    std::string ruta;
+};
+
 struct Manifiesto {
     // Ruta y directorio del archivo del que se cargó el manifiesto.
     std::string ruta;
@@ -58,6 +65,7 @@ struct Manifiesto {
 
     PaqueteManifiesto paquete;
     ObjetivoManifiesto objetivo;
+    std::vector<DependenciaLocal> dependencias;
 
     // Valores predeterminados del plan: depuracion {0, cierto} y
     // produccion {2, falso}.

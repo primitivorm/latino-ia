@@ -31,6 +31,10 @@ public:
     // para agregar "-l<lib>" a la línea de enlace.
     const std::set<std::string>& bibliotecasEnlazadas() const { return bibliotecasEnlazar; }
 
+    // PLAN_IA.md (IA4): librerías nativas detectadas durante generar() (para
+    // la carga selectiva de runtime/libs/*.c; ver invocador_c.h).
+    const std::set<std::string>& libreriasUsadas() const { return libsUsadas; }
+
 private:
     struct InfoFuncion {
         size_t numParametros;

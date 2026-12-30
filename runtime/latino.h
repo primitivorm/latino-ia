@@ -17,6 +17,7 @@
 
 #include <setjmp.h>
 #include <stddef.h>
+#include <stdint.h>
 
 typedef enum {
     LAT_NULO,
@@ -31,7 +32,9 @@ typedef enum {
     LAT_PUNTERO, /* PLAN_FFI.md (F3): puntero nativo opaco (void*) */
     LAT_ENUM,    /* Enumerador: valor entero con nombre */
     LAT_RANGO,   /* Rango entero lazy (no materializa sus elementos). */
-    LAT_ARREGLO  /* Arreglo de tamaño fijo tipado (estilo C#). */
+    LAT_ARREGLO, /* Arreglo de tamaño fijo tipado (estilo C#). */
+    LAT_BYTES,   /* PLAN_IA.md (IA2): buffer binario con longitud arbitraria. */
+    LAT_TENSOR   /* PLAN_IA.md (IA3): tensor numérico con buffer contiguo/vista. */
 } LatTipo;
 
 typedef struct LatValor LatValor;
@@ -40,6 +43,8 @@ typedef struct LatDic LatDic;
 typedef struct LatObjeto LatObjeto;
 typedef struct LatModulo LatModulo;
 typedef struct LatArreglo LatArreglo;
+typedef struct LatBytes LatBytes;
+typedef struct LatTensor LatTensor;
 typedef struct {
     double inicio;
     double fin;
@@ -72,6 +77,8 @@ struct LatValor {
         void* puntero;  /* PLAN_FFI.md (F3): opaco, sin ref-conteo */
         LatRango rango;
         LatArreglo* arreglo;
+        LatBytes* bytes; /* PLAN_IA.md (IA2): buffer binario */
+        LatTensor* tensor; /* PLAN_IA.md (IA3): tensor numérico */
         LatEnum* enu;   /* Enumerador: tipo + miembro + valor (cadenas estaticas) */
     } como;
 };
@@ -102,6 +109,60 @@ struct LatArreglo {
     char* clase_elemento;
 };
 
+/* PLAN_IA.md (IA2): buffer de bytes de longitud arbitraria. Cada instancia es
+ * un único bloque registrado en el GC (LAT_BLOQUE_BYTES); el buffer crudo
+ * `datos` nunca se registra ni se escanea. `propietario` indica quién libera
+ * el buffer: LAT_BYTES_MALLOC (reservado con lat_memoria_alineada_reservar,
+ * alineado a 64 bytes), LAT_BYTES_MMAP (vista mapeada de archivo, de solo
+ * lectura) o LAT_BYTES_PRESTADO (vista sobre otro LatBytes o préstamo
+ * externo, nunca libera datos ajenos). Las vistas guardan en `origen` el
+ * bloque dueño, que marcar_valor mantiene vivo recursivamente. */
+typedef enum {
+    LAT_BYTES_PRESTADO = 0,
+    LAT_BYTES_MALLOC = 1,
+    LAT_BYTES_MMAP = 2
+} LatBytesPropietario;
+
+struct LatBytes {
+    size_t refs;
+    uint8_t* datos;
+    size_t longitud;
+    int propietario;         /* LatBytesPropietario */
+    struct LatBytes* origen; /* vista: dueño que mantiene vivo el buffer */
+    void* mapeo;             /* base mapeada (mmap/MapViewOfFile) si es dueño */
+    size_t longitud_mapeo;   /* longitud a desmapear (munmap en Unix) */
+};
+
+/* PLAN_IA.md (IA3): tipo escalar de un tensor. f32/f64 soportan aritmética y
+ * matmul; i32/i64 se usan para tokens, máscaras e índices. */
+typedef enum {
+    LAT_TENSOR_F32 = 0,
+    LAT_TENSOR_F64 = 1,
+    LAT_TENSOR_I32 = 2,
+    LAT_TENSOR_I64 = 3
+} LatTensorTipo;
+
+/* Tensor numérico: cada instancia es un único bloque registrado en el GC
+ * (LAT_BLOQUE_TENSOR). El buffer crudo (alineado a 64 bytes, fuera del GC)
+ * pertenece solo al tensor propietario (`propietario != NULL`); las vistas
+ * (rebanar/remodelar/transponer/aplanar) guardan en `base` al dueño y
+ * comparten sus datos con `desplazamiento` y `pasos` en elementos. marcar_valor
+ * marca recursivamente `base`; liberar_bloque_shallow solo libera el buffer si
+ * este tensor es el propietario. `forma`/`pasos` son arreglos de `grado`
+ * elementos (pueden ser NULL cuando grado == 0, tensor escalar). */
+struct LatTensor {
+    size_t refs;
+    int tipo;               /* LatTensorTipo */
+    size_t grado;
+    size_t* forma;
+    size_t* pasos;          /* en elementos, no en bytes */
+    size_t desplazamiento;  /* en elementos desde `datos` */
+    void* datos;            /* buffer base del dueño */
+    void* propietario;      /* buffer propio alineado, o NULL si es vista */
+    struct LatTensor* base; /* vista: dueño que mantiene vivo el buffer */
+    size_t bytes;           /* bytes del buffer propiedad (0 si es vista) */
+};
+
 struct LatDic {
     size_t refs;      /* Fase 19: contador de referencias */
     char** claves;
@@ -115,6 +176,10 @@ LatValor lat_nulo(void);
 LatValor lat_logico(int b);
 LatValor lat_numero(double n);
 LatValor lat_cadena(const char* s);
+/* PLAN_IA.md (IA2): crea una cadena con exactamente `largo` bytes copiados
+ * literalmente (sin interpretar secuencias de escape). El bloque resultante
+ * añade un NUL final por compatibilidad con el resto del runtime. */
+LatValor lat_cadena_desde_bytes(const void* datos, size_t largo);
 LatValor lat_lista_de(size_t n, ...);            /* n elementos LatValor */
 LatValor lat_dic_de(size_t n, ...);              /* n pares: clave, valor (ambos LatValor) */
 LatValor lat_lista_de_args(size_t n, const LatValor* args);
@@ -187,6 +252,18 @@ LatValor lat_obtener_excepcion(void);
  * reciente. Si no hay intento activo, termina el programa (o recupera el
  * control si hay una barrera REPL activa, ver PLAN_REPL.md). */
 void lat_lanzar(LatValor valor);
+
+/* PLAN_IA.md (IA1): lanza una excepción cuyo valor es una cadena formateada.
+ * `formato` usa la sintaxis de printf y el mensaje se construye sin procesar
+ * secuencias de escape (a diferencia de lat_cadena). El buffer temporal se
+ * libera antes de llamar a lat_lanzar; el valor lanzado es un bloque cadena
+ * normal del runtime (registrado en el GC y capturable con intentar/atrapar).
+ *
+ * Contrato para librerías nativas de IA: validar y liberar cualquier recurso
+ * nativo temporal ANTES de llamar aquí; nunca usar abort()/exit() para
+ * errores recuperables. Los hilos trabajadores nativos no pueden llamar a
+ * esta función (ni tocar LatValor/GC): solo operan sobre buffers crudos. */
+void lat_lanzar_error(const char *formato, ...);
 
 /* --- Barrera de recuperación del REPL (input/PLAN_REPL.md, D5) --- */
 /* Un error fatal del runtime (lat_error, división entre cero, lanzar sin
@@ -358,8 +435,40 @@ typedef enum {
     LAT_BLOQUE_DIC,
     LAT_BLOQUE_OBJETO,
     LAT_BLOQUE_MODULO,
-    LAT_BLOQUE_ARREGLO
+    LAT_BLOQUE_ARREGLO,
+    LAT_BLOQUE_BYTES,  /* PLAN_IA.md (IA2): LatBytes + buffer crudo propio */
+    LAT_BLOQUE_TENSOR  /* PLAN_IA.md (IA3): LatTensor + buffer crudo propio */
 } LatBloqueTipo;
+
+/* --- PLAN_IA.md (IA1): helpers reutilizables para librerías nativas ---
+ * Validación en la frontera, memoria alineada y registro de bloques nuevos.
+ * Las librerías de IA (binario, tensor, ...) los usan para no duplicar el
+ * patrón de validación/registro ni asumir la representación de g_registro. */
+
+/* Alineación mínima de los buffers de datos (bytes): 64. */
+#define LAT_ALINEACION_MEMORIA ((size_t)64)
+
+/* Valida que `v` sea un número finito, no negativo, sin parte fraccionaria y
+ * representable en size_t. Si no, lanza una excepción capturable cuyo mensaje
+ * incluye `contexto` (p. ej. "tensor.crear"). */
+size_t lat_numero_a_tamanio(LatValor v, const char *contexto);
+
+/* Multiplica a*b con detección de desbordamiento de size_t. Si desborda,
+ * lanza una excepción capturable cuyo mensaje incluye `contexto`. */
+size_t lat_tamanio_multiplicar(size_t a, size_t b, const char *contexto);
+
+/* Asignador alineado a LAT_ALINEACION_MEMORIA (64 bytes), simétrico entre
+ * plataformas (_aligned_malloc/_aligned_free en Windows, posix_memalign/free
+ * en Unix). Devuelve NULL si no hay memoria; un tamaño 0 reserva un bloque
+ * mínimo válido. La memoria devuelta no está inicializada. */
+void* lat_memoria_alineada_reservar(size_t bytes);
+void  lat_memoria_alineada_liberar(void* ptr);
+
+/* Reserva un bloque a cero y lo registra en el GC con `tipo`. Es el punto de
+ * entrada para los bloques nuevos de IA (IA2/IA3 agregarán sus LatBloqueTipo
+ * y sus casos en liberar_bloque_shallow/marcar_valor). Devuelve NULL si no
+ * hay memoria. */
+void* lat_bloque_nuevo(size_t bytes, LatBloqueTipo tipo);
 
 void lat_registro_registrar(void* ptr, LatBloqueTipo tipo);
 void lat_registro_dar_de_baja(void* ptr);

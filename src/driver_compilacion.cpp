@@ -63,6 +63,35 @@ FuncionDef* buscarFuncionEntrada(Programa& programa) {
 // insertando las sentencias del archivo incluido en el lugar del nodo.
 // Los archivos ya procesados se rastrean con 'visitados' para evitar ciclos.
 // ---------------------------------------------------------------------------
+static const std::vector<std::pair<std::string, std::string>>* g_rutasDeps = nullptr;
+
+static fs::path resolverRutaInclusion(const fs::path& dirBase,
+                                      const std::string& mod) {
+    std::error_code ec;
+    fs::path directa = dirBase / mod;
+    if (fs::is_regular_file(directa, ec)) return directa;
+    if (g_rutasDeps) {
+        for (const auto& dep : *g_rutasDeps) {
+            const std::string& nombre = dep.first;
+            const fs::path dirDep(dep.second);
+            const std::string prefijo = nombre + "/";
+            if (mod.size() > prefijo.size() &&
+                mod.compare(0, prefijo.size(), prefijo) == 0) {
+                const std::string resto = mod.substr(prefijo.size());
+                fs::path c1 = dirDep / resto;
+                if (fs::is_regular_file(c1, ec)) return c1;
+                fs::path c2 = dirDep / "fuente" / resto;
+                if (fs::is_regular_file(c2, ec)) return c2;
+            }
+            fs::path c3 = dirDep / mod;
+            if (fs::is_regular_file(c3, ec)) return c3;
+            fs::path c4 = dirDep / "fuente" / mod;
+            if (fs::is_regular_file(c4, ec)) return c4;
+        }
+    }
+    return directa;
+}
+
 bool procesarInclusionesLatImpl(Programa& programa, const fs::path& dirBase,
                                 std::set<std::string>& visitados) {
     ListaSent nueva;
@@ -83,8 +112,10 @@ bool procesarInclusionesLatImpl(Programa& programa, const fs::path& dirBase,
             continue;
         }
 
-        fs::path ruta = dirBase / mod;
-        std::string rutaStr = ruta.generic_string();
+        fs::path ruta = resolverRutaInclusion(dirBase, mod);
+        std::error_code ecCanon;
+        fs::path rutaNorm = fs::weakly_canonical(ruta, ecCanon);
+        std::string rutaStr = ecCanon ? ruta.generic_string() : rutaNorm.generic_string();
 
         if (visitados.count(rutaStr)) {
             // Inclusión circular o duplicada: ignorar silenciosamente.
@@ -198,7 +229,13 @@ int compilarArchivo(const OpcionesCompilacion& opciones) {
         fs::path dirBase = fs::path(ruta).parent_path();
         std::set<std::string> visitados;
         visitados.insert(fs::absolute(ruta).generic_string());
-        if (!procesarInclusionesLat(*programa, dirBase.generic_string(), visitados))
+        const auto* prevDeps = g_rutasDeps;
+        g_rutasDeps = opciones.rutasDependencias.empty()
+                          ? nullptr
+                          : &opciones.rutasDependencias;
+        bool okInc = procesarInclusionesLat(*programa, dirBase.generic_string(), visitados);
+        g_rutasDeps = prevDeps;
+        if (!okInc)
             return 1;
     }
 
@@ -237,6 +274,15 @@ int compilarArchivo(const OpcionesCompilacion& opciones) {
                      "--ast, --solo-c o --solo-ir.\n";
         return 2;
     }
+
+    // PLAN_IA.md (IA4): librerías nativas usadas (anotadas por el análisis
+    // semántico) para la carga selectiva de runtime/libs/*.c. principal/inicio
+    // con (argc, argv) usa lat_sis_args() del runtime `sis`, que el código
+    // generado invoca aunque el fuente no escriba `sis.*`.
+    std::vector<std::string> libreriasUsadas(semantico.libreriasUsadas().begin(),
+                                             semantico.libreriasUsadas().end());
+    if (funcionEntrada && funcionEntrada->parametros.size() == 2)
+        libreriasUsadas.push_back("sis");
 
     // Volcado del AST (depuración).
     if (modoAst) {
@@ -328,6 +374,10 @@ int compilarArchivo(const OpcionesCompilacion& opciones) {
         opcLlvm.perfil = opciones.perfil;
         opcLlvm.bibliotecasEnlazar.assign(generadorLlvm.bibliotecasEnlazadas().begin(),
                                           generadorLlvm.bibliotecasEnlazadas().end());
+        // PLAN_IA.md (IA4): carga selectiva también en el enlace del backend
+        // LLVM (compilarLLVMAEjecutable reenvía a OpcionesC).
+        opcLlvm.cargaSelectivaLibrerias = true;
+        opcLlvm.libreriasUsadas = libreriasUsadas;
         int codigo = compilarLLVMAEjecutable(*modulo, salidaAbs, opcLlvm);
         if (codigo != 0)
             return 1;
@@ -408,6 +458,14 @@ int compilarArchivo(const OpcionesCompilacion& opciones) {
     opc.perfil = opciones.perfil;
     opc.bibliotecasEnlazar.assign(generador.bibliotecasEnlazadas().begin(),
                                   generador.bibliotecasEnlazadas().end());
+    // PLAN_IA.md (IA4): unión de lo anotado por el semántico y lo detectado
+    // durante la generación C (mismo contrato; carga selectiva activada).
+    {
+        std::set<std::string> libs(libreriasUsadas.begin(), libreriasUsadas.end());
+        libs.insert(generador.libreriasUsadas().begin(), generador.libreriasUsadas().end());
+        opc.libreriasUsadas.assign(libs.begin(), libs.end());
+    }
+    opc.cargaSelectivaLibrerias = true;
     int codigo = compilarAEjecutable(archivoC.string(), salidaAbs, opc);
     if (codigo != 0)
         return 1;

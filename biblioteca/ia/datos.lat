@@ -1,0 +1,252 @@
+// biblioteca/ia/datos.lat — PLAN_IA.md (IA7): carga de corpus, tokenización,
+// ventanas (x, y) de longitud fija, lotes, barajado determinista, división
+// entrenamiento/validación y estadísticas.
+//
+// Uso (se incluye textualmente, como el resto de biblioteca/ia):
+//   incluir "tensor"
+//   incluir "tokenizador"
+//   incluir "../biblioteca/ia/datos.lat"
+//   texto = datos_leer_corpus("corpus.txt")
+//   tok = tokenizador.entrenar(texto, 300)
+//   ids = datos_tokenizar(tok, texto)
+//   ds = datos_ventanas(ids, 8)
+//   lote = datos_lote(ds, [0, 2, 1])
+//
+// Todas las funciones delegan el trabajo pesado en las librerías nativas
+// (`binario`, `tokenizador`, `tensor`, `ia`). v1 es monohilo: no se usan
+// `hilo`/trabajadores aquí (ver decisión de IA7 en input/PLAN_IA.md).
+// Los errores de validación se lanzan con `lanzar`, capturables con
+// `intentar`/`atrapar`.
+
+incluir "tensor"
+incluir "ia"
+incluir "mate"
+incluir "binario"
+incluir "lista"
+incluir "dic"
+incluir "tokenizador"
+
+// --- Utilidades internas --------------------------------------------------
+
+funcion _datos_es_entero_positivo(v)
+    si tipo(v) != "numero"
+        retornar falso
+    fin
+    si mate.truncar(v) != v
+        retornar falso
+    fin
+    retornar v >= 1
+fin
+
+funcion _datos_tamanio_ids(ids)
+    si tipo(ids) == "tensor"
+        retornar tensor.tamanio(ids)
+    fin
+    si tipo(ids) == "lista"
+        retornar ids.longitud()
+    fin
+    lanzar "datos: los tokens deben ser un tensor o una lista"
+    retornar 0
+fin
+
+funcion _datos_leer_id(ids, i)
+    si tipo(ids) == "tensor"
+        retornar tensor.leer(ids, [i])
+    fin
+    retornar ids[i]
+fin
+
+funcion _datos_validar_lista_ids(ids, contexto)
+    si tipo(ids) == "tensor"
+        si tensor.grado(ids) != 1
+            lanzar contexto .. ": los tokens deben ser un tensor 1-D"
+        fin
+    osi tipo(ids) != "lista"
+        lanzar contexto .. ": los tokens deben ser un tensor 1-D o una lista"
+    fin
+fin
+
+// --- Carga y tokenización -------------------------------------------------
+
+// Lee el corpus de `ruta` como texto UTF-8 validado (sin NUL internos).
+// Usa `binario.leer` + `binario.a_cadena` para que un archivo ausente o un
+// UTF-8 inválido sea un error capturable con `intentar`/`atrapar`.
+funcion datos_leer_corpus(ruta)
+    b = binario.leer(ruta)
+    tam = binario.tamanio(b)
+    retornar binario.a_cadena(b, 0, tam)
+fin
+
+// Tokeniza `texto` con el tokenizador `tok`; devuelve un tensor i32 [n].
+funcion datos_tokenizar(tok, texto)
+    retornar tokenizador.codificar(tok, texto)
+fin
+
+// --- Ventanas (x, y) ------------------------------------------------------
+
+// Crea ventanas de longitud fija para modelado de siguiente token:
+//   x[i] = ids[i .. i+longitud)
+//   y[i] = ids[i+1 .. i+longitud+1)
+// Devuelve un diccionario con "x" e "y" (tensores i32 [n, longitud]),
+// "n" (número de ventanas) y "longitud". Requiere al menos longitud + 1 ids.
+funcion datos_ventanas(ids, longitud)
+    _datos_validar_lista_ids(ids, "datos_ventanas")
+    si _datos_es_entero_positivo(longitud) == falso
+        lanzar "datos_ventanas: longitud debe ser un entero positivo"
+    fin
+    total = _datos_tamanio_ids(ids)
+    si total < longitud + 1
+        lanzar "datos_ventanas: se necesitan al menos longitud + 1 tokens"
+    fin
+    n = total - longitud
+    x = tensor.crear([n, longitud], "i32")
+    y = tensor.crear([n, longitud], "i32")
+    desde (i = 0; i < n; i++)
+        desde (j = 0; j < longitud; j++)
+            tensor.escribir(x, [i, j], _datos_leer_id(ids, i + j))
+            tensor.escribir(y, [i, j], _datos_leer_id(ids, i + j + 1))
+        fin
+    fin
+    retornar {"x": x, "y": y, "n": n, "longitud": longitud}
+fin
+
+// --- Lotes ----------------------------------------------------------------
+
+// Construye un lote con los índices `indices` (lista o tensor 1-D) sobre las
+// ventanas de `ds`. Devuelve {"x", "y", "n", "longitud"} con forma [n, L].
+funcion datos_lote(ds, indices)
+    si tipo(ds) != "dic"
+        lanzar "datos_lote: el primer argumento debe ser un conjunto de ventanas"
+    fin
+    n_total = ds["n"]
+    longitud = ds["longitud"]
+    _datos_validar_lista_ids(indices, "datos_lote")
+    b = _datos_tamanio_ids(indices)
+    si b < 1
+        lanzar "datos_lote: el lote debe tener al menos un ejemplo"
+    fin
+    bx = tensor.crear([b, longitud], "i32")
+    by = tensor.crear([b, longitud], "i32")
+    desde (k = 0; k < b; k++)
+        idx = _datos_leer_id(indices, k)
+        si tipo(idx) != "numero" || mate.truncar(idx) != idx || idx < 0 || idx >= n_total
+            lanzar "datos_lote: indice fuera de rango"
+        fin
+        desde (j = 0; j < longitud; j++)
+            tensor.escribir(bx, [k, j], tensor.leer(ds["x"], [idx, j]))
+            tensor.escribir(by, [k, j], tensor.leer(ds["y"], [idx, j]))
+        fin
+    fin
+    retornar {"x": bx, "y": by, "n": b, "longitud": longitud}
+fin
+
+// --- Barajado determinista ------------------------------------------------
+
+// Permutación determinista de [0, n) usando ia.semilla(semilla) y
+// ia.permutacion(n) (el estado del RNG de `ia` queda fijado por `semilla`).
+funcion datos_permutacion(n, semilla)
+    ia.semilla(semilla)
+    retornar ia.permutacion(n)
+fin
+
+// Baraja las ventanas de `ds` de forma determinista para una `semilla` dada.
+// Devuelve un conjunto nuevo con "x", "y", "n", "longitud" y "orden" (la lista
+// de índices originales en el orden barajado).
+funcion datos_barajar(ds, semilla = 0)
+    si tipo(ds) != "dic"
+        lanzar "datos_barajar: el primer argumento debe ser un conjunto de ventanas"
+    fin
+    n = ds["n"]
+    orden = datos_permutacion(n, semilla)
+    resultado = datos_lote(ds, orden)
+    resultado["orden"] = orden
+    retornar resultado
+fin
+
+// --- División entrenamiento/validación ------------------------------------
+
+// Divide `ds` de forma determinista (barajado con `semilla`) en dos conjuntos:
+// `entrenamiento` con floor(n * proporcion) ejemplos y `validacion` con el
+// resto. Ambos deben quedar no vacíos.
+funcion datos_dividir(ds, proporcion = 0.8, semilla = 0)
+    si tipo(ds) != "dic"
+        lanzar "datos_dividir: el primer argumento debe ser un conjunto de ventanas"
+    fin
+    si tipo(proporcion) != "numero" || mate.es_nan(proporcion) || mate.es_infinito(proporcion) || proporcion <= 0 || proporcion >= 1
+        lanzar "datos_dividir: proporcion debe estar en (0, 1)"
+    fin
+    n = ds["n"]
+    si n < 2
+        lanzar "datos_dividir: se necesitan al menos 2 ventanas para dividir"
+    fin
+    n_entrenamiento = mate.piso(n * proporcion)
+    si n_entrenamiento < 1 || n_entrenamiento >= n
+        lanzar "datos_dividir: la division debe dejar ejemplos en ambos conjuntos"
+    fin
+    orden = datos_permutacion(n, semilla)
+    indices_ent = []
+    indices_val = []
+    desde (i = 0; i < n; i++)
+        si i < n_entrenamiento
+            lista.agregar(indices_ent, orden[i])
+        sino
+            lista.agregar(indices_val, orden[i])
+        fin
+    fin
+    retornar {
+        "entrenamiento": datos_lote(ds, indices_ent),
+        "validacion": datos_lote(ds, indices_val),
+        "orden": orden,
+        "n_entrenamiento": n_entrenamiento,
+        "n_validacion": n - n_entrenamiento
+    }
+fin
+
+// --- Estadísticas ---------------------------------------------------------
+
+// Estadísticas sobre las entradas "x" de un conjunto de ventanas:
+// "ejemplos", "longitud", "tokens", "min", "max", "media" y "vocabulario"
+// (número de ids distintos en x).
+funcion datos_estadisticas(ds)
+    si tipo(ds) != "dic"
+        lanzar "datos_estadisticas: el primer argumento debe ser un conjunto de ventanas"
+    fin
+    n = ds["n"]
+    longitud = ds["longitud"]
+    total = n * longitud
+    si total < 1
+        lanzar "datos_estadisticas: el conjunto esta vacio"
+    fin
+    x = ds["x"]
+    suma = 0
+    minimo = tensor.leer(x, [0, 0])
+    maximo = minimo
+    vistos = {}
+    vocabulario = 0
+    desde (i = 0; i < n; i++)
+        desde (j = 0; j < longitud; j++)
+            v = tensor.leer(x, [i, j])
+            suma = suma + v
+            si v < minimo
+                minimo = v
+            fin
+            si v > maximo
+                maximo = v
+            fin
+            clave = acadena(v)
+            si dic.contiene(vistos, clave) == falso
+                vistos[clave] = cierto
+                vocabulario = vocabulario + 1
+            fin
+        fin
+    fin
+    retornar {
+        "ejemplos": n,
+        "longitud": longitud,
+        "tokens": total,
+        "min": minimo,
+        "max": maximo,
+        "media": suma / total,
+        "vocabulario": vocabulario
+    }
+fin
