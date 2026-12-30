@@ -6,6 +6,9 @@
  */
 
 #define _CRT_SECURE_NO_WARNINGS
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 
 #include "http.h"
 
@@ -79,9 +82,6 @@ static int socket_registrar(lat_socket_t s, int es_servidor) {
             return i + 1; /* IDs 1-based */
         }
     }
-    lat_cerrar_socket(s);
-    lat_lanzar_error("http: limite de sockets abiertos alcanzado (%d)",
-                     HTTP_MAX_SOCKETS);
     return -1;
 }
 
@@ -349,14 +349,16 @@ static LatValor parsear_cabeceras_a_dic(const char* inicio, const char* fin) {
     return cab;
 }
 
-static LatValor parsear_peticion_impl(const char* datos, size_t len,
-                                      const char* ctx) {
+static int parsear_peticion_impl(const char* datos, size_t len,
+                                 const char* ctx, LatValor* out,
+                                 char* err, size_t err_cap) {
     size_t pos_cuerpo = 0;
     const char* fin_cab = buscar_fin_cabeceras(datos, len, &pos_cuerpo);
     if (!fin_cab) {
-        lat_lanzar_error("%s: peticion HTTP incompleta (sin separador de cabeceras)",
-                         ctx);
-        return lat_nulo();
+        snprintf(err, err_cap,
+                 "%s: peticion HTTP incompleta (sin separador de cabeceras)",
+                 ctx);
+        return 0;
     }
     const char* nl = (const char*)memchr(datos, '\n', (size_t)(fin_cab - datos));
     size_t primera_len = nl ? (size_t)(nl - datos) : (size_t)(fin_cab - datos);
@@ -364,16 +366,16 @@ static LatValor parsear_peticion_impl(const char* datos, size_t len,
 
     const char* sp1 = (const char*)memchr(datos, ' ', primera_len);
     if (!sp1) {
-        lat_lanzar_error("%s: linea de peticion HTTP invalida", ctx);
-        return lat_nulo();
+        snprintf(err, err_cap, "%s: linea de peticion HTTP invalida", ctx);
+        return 0;
     }
     size_t metodo_len = (size_t)(sp1 - datos);
     const char* resto = sp1 + 1;
     size_t resto_len = primera_len - metodo_len - 1;
     const char* sp2 = (const char*)memchr(resto, ' ', resto_len);
     if (!sp2) {
-        lat_lanzar_error("%s: linea de peticion HTTP invalida", ctx);
-        return lat_nulo();
+        snprintf(err, err_cap, "%s: linea de peticion HTTP invalida", ctx);
+        return 0;
     }
     size_t target_len = (size_t)(sp2 - resto);
     const char* version_ptr = sp2 + 1;
@@ -398,17 +400,20 @@ static LatValor parsear_peticion_impl(const char* datos, size_t len,
     pares[6] = lat_cadena("version");   pares[7] = version;
     pares[8] = lat_cadena("cabeceras"); pares[9] = cab;
     pares[10] = lat_cadena("cuerpo");   pares[11] = cuerpo;
-    return lat_dic_de_args(6, pares);
+    *out = lat_dic_de_args(6, pares);
+    return 1;
 }
 
-static LatValor parsear_respuesta_impl(const char* datos, size_t len,
-                                       const char* ctx) {
+static int parsear_respuesta_impl(const char* datos, size_t len,
+                                  const char* ctx, LatValor* out,
+                                  char* err, size_t err_cap) {
     size_t pos_cuerpo = 0;
     const char* fin_cab = buscar_fin_cabeceras(datos, len, &pos_cuerpo);
     if (!fin_cab) {
-        lat_lanzar_error("%s: respuesta HTTP incompleta (sin separador de cabeceras)",
-                         ctx);
-        return lat_nulo();
+        snprintf(err, err_cap,
+                 "%s: respuesta HTTP incompleta (sin separador de cabeceras)",
+                 ctx);
+        return 0;
     }
     const char* nl = (const char*)memchr(datos, '\n', (size_t)(fin_cab - datos));
     size_t primera_len = nl ? (size_t)(nl - datos) : (size_t)(fin_cab - datos);
@@ -416,8 +421,8 @@ static LatValor parsear_respuesta_impl(const char* datos, size_t len,
 
     const char* sp1 = (const char*)memchr(datos, ' ', primera_len);
     if (!sp1) {
-        lat_lanzar_error("%s: linea de estado HTTP invalida", ctx);
-        return lat_nulo();
+        snprintf(err, err_cap, "%s: linea de estado HTTP invalida", ctx);
+        return 0;
     }
     size_t ver_len = (size_t)(sp1 - datos);
     const char* resto = sp1 + 1;
@@ -429,16 +434,17 @@ static LatValor parsear_respuesta_impl(const char* datos, size_t len,
 
     char cod_buf[32];
     if (cod_len == 0 || cod_len >= sizeof(cod_buf)) {
-        lat_lanzar_error("%s: codigo de estado HTTP invalido", ctx);
-        return lat_nulo();
+        snprintf(err, err_cap, "%s: codigo de estado HTTP invalido", ctx);
+        return 0;
     }
     memcpy(cod_buf, resto, cod_len);
     cod_buf[cod_len] = '\0';
     char* fin_num = NULL;
     long estado = strtol(cod_buf, &fin_num, 10);
     if (!fin_num || *fin_num != '\0' || estado < 100 || estado > 999) {
-        lat_lanzar_error("%s: codigo de estado HTTP invalido: %s", ctx, cod_buf);
-        return lat_nulo();
+        snprintf(err, err_cap, "%s: codigo de estado HTTP invalido: %s",
+                 ctx, cod_buf);
+        return 0;
     }
 
     LatValor version = lat_cadena_desde_bytes(datos, ver_len);
@@ -452,7 +458,8 @@ static LatValor parsear_respuesta_impl(const char* datos, size_t len,
     pares[4] = lat_cadena("razon");     pares[5] = razon;
     pares[6] = lat_cadena("cabeceras"); pares[7] = cab;
     pares[8] = lat_cadena("cuerpo");    pares[9] = cuerpo;
-    return lat_dic_de_args(5, pares);
+    *out = lat_dic_de_args(5, pares);
+    return 1;
 }
 
 static int formatear_respuesta_buf(Buf* out, int estado, const char* cuerpo,
@@ -587,13 +594,27 @@ static int leer_mensaje_http(lat_socket_t s, Buf* out, int hasta_eof,
  * ---------------------------------------------------------------------- */
 
 LatValor lat_http_parsear_peticion(LatValor texto_v) {
-    const char* texto = texto_valor(texto_v, "http.parsear_peticion");
-    return parsear_peticion_impl(texto, strlen(texto), "http.parsear_peticion");
+    const char* ctx = "http.parsear_peticion";
+    const char* texto = texto_valor(texto_v, ctx);
+    LatValor r = lat_nulo();
+    char err[256];
+    if (!parsear_peticion_impl(texto, strlen(texto), ctx, &r, err, sizeof(err))) {
+        lat_lanzar_error("%s", err);
+        return lat_nulo();
+    }
+    return r;
 }
 
 LatValor lat_http_parsear_respuesta(LatValor texto_v) {
-    const char* texto = texto_valor(texto_v, "http.parsear_respuesta");
-    return parsear_respuesta_impl(texto, strlen(texto), "http.parsear_respuesta");
+    const char* ctx = "http.parsear_respuesta";
+    const char* texto = texto_valor(texto_v, ctx);
+    LatValor r = lat_nulo();
+    char err[256];
+    if (!parsear_respuesta_impl(texto, strlen(texto), ctx, &r, err, sizeof(err))) {
+        lat_lanzar_error("%s", err);
+        return lat_nulo();
+    }
+    return r;
 }
 
 LatValor lat_http_formatear_respuesta(LatValor estado_v, LatValor cuerpo_v,
@@ -672,6 +693,12 @@ LatValor lat_http_escuchar(LatValor host_v, LatValor puerto_v) {
     }
 
     int id = socket_registrar(s, 1);
+    if (id < 0) {
+        lat_cerrar_socket(s);
+        lat_lanzar_error("http: limite de sockets abiertos alcanzado (%d)",
+                         HTTP_MAX_SOCKETS);
+        return lat_nulo();
+    }
     return lat_numero((double)id);
 }
 
@@ -729,9 +756,26 @@ LatValor lat_http_aceptar(LatValor servidor_v) {
         return lat_nulo();
     }
 
-    int cli_id = socket_registrar(cli, 0);
-    LatValor req = parsear_peticion_impl(buf.datos, buf.len, ctx);
+    /* Liberar `buf` antes de cualquier `longjmp` y registrar `cli` solo si el
+     * parseo y la preparación de la respuesta tienen éxito. */
+    LatValor req = lat_nulo();
+    char err[256];
+    int parse_ok = parsear_peticion_impl(buf.datos, buf.len, ctx, &req,
+                                         err, sizeof(err));
     buf_liberar(&buf);
+    if (!parse_ok) {
+        lat_cerrar_socket(cli);
+        lat_lanzar_error("%s", err);
+        return lat_nulo();
+    }
+
+    int cli_id = socket_registrar(cli, 0);
+    if (cli_id < 0) {
+        lat_cerrar_socket(cli);
+        lat_lanzar_error("http: limite de sockets abiertos alcanzado (%d)",
+                         HTTP_MAX_SOCKETS);
+        return lat_nulo();
+    }
     if (req.tipo == LAT_DICCIONARIO && req.como.dic) {
         LatDic* d = req.como.dic;
         size_t n = d->longitud;
@@ -984,7 +1028,14 @@ LatValor lat_http_peticion(LatValor metodo_v, LatValor url_v,
         return lat_nulo();
     }
 
-    LatValor r = parsear_respuesta_impl(resp.datos, resp.len, ctx);
+    LatValor r = lat_nulo();
+    char err[256];
+    int parse_ok = parsear_respuesta_impl(resp.datos, resp.len, ctx, &r,
+                                          err, sizeof(err));
     buf_liberar(&resp);
+    if (!parse_ok) {
+        lat_lanzar_error("%s", err);
+        return lat_nulo();
+    }
     return r;
 }
