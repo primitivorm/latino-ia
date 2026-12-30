@@ -1,0 +1,3 @@
+# Los corpus y referencias de texto se usan byte a byte (p. ej. tokenizador BPE),
+# por lo que deben conservar LF en todas las plataformas.
+ejemplos/datos/*.txt text eol=lf
